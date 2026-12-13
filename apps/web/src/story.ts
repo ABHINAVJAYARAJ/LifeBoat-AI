@@ -20,6 +20,6 @@ export const testTokens = (amount: bigint) => (amount / 1_000_000n).toString();
 /** Historical links supplied by Principal Engineer. Separate from the current tour and live ledger. */
 export const recordedEvidence = [
   { label: '100-calculation settlement', detail: 'Recorded controller-driven run', url: 'https://explorer.solana.com/tx/2EdhpWL3bpJF1naTadFK1LKMSmUBe6DRm1K5LVPs7DE61rmyAsYJPDrop63cewZdzkq5fJpiL7jQqBScxAqZfFwk?cluster=devnet' },
-  { label: '1,000-calculation settlement', detail: 'Recorded benchmark', url: 'https://explorer.solana.com/tx/5j6VYMdTk4Y1mai4DsdvznaddEBzBnRcTRm9NEC7vWnZGLc32UCfD6KH4WP8dPa6wZYGyom5sDhAaYu1qKK2fog2?cluster=devnet' },
+  { label: '1,000-receipt escrow benchmark', detail: 'Test receipts · not workload execution', url: 'https://explorer.solana.com/tx/5j6VYMdTk4Y1mai4DsdvznaddEBzBnRcTRm9NEC7vWnZGLc32UCfD6KH4WP8dPa6wZYGyom5sDhAaYu1qKK2fog2?cluster=devnet' },
   { label: 'Solana programme', detail: 'Deployed on Devnet', url: 'https://explorer.solana.com/address/DLJakY5aPt25HH2PZorWzYVLACr7cx1VFYFfSQaQte5H?cluster=devnet' },
 ] as const;
