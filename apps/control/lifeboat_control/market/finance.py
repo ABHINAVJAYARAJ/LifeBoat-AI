@@ -77,6 +77,14 @@ STEP_KINDS: Mapping[str, frozenset[str]] = {
 }
 
 
+@dataclass(frozen=True)
+class VerifiedStep:
+    """Verified step evidence paired with the authenticated command_id that produced it."""
+
+    evidence: StepEvidence
+    command_id: str | None = None
+
+
 def verified_step_evidence(
     t: Terms,
     *,
@@ -88,7 +96,7 @@ def verified_step_evidence(
     answer: Answer | None = None,
     provider_key: str | None = None,
     provider_seen_at: int | None = None,
-) -> StepEvidence:
+) -> VerifiedStep:
     """Build step evidence bound to the 444-byte signed terms and controller_id."""
     if step == "handover":
         slot_id, lease_epoch, deadline = str(t.current_slot_id), t.current_slot_epoch, int(seconds(t.handover_deadline))
@@ -99,7 +107,7 @@ def verified_step_evidence(
     if kind not in STEP_KINDS[step]:
         raise MarketError(f"invalid command kind {kind!r} for {step} step")
     provider_key_id = _public_key(provider_key).hex() if provider_key is not None else None
-    return step_evidence(
+    ev = step_evidence(
         command,
         command_signature_hex,
         terms=terms_fields(t),
@@ -112,6 +120,14 @@ def verified_step_evidence(
         provider_key_id=provider_key_id,
         provider_seen_at=provider_seen_at,
     )
+    command_id = command["command_id"] if ev.command_signed_at is not None and command is not None else None
+    return VerifiedStep(ev, command_id)
+
+
+def _unpack_step(step: StepEvidence | VerifiedStep | None) -> tuple[StepEvidence | None, str | None]:
+    if isinstance(step, VerifiedStep):
+        return step.evidence, step.command_id
+    return step, None
 
 
 def _step_cause(evidence: StepEvidence | None, deadline: datetime, t: Terms, now: int | None) -> Cause:
@@ -138,15 +154,13 @@ def project_settlement(
     interrupted: bool,
     verified_resumed_at: datetime | None = None,
     funded_bond: int = 0,
-    handover_evidence: StepEvidence | None = None,
-    resume_evidence: StepEvidence | None = None,
+    handover_evidence: StepEvidence | VerifiedStep | None = None,
+    resume_evidence: StepEvidence | VerifiedStep | None = None,
     now: int | None = None,
     replacement_rate: int | None = None,
     collateral: CollateralPolicy = DEFAULT_COLLATERAL,
     verified_funding_terms_hash: str | None = None,
-    handover_command_id: str | None = None,
-    resume_command_id: str | None = None,
-    claimed: frozenset[str] = frozenset(),
+    claimed: frozenset[str] | None = None,
 ) -> FinancialGrid:
     """Project cash flows from verified step evidence and chain time; does not submit claims."""
     bond_terms = collateral.validate_terms(t)
@@ -173,12 +187,18 @@ def project_settlement(
         funds, accepted=accepted, interrupted=interrupted, resumed=resumed_at is not None and resumed_at <= deadline
     )
     delay = max(timedelta(), resumed_at - deadline) if resumed_at is not None else timedelta()
-    handover = _step_cause(handover_evidence, t.handover_deadline, t, now)
-    resume = _step_cause(resume_evidence, deadline, t, now)
+    h_ev, h_cmd_id = _unpack_step(handover_evidence)
+    r_ev, r_cmd_id = _unpack_step(resume_evidence)
+    handover = _step_cause(h_ev, t.handover_deadline, t, now)
+    resume = _step_cause(r_ev, deadline, t, now)
     if funded_bond:
-        seen_claims = claimed
-        for cause, command_id in ((handover, handover_command_id), (resume, resume_command_id)):
-            if cause is Cause.PROVIDER_DEFAULT and command_id is not None:
+        seen_claims = claimed if claimed is not None else frozenset()
+        for cause, command_id in ((handover, h_cmd_id), (resume, r_cmd_id)):
+            if cause is Cause.PROVIDER_DEFAULT:
+                if command_id is None:
+                    if claimed is not None:
+                        raise MarketError("claim deduplication requires verified step evidence with command_id")
+                    continue
                 try:
                     seen_claims = open_claim(seen_claims, h, command_id)
                 except TermsError as exc:

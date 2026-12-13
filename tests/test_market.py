@@ -812,7 +812,6 @@ def test_signed_option_a_commands_slashing_disputed_and_duplicate_claims(book):
         handover_evidence=h_silent_reachable,
         resume_evidence=r_ok,
         now=closes + 1,
-        handover_command_id=str(h_cmd_id),
         **funded,
     )
     assert (slashed.buyer_claim, slashed.provider_bond_return, slashed.provider_bond_held) == (
@@ -829,7 +828,18 @@ def test_signed_option_a_commands_slashing_disputed_and_duplicate_claims(book):
             handover_evidence=h_silent_reachable,
             resume_evidence=r_ok,
             now=closes + 1,
-            handover_command_id=str(h_cmd_id),
+            claimed=frozenset({claim_id(h, str(h_cmd_id))}),
+            **funded,
+        )
+    with pytest.raises(MarketError, match="command_id"):
+        project_settlement(
+            t,
+            accepted=0,
+            interrupted=True,
+            verified_resumed_at=t.resume_deadline,
+            handover_evidence=h_silent_reachable.evidence,
+            resume_evidence=r_ok,
+            now=closes + 1,
             claimed=frozenset({claim_id(h, str(h_cmd_id))}),
             **funded,
         )
