@@ -173,7 +173,7 @@ def run_swap(
     exposure, shocks = risk.generate_inputs()
     inputs_sha = risk.write_inputs(work / "risk-inputs.lbin", exposure, shocks)
     verifier = Verifier(work / "verifier.sqlite3", verifier_key, f, RiskInputs(exposure, shocks))
-    verifier.set_lease(slot, buyer_epoch)
+    verifier.set_lease(slot, buyer_epoch, settled_sequence=0)
     risk_args = [
         "risk",
         "--key",
