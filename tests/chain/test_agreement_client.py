@@ -82,3 +82,38 @@ def test_client_runs_the_lifecycle_and_repeating_a_step_sends_nothing_new(world)
     assert closed.outcome is Outcome.CONFIRMED
     assert world.rpc.lamports(relayer.pubkey()) == lamports + rent - 5000
     assert world.rpc.account_data(ix.jobs_address(deal.address)) is None
+
+
+def test_a_refused_step_can_be_sent_again_and_partial_delivery_settles_early_with_both_signatures(world):
+    deal = Deal.build(world, max_units=40, escrow_base_units=30 * TOKEN)
+    agreement = AgreementClient(world.client, deal.terms_bytes, world.mint, world.payer)
+    agreement.open(world.controller_keypair)
+
+    # Funding before the parties are bound is refused; the same call works once they are.
+    early = agreement.fund(world.buyer, world.tokens["buyer"])
+    assert early.outcome is Outcome.FAILED
+    assert agreement.state().state is State.DRAFT
+    agreement.bind_parties(signed_parties(world, deal))
+    agreement.confirm_party("seller", deal.consent(2, world.seller_key))
+    agreement.confirm_party("provider", deal.consent(3, world.provider_key))
+    agreement.confirm_party("enrolment", deal.enrolment(world.provider_key))
+    funded = agreement.fund(world.buyer, world.tokens["buyer"])
+    assert funded.outcome is Outcome.CONFIRMED
+    assert funded.key == f"{deal.address}:fund#2"
+    assert agreement.fund(world.buyer, world.tokens["buyer"]).signature == funded.signature
+    assert world.balances(deal)["vault"] == 30 * TOKEN  # funded once
+
+    agreement.accept_release(*deal.release())
+    agreement.meter_to(25, deal.receipt)
+    resume = deal.ack(
+        5, 1, world.seller_worker, slot_id=deal.terms["future_slot_id"], lease_epoch=deal.terms["future_slot_epoch"]
+    )
+    agreement.confirm_resume(resume)
+
+    # Below the cap and before expiry nobody can settle alone.
+    assert agreement.settle().outcome is Outcome.FAILED
+    assert agreement.state().state is State.ACTIVE
+    settled = agreement.settle(buyer=world.buyer, provider=world.provider)
+    assert settled.outcome is Outcome.CONFIRMED
+    assert agreement.state().state is State.SETTLING
+    assert agreement.state().owed[Recipient.PROVIDER] == 25 * int(deal.terms["rate_base_units"])

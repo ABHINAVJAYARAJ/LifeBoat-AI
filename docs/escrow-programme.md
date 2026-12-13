@@ -1,6 +1,6 @@
 # Escrow programme (`lifeboat_escrow`)
 
-An Anchor programme that holds a buyer's escrow in a programme-owned SPL token vault and pays the provider, the seller, the platform and the buyer according to `docs/settlement-terms.md`, on evidence it verifies itself. Tested on a local `solana-test-validator` only. It has not been deployed to Devnet or any public network, and has not been audited. Assurance reviewed it at `a19d337` (NO-MERGE, findings ASR13-01 to 06); the fixes described here have not been re-reviewed.
+An Anchor programme that holds a buyer's escrow in a programme-owned SPL token vault and pays the provider, the seller, the platform and the buyer according to `docs/settlement-terms.md`, on evidence it verifies itself. Tested on a local `solana-test-validator` only. It has not been deployed to Devnet or any public network, and has not been audited. Assurance reviewed it at `a19d337` (NO-MERGE, findings ASR13-01 to 06), confirmed those fixed at `d3390d0`, and raised ASR13-D1 at `82af4c3`; the ASR13-D1 fix and `AgreementClient` have not been re-reviewed.
 
 - Programme: `programs/lifeboat_escrow` (Rust, Anchor 1.2.2, legacy SPL Token only).
 - Python adapter: `packages/chain/python/lifeboat_chain` (instruction builders, account decoding, journalled submission).
@@ -94,7 +94,7 @@ The programme is also safe by itself against repeats: every instruction is eithe
 
 ## Integration steps for the controller
 
-`lifeboat_chain.AgreementClient(client, terms, mint, payer)` wraps the steps below for one agreement (`open`, `bind_parties`, `confirm_party`, `fund_bond`, `fund`, `accept_release`, `meter_to`, `confirm_resume`, `settle`, `payout`, `return_bond`, `close_jobs`, `state`). It takes evidence already signed, as `(public key, signature, canonical bytes)`, never signs a wire message, and journals each step under `<agreement address>:<step>` so a repeated call reconciles the first transaction instead of sending another. `meter_to(units, receipt)` takes a callable returning receipt `n` already signed.
+`lifeboat_chain.AgreementClient(client, terms, mint, payer)` wraps the steps below for one agreement (`open`, `bind_parties`, `confirm_party`, `fund_bond`, `fund`, `accept_release`, `meter_to`, `confirm_resume`, `settle`, `payout`, `return_bond`, `close_jobs`, `state`). It takes evidence already signed, as `(public key, signature, canonical bytes)`, never signs a wire message, and journals each step under `<agreement address>:<step>` so a repeated call reconciles the first transaction instead of sending another; only a step the programme refused (outcome `FAILED`, nothing changed on chain) is sent again, under `<agreement address>:<step>#<attempt>`. `settle(buyer=, provider=)` takes both wallets' keypairs for an early settlement below the cap. `meter_to(units, receipt)` takes a callable returning receipt `n` already signed.
 
 1. `make setup-chain build-chain`, then start a validator with the programme loaded as upgradeable (see `lifeboat_chain.localnet.local_validator`) and call `configure` once with the fee wallet.
 2. At `CONSENTED`: build the terms with `lifeboat_schema.wire.encode("terms", …)`; `program_id` is `lifeboat_chain.PROGRAM_ID`, `mint` the test mint.
@@ -129,7 +129,7 @@ Not deployed. Nothing in this repository has run on Devnet, and there are no Dev
 
 Prepared: the `devnet` build above, and `scripts/devnet_lifecycle.py`, which runs the same bonded and unbonded lifecycle as `tests/chain/test_evidence.py` against the Devnet deployment with an `LBT test token` mint and writes the signatures and balances the cluster reports. It refuses any cluster whose genesis hash is not Devnet's.
 
-Deployment is also on hold until Assurance has re-reviewed the fixes. Blocked on test SOL (about 1.1 SOL: 0.98 rent for the 381,736-byte programme plus fees and account rent). On 2026-12-13 the Devnet RPC faucet answered `410 The RPC faucet is closed on this cluster`, and the only funded `devnet-pow` proof-of-work faucet paid 0.0000001 SOL per solution. The web faucet at faucet.solana.com asks automated agents not to use it. A person can fund the deployer address `AEoZm1c3T9SkbejXhgXSHy37Bthc1uDjwqoyitnFDWH7` there for free; then:
+Deployment is on hold until Abhinav approves it and funds the deployer. Blocked on test SOL (about 1.1 SOL: 0.98 rent for the 381,736-byte programme plus fees and account rent). On 2026-12-13 the Devnet RPC faucet answered `410 The RPC faucet is closed on this cluster`, and the only funded `devnet-pow` proof-of-work faucet paid 0.0000001 SOL per solution. The web faucet at faucet.solana.com asks automated agents not to use it. A person can fund the deployer address `AEoZm1c3T9SkbejXhgXSHy37Bthc1uDjwqoyitnFDWH7` there for free; then:
 
 ```
 make build-chain-devnet
