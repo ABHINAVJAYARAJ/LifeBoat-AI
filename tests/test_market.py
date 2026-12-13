@@ -431,22 +431,14 @@ def test_financial_grid_with_and_without_verified_funding(book):
         assert result.buyer.total == 50_000_000
         assert result.buyer.fee == (count * 3000 if not delay else 0)
         claims = result.buyer_claim + result.seller_claim
-        assert claims + result.provider_bond_return + result.provider_bond_held + result.provider_bond_pending == (
-            25_000_000
-        )
         rest = 25_000_000 - claims
-        handover_disputed = (
-            handover_evidence is not None
-            and handover_evidence.command_signed_at is not None
-            and handover_evidence.command_anchored_at is None
-        )
-        if handover_disputed:
-            expected_bond = (0, rest, 0)
-        elif handover_evidence is None or resume_evidence is None:
-            expected_bond = (0, 0, rest)
-        else:
-            expected_bond = (rest, 0, 0)
-        assert (result.provider_bond_return, result.provider_bond_held, result.provider_bond_pending) == expected_bond
+        assert claims + result.provider_bond_return + result.provider_bond_held == 25_000_000
+        # A step with no evidence yet is pending: the full bond is held and nothing is claimed or returned.
+        if handover_evidence is None or resume_evidence is None:
+            assert (claims, result.provider_bond_return, result.provider_bond_held) == (0, 0, 25_000_000)
+            assert result.bond_pending
+            continue
+        assert (result.provider_bond_return, result.provider_bond_held, result.bond_pending) == (rest, 0, False)
         assert result.seller_claim == (min(5, (delay + 59) // 60) * 1_000_000 if resume_default else 0)
         assert result.buyer_claim == (min(20_000_000, 15_000_000 + (1000 - count) * 8000) if handover_default else 0)
     assert project_settlement(t, accepted=0, interrupted=False).buyer.refund == 50_000_000
@@ -494,7 +486,7 @@ def test_financial_grid_pays_both_defaults_without_double_charging_replacement(
 def test_claims_use_signed_late_rate_and_minimum_response_window(book, min_response_secs, claim):
     _, current, future, *_ = book
     t = draft(123, current, future, bonded=True, late_rate=750_000, min_response_secs=min_response_secs)[0].terms
-    resume = int(seconds(t.resume_deadline))
+    handover, resume = (int(seconds(deadline)) for deadline in (t.handover_deadline, t.resume_deadline))
     result = project_settlement(
         t,
         accepted=0,
@@ -502,10 +494,16 @@ def test_claims_use_signed_late_rate_and_minimum_response_window(book, min_respo
         verified_resumed_at=t.resume_deadline + timedelta(seconds=61),
         funded_bond=25_000_000,
         verified_funding_terms_hash=terms_hash(t),
+        handover_evidence=StepEvidence(handover, handover - 5, handover - 5, handover, handover),
         resume_evidence=StepEvidence(resume, resume - 5, resume - 5, provider_seen_at=resume),
         now=resume + 61,
     )
     assert result.seller_claim == claim
+    assert (result.provider_bond_return, result.provider_bond_held, result.bond_pending) == (
+        25_000_000 - claim,
+        0,
+        False,
+    )
 
 
 def test_terms_444_bytes_and_controller_id_binding(book):
@@ -516,111 +514,75 @@ def test_terms_444_bytes_and_controller_id_binding(book):
     assert terms_hash(t) != terms_hash(other)
 
 
-def test_financial_grid_happy_path_shows_bond_pending_never_held(book):
+def test_financial_grid_happy_path_holds_the_bond_only_while_pending(book):
     _, current, future, *_ = book
     t = draft(125, current, future, bonded=True)[0].terms
     funded = dict(funded_bond=25_000_000, verified_funding_terms_hash=terms_hash(t))
     handover, resume = (int(seconds(deadline)) for deadline in (t.handover_deadline, t.resume_deadline))
-
-    initial = project_settlement(t, accepted=0, interrupted=False, **funded)
-    assert (initial.provider_bond_return, initial.provider_bond_held, initial.provider_bond_pending) == (
-        0,
-        0,
-        25_000_000,
-    )
-
-    mid = project_settlement(
-        t,
-        accepted=500,
-        interrupted=True,
-        handover_evidence=StepEvidence(handover, handover - 5, handover - 5, handover, handover),
-        now=handover,
-        **funded,
-    )
-    assert (mid.provider_bond_return, mid.provider_bond_held, mid.provider_bond_pending) == (0, 0, 25_000_000)
-
-    settled = project_settlement(
-        t,
-        accepted=1000,
-        interrupted=True,
-        verified_resumed_at=t.resume_deadline,
+    in_time = dict(
         handover_evidence=StepEvidence(handover, handover - 5, handover - 5, handover, handover),
         resume_evidence=StepEvidence(resume, resume - 5, resume - 5, resume, resume),
-        now=resume,
-        **funded,
     )
-    assert (settled.provider_bond_return, settled.provider_bond_held, settled.provider_bond_pending) == (
-        25_000_000,
-        0,
-        0,
+    stages = (
+        ({}, None, (0, 25_000_000, True)),
+        ({"handover_evidence": in_time["handover_evidence"]}, handover, (0, 25_000_000, True)),
+        (in_time, resume, (25_000_000, 0, False)),
     )
+    for evidence, now, expected in stages:
+        result = project_settlement(
+            t, accepted=1000, interrupted=True, verified_resumed_at=t.resume_deadline, now=now, **evidence, **funded
+        )
+        assert (result.buyer_claim, result.seller_claim) == (0, 0)
+        assert (result.provider_bond_return, result.provider_bond_held, result.bond_pending) == expected
+        assert result.buyer.total == 50_000_000
+    unfunded = project_settlement(t, accepted=1000, interrupted=True, verified_resumed_at=t.resume_deadline)
+    assert (unfunded.provider_bond_return, unfunded.provider_bond_held, unfunded.bond_pending) == (0, 0, False)
 
 
-@pytest.mark.parametrize("case", ["unanchored", "late_received_ack", "silent"])
-def test_undetermined_fault_is_pending_until_the_evidence_window_closes(book, case):
+@pytest.mark.parametrize(
+    "handover_evidence",
+    [
+        # An authentic command whose publication cannot be verified.
+        lambda h: StepEvidence(h, command_signed_at=h - 5),
+        # Signed in time, received late: a slow submission and a backdated answer look the same.
+        lambda h: StepEvidence(h, h - 5, h - 5, ack_occurred_at=h, ack_submitted_at=h + 1),
+        # Silence through the window with no proof the provider was reachable.
+        lambda h: StepEvidence(h, h - 5, h - 5),
+    ],
+)
+def test_undetermined_fault_is_pending_until_the_evidence_window_closes_then_held(book, handover_evidence):
     _, current, future, *_ = book
     t = draft(126, current, future, bonded=True)[0].terms
-    funded = dict(funded_bond=25_000_000, verified_funding_terms_hash=terms_hash(t))
     handover, resume = (int(seconds(deadline)) for deadline in (t.handover_deadline, t.resume_deadline))
     closes = handover + t.dispute_window_secs
-    handover_ev = {
-        "unanchored": StepEvidence(handover, command_signed_at=handover - 5),
-        "late_received_ack": StepEvidence(handover, handover - 5, handover - 5, handover, handover + 1),
-        "silent": StepEvidence(handover, handover - 5, handover - 5),
-    }[case]
-    resume_ev = StepEvidence(resume, resume - 5, resume - 5, resume, resume)
-
-    for open_now in (handover + 1, closes):
-        r = project_settlement(
+    for now, expected in (
+        (handover + 1, (0, 25_000_000, True)),
+        (closes, (0, 25_000_000, True)),
+        (closes + 1, (0, 25_000_000, False)),
+    ):
+        result = project_settlement(
             t,
             accepted=1000,
             interrupted=True,
             verified_resumed_at=t.resume_deadline,
-            handover_evidence=handover_ev,
-            resume_evidence=resume_ev,
-            now=open_now,
-            **funded,
+            funded_bond=25_000_000,
+            verified_funding_terms_hash=terms_hash(t),
+            handover_evidence=handover_evidence(handover),
+            resume_evidence=StepEvidence(resume, resume - 5, resume - 5, resume, resume),
+            now=now,
         )
-        assert (
-            r.buyer_claim,
-            r.seller_claim,
-            r.provider_bond_return,
-            r.provider_bond_held,
-            r.provider_bond_pending,
-        ) == (
-            0,
-            0,
-            0,
-            0,
-            25_000_000,
-        )
-
-    closed = project_settlement(
-        t,
-        accepted=1000,
-        interrupted=True,
-        verified_resumed_at=t.resume_deadline,
-        handover_evidence=handover_ev,
-        resume_evidence=resume_ev,
-        now=closes + 1,
-        **funded,
-    )
-    assert (
-        closed.buyer_claim,
-        closed.seller_claim,
-        closed.provider_bond_return,
-        closed.provider_bond_held,
-        closed.provider_bond_pending,
-    ) == (0, 0, 0, 25_000_000, 0)
+        assert (result.buyer_claim, result.seller_claim) == (0, 0)
+        assert (result.provider_bond_return, result.provider_bond_held, result.bond_pending) == expected
 
 
 @pytest.mark.parametrize("case", ["unanchored", "late_received_ack", "silent"])
-def test_closed_disputed_handover_holds_bond_while_resume_is_pending(book, case):
+def test_handover_closed_as_disputed_is_held_while_resume_is_still_open(book, case):
     _, current, future, *_ = book
     t = draft(128, current, future, bonded=True)[0].terms
     funded = dict(funded_bond=25_000_000, verified_funding_terms_hash=terms_hash(t))
     handover, resume = (int(seconds(deadline)) for deadline in (t.handover_deadline, t.resume_deadline))
-    closes = handover + t.dispute_window_secs
+    now = handover + t.dispute_window_secs + 1
+    assert now <= resume + t.dispute_window_secs
     handover_ev = {
         "unanchored": StepEvidence(handover, command_signed_at=handover - 5),
         "late_received_ack": StepEvidence(handover, handover - 5, handover - 5, handover, handover + 1),
@@ -628,22 +590,18 @@ def test_closed_disputed_handover_holds_bond_while_resume_is_pending(book, case)
     }[case]
     # Handover window has closed as DISPUTED while resume has no evidence yet (or its window is still open).
     for resume_ev in (None, StepEvidence(resume, resume - 5, resume - 5)):
-        grid = project_settlement(
+        result = project_settlement(
             t,
-            accepted=0,
+            accepted=1000,
             interrupted=True,
+            verified_resumed_at=t.resume_deadline,
             handover_evidence=handover_ev,
             resume_evidence=resume_ev,
-            now=closes + 1,
+            now=now,
             **funded,
         )
-        assert (
-            grid.buyer_claim,
-            grid.seller_claim,
-            grid.provider_bond_return,
-            grid.provider_bond_held,
-            grid.provider_bond_pending,
-        ) == (0, 0, 0, 25_000_000, 0)
+        assert (result.buyer_claim, result.seller_claim, result.provider_bond_return) == (0, 0, 0)
+        assert (result.provider_bond_held, result.bond_pending) == (25_000_000, True)
 
 
 def _signed_command(
@@ -858,11 +816,11 @@ def test_signed_option_a_commands_slashing_disputed_and_duplicate_claims(book):
             now=closes + 1,
             **funded,
         )
-        assert (held.buyer_claim, held.provider_bond_return, held.provider_bond_held, held.provider_bond_pending) == (
+        assert (held.buyer_claim, held.provider_bond_return, held.provider_bond_held, held.bond_pending) == (
             0,
             0,
             25_000_000,
-            0,
+            False,
         )
 
     # Proven silence after window slashes once; duplicate claim for the same step is refused (even with a new command).
@@ -1284,16 +1242,23 @@ def test_a_late_answer_projects_no_claim_before_the_dispute_window_expires(book)
     for now in (handover + 1, handover + t.dispute_window_secs):
         grid = project(now)
         assert grid.bond_pending
-        assert (
-            grid.buyer_claim,
-            grid.seller_claim,
-            grid.provider_bond_return,
-            grid.provider_bond_held,
-            grid.provider_bond_pending,
-        ) == (0, 0, 0, 0, 25_000_000)
+        assert (grid.buyer_claim, grid.seller_claim, grid.provider_bond_return) == (0, 0, 0)
+        assert grid.provider_bond_held == 25_000_000
     after = project(handover + t.dispute_window_secs + 1)
-    assert after.buyer_claim > 0 and after.provider_bond_held == 0
-    assert after.provider_bond_pending == 25_000_000 - after.buyer_claim
+    # The default is established, but the resume step has no evidence yet, so nothing is claimed.
+    assert after.bond_pending and after.buyer_claim == 0
+    resume = int(seconds(t.resume_deadline))
+    closed = project_settlement(
+        t,
+        accepted=0,
+        interrupted=True,
+        funded_bond=25_000_000,
+        verified_funding_terms_hash=terms_hash(t),
+        handover_evidence=late,
+        resume_evidence=StepEvidence(resume, resume - 5, resume - 5, resume, resume),
+        now=max(handover + t.dispute_window_secs + 1, resume),
+    )
+    assert closed.buyer_claim > 0 and not closed.bond_pending
 
 
 def test_negotiation_rechecks_expiry_after_waiting_for_binding_lock(book, monkeypatch):

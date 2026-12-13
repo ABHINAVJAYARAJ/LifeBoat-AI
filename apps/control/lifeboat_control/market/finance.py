@@ -60,12 +60,8 @@ class FinancialGrid:
     buyer_claim: int
     seller_claim: int
     provider_bond_return: int
-    provider_bond_held: int = 0  # a step's evidence window closed without establishing fault
-    provider_bond_pending: int = 0  # a step has no evidence yet or its evidence window is still open
-
-    @property
-    def bond_pending(self) -> bool:
-        return bool(self.provider_bond_pending)
+    provider_bond_held: int = 0  # locked while a step is pending or its fault is undetermined
+    bond_pending: bool = False  # a step has no evidence yet or its window is open: no claim exists yet
 
     @property
     def collateral_status(self) -> str:
@@ -194,6 +190,9 @@ def project_settlement(
     r_ev, r_cmd = _unpack_step(resume_evidence)
     handover = _step_cause(h_ev, t.handover_deadline, t, now)
     resume = _step_cause(r_ev, deadline, t, now)
+    if funded_bond and Cause.PENDING in (handover, resume):
+        # Nothing is established while a step is pending; settlement itself is refused until it closes.
+        return FinancialGrid(split, funded_bond, 0, 0, 0, funded_bond, bond_pending=True)
     if funded_bond:
         seen_claims = claimed if claimed is not None else frozenset()
         for cause, cmd in ((handover, h_cmd), (resume, r_cmd)):
@@ -208,8 +207,6 @@ def project_settlement(
                     seen_claims = open_claim(seen_claims, h, cmd)
                 except TermsError as exc:
                     raise MarketError("duplicate bond claim") from exc
-    pending = Cause.PENDING in (handover, resume)
-    # A pending step cannot be settled yet: project only claims already established on the other step.
     bond = settle_bond(
         bond_terms,
         funded=bool(funded_bond),
@@ -221,6 +218,4 @@ def project_settlement(
         undelivered_units=funds.max_units - accepted,
         late_secs=delay.days * 86400 + delay.seconds + bool(delay.microseconds),
     )
-    if pending:
-        return FinancialGrid(split, funded_bond, bond.buyer, bond.seller, 0, bond.held, bond.returned)
     return FinancialGrid(split, funded_bond, bond.buyer, bond.seller, bond.returned, bond.held)
