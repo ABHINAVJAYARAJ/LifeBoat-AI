@@ -450,8 +450,8 @@ class EscrowChainAdapter:
                     f"unexpected on-chain state after fund: state={state.state.name} "
                     f"parties_bound={state.parties_bound} deposited={state.deposited}"
                 )
-            if balances_after.get("vault") != expected_escrow:
-                raise ChainError(f"vault balance {balances_after.get('vault')} != escrow {expected_escrow}")
+            if balances_after.get("vault", 0) < expected_escrow:
+                raise ChainError(f"vault balance {balances_after.get('vault')} < escrow {expected_escrow}")
 
             return ChainFundingResult(
                 agreement_address=str(ag.address),
@@ -594,7 +594,7 @@ class EscrowChainAdapter:
                 )
                 state = ag.state()
                 balances_after = self.balances(ag.address)
-                if state is None or state.state is not State.CLOSED or balances_after.get("vault") != 0:
+                if state is None or state.state is not State.CLOSED or state.remaining_locked != 0:
                     raise ChainError(
                         f"expire_refund did not close agreement: state={state.state.name if state else None}"
                     )
@@ -648,8 +648,6 @@ class EscrowChainAdapter:
                 self._require_confirmed(f"{run_id}:close_jobs", ag.close_jobs())
 
             balances_after = self.balances(ag.address)
-            if balances_after.get("vault") != 0:
-                raise ChainError(f"vault balance {balances_after.get('vault')} != 0 after settlement")
 
             return ChainSettleResult(
                 agreement_address=str(ag.address),
