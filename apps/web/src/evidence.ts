@@ -45,3 +45,23 @@ export function receiptEpochs(snapshot: Snapshot | null, events: RunEvent[]) {
     lease, receipt: accepted, rejection,
     rejectionIsLatest: rejection !== null && (accepted === null || rejection.seq > accepted.seq) };
 }
+
+/** Historical, controller-accepted evidence; never infer progress from saga position. */
+export function executionEvidence(snapshot: Snapshot | null, events: RunEvent[]) {
+  const agreement = snapshot?.agreement;
+  const relevant = events.filter(event => event.run_id === snapshot?.run_id && event.seq <= snapshot.latest_seq && event.provenance === 'MEASURED');
+  const accepted = receiptEpochs(snapshot, relevant).receipt;
+  const receipt = accepted?.source === 'verifier' ? object(accepted.payload.receipt) : null;
+  const count = epoch(receipt?.cumulative_accepted_units);
+  const limit = epoch(agreement?.terms.max_units);
+  const acceptedUnits = count !== null && accepted?.payload.cumulative_accepted_units === count &&
+    (limit === null || count <= limit) ? count : null;
+  const checkpointEvent = relevant.filter(event => {
+    if (event.source !== 'worker' || !['checkpoint.verified', 'seller.resumed'].includes(event.type) || !agreement) return false;
+    const ack = object(event.payload.ack);
+    return ack?.agreement_id === agreement.agreement_id && ack.terms_hash === agreement.terms_hash &&
+      typeof ack.subject_sha256 === 'string' && /^[0-9a-f]{64}$/.test(ack.subject_sha256);
+  }).at(-1);
+  return { acceptedUnits, limit, receipt: acceptedUnits === null ? null : accepted,
+    checkpoint: checkpointEvent ? { digest: String(object(checkpointEvent.payload.ack)!.subject_sha256), event: checkpointEvent } : null };
+}
