@@ -40,11 +40,11 @@ class Verdict(str, Enum):
 
 VERDICT = {
     Cause.NONE: Verdict.RELEASE,
-    Cause.DELAYED_SUBMISSION: Verdict.RELEASE,
-    Cause.CONTROLLER_FAILURE: Verdict.RELEASE,
-    Cause.NETWORK_PARTITION: Verdict.RELEASE,
-    Cause.PROVIDER_DEFAULT: Verdict.SLASH,
+    Cause.CONTROLLER_FAILURE: Verdict.RELEASE,  # no command, or one that left too little time to answer
+    Cause.DELAYED_SUBMISSION: Verdict.DISPUTED,
+    Cause.NETWORK_PARTITION: Verdict.DISPUTED,  # a command whose publication cannot be verified
     Cause.UNATTRIBUTED: Verdict.DISPUTED,
+    Cause.PROVIDER_DEFAULT: Verdict.SLASH,
     Cause.PENDING: Verdict.PENDING,
 }
 
@@ -221,7 +221,7 @@ class BondSettlement:
     buyer: int
     seller: int
     returned: int
-    held: int = 0  # locked while a step is DISPUTED; released only by the dispute path
+    held: int = 0  # locked while a step is DISPUTED; released or slashed only by an explicit resolution
 
     @property
     def total(self) -> int:
@@ -242,8 +242,8 @@ def settle_bond(
 ) -> BondSettlement:
     """Split a provider bond. Only Cause.PROVIDER_DEFAULT on a step opens a claim.
 
-    A step whose fault cannot be established (Cause.UNATTRIBUTED) keeps the rest of
-    the bond held: it is neither confiscated nor returned until the dispute is resolved.
+    A step whose fault cannot be established (Verdict.DISPUTED) keeps the rest of the bond
+    held: it is neither paid out nor returned until an explicit resolution, which does not exist yet.
     An unfunded bond pays nothing and returns nothing: the agreement has no collateral.
     """
     terms.validate()
