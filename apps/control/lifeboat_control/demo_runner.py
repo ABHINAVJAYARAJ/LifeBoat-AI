@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import os
 import subprocess
 import sys
 import tempfile
@@ -153,15 +154,17 @@ def run_autonomous_lifecycle(store: Store, run_id: str, chain_adapter: Any | Non
     from lifeboat_control.verification.risk import RiskInputs
     from lifeboat_control.verification.verifier import Verifier
 
-    buyer = Ed25519PrivateKey.generate()
-    seller = Ed25519PrivateKey.generate()
-    provider = Ed25519PrivateKey.generate()
     verifier_key = Ed25519PrivateKey.generate()
     seller_worker = Ed25519PrivateKey.generate()
     buyer_a = Ed25519PrivateKey.generate()
     buyer_b = Ed25519PrivateKey.generate()
 
     if chain_adapter is not None:
+        from .chain import _ed25519_from_keypair
+
+        buyer = _ed25519_from_keypair(chain_adapter.config.buyer)
+        provider = _ed25519_from_keypair(chain_adapter.config.provider)
+        seller = _ed25519_from_keypair(chain_adapter.config.seller or chain_adapter.config.payer)
         controller_key = chain_adapter.config.controller
         network_id = str(chain_adapter.network_id)
         from lifeboat_chain import instructions as ix
@@ -171,6 +174,9 @@ def run_autonomous_lifecycle(store: Store, run_id: str, chain_adapter: Any | Non
         chain_adapter.ensure_mint_and_tokens(escrow_base_units=50_000_000)
         mint_hex = bytes(chain_adapter.mint).hex()
     else:
+        buyer = Ed25519PrivateKey.generate()
+        seller = Ed25519PrivateKey.generate()
+        provider = Ed25519PrivateKey.generate()
         controller_key = Ed25519PrivateKey.generate()
         network_id = "0"
         program_id_hex = "11" * 32
@@ -187,6 +193,12 @@ def run_autonomous_lifecycle(store: Store, run_id: str, chain_adapter: Any | Non
     failover_epoch = buyer_epoch + 1
     future_epoch = 3
     resume_epoch = future_epoch + 1
+
+    default_units = 100 if (chain_adapter is not None and chain_adapter.settlement_mode == "devnet") else 1000
+    raw_units = os.environ.get("LIFEBOAT_DEMO_UNITS", str(default_units)).strip()
+    target_units = int(raw_units)
+    if not (4 <= target_units <= 1000):
+        raise ValueError(f"LIFEBOAT_DEMO_UNITS must be between 4 and 1000 (got {target_units})")
 
     now = int(time.time())
     terms = {
@@ -206,7 +218,7 @@ def run_autonomous_lifecycle(store: Store, run_id: str, chain_adapter: Any | Non
         "future_slot_epoch": str(future_epoch),
         "escrow_base_units": "50000000",
         "rate_base_units": "12000",
-        "max_units": "1000",
+        "max_units": str(target_units),
         "seller_comp_base_units": "15000000",
         "fee_rate_base_units": "3000",
         "fee_cap_base_units": "3000000",
@@ -412,10 +424,19 @@ def run_autonomous_lifecycle(store: Store, run_id: str, chain_adapter: Any | Non
         submit("swap.committed")
         submit("workload.started", detail={"worker": "buyer-a"})
 
-        # 3. Buyer worker A computes rows 0..399 (corrupt row 137 rejected), then fails over.
+        # 3. Buyer worker A computes rows 0..split_a-1 (1 corrupt row rejected), then fails over.
+        split_a = 400 if target_units == 1000 else max(3, target_units // 2)
+        corrupt_row = DEMO_CORRUPT_ROW if DEMO_CORRUPT_ROW < split_a else split_a // 2
+        post_a = split_a - 2
+
         exposure, shocks = risk.generate_inputs()
         inputs_sha = risk.write_inputs(work / "risk-inputs.lbin", exposure, shocks)
-        verifier = Verifier(work / "verifier.sqlite3", verifier_key, terms, RiskInputs(exposure, shocks))
+        verifier = Verifier(
+            work / "verifier.sqlite3",
+            verifier_key,
+            terms,
+            RiskInputs(exposure, shocks),
+        )
         verifier.set_lease(slot, buyer_epoch, settled_sequence=0)
 
         risk_common = [
@@ -439,11 +460,11 @@ def run_autonomous_lifecycle(store: Store, run_id: str, chain_adapter: Any | Non
                 "--epoch",
                 str(buyer_epoch),
                 "--rows",
-                ",".join(str(i) for i in range(400)),
+                ",".join(str(i) for i in range(split_a)),
                 "--out",
                 "part_a.jsonl",
                 "--corrupt-row",
-                str(DEMO_CORRUPT_ROW),
+                str(corrupt_row),
             ],
             work,
         )
@@ -451,7 +472,7 @@ def run_autonomous_lifecycle(store: Store, run_id: str, chain_adapter: Any | Non
             raise RuntimeError(f"buyer worker A failed with exit {code}")
         verifier.submit_batch(risk.read_results(work / "part_a.jsonl"), slot_id=slot, lease_epoch=buyer_epoch)
         signed_a = verifier.receipts()
-        for receipt in signed_a[:398]:
+        for receipt in signed_a[:post_a]:
             submit("receipt.accepted", receipt=receipt_to_api(receipt))
             verifier.mark_posted(receipt)
 
@@ -459,9 +480,9 @@ def run_autonomous_lifecycle(store: Store, run_id: str, chain_adapter: Any | Non
         submit("run.recovering", detail={"reason": "buyer_worker_a_failed"})
         write_lease_file(lease, slot, failover_epoch, wire.public_key_hex(buyer_b), DEMO_LEASE_TTL_SECS)
         submit("workload.started", detail={"worker": "buyer-b"})
-        verifier.set_lease(slot, failover_epoch, settled_sequence=398)
+        verifier.set_lease(slot, failover_epoch, settled_sequence=post_a)
 
-        remaining = sorted(set(range(1000)) - verifier.accepted_rows())
+        remaining = sorted(set(range(target_units)) - verifier.accepted_rows())
         code, _ = _run_worker(
             [
                 *risk_common,
@@ -479,7 +500,7 @@ def run_autonomous_lifecycle(store: Store, run_id: str, chain_adapter: Any | Non
         if code != 0:
             raise RuntimeError(f"buyer worker B failed with exit {code}")
         verifier.submit_batch(risk.read_results(work / "part_b.jsonl"), slot_id=slot, lease_epoch=failover_epoch)
-        for receipt in verifier.receipts()[398:]:
+        for receipt in verifier.receipts()[post_a:]:
             submit("receipt.accepted", receipt=receipt_to_api(receipt))
             verifier.mark_posted(receipt)
         submit("delivery.accepted")
@@ -551,9 +572,21 @@ class DemoRunner:
             def _worker():
                 try:
                     self._runner_fn(self._store, run_id, self._chain_adapter)
-                except Exception as exc:  # pragma: no cover - surfaced in logs + last_error
+                except Exception as exc:  # pragma: no cover - surfaced in logs + run events + last_error
                     logger.exception("demo run %s failed", run_id)
                     self.last_error = str(exc)
+                    for failure_event in ("run.rejected", "run.aborting", "run.disputed"):
+                        try:
+                            self._store.append_event(
+                                run_id,
+                                failure_event,
+                                "controller",
+                                "MEASURED",
+                                {"error": str(exc)},
+                            )
+                            break
+                        except Exception:
+                            continue
                 finally:
                     with self._lock:
                         if self._active_run_id == run_id:

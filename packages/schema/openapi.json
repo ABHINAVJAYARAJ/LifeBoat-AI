@@ -466,6 +466,17 @@
       "Health": {
         "additionalProperties": false,
         "properties": {
+          "payer_lamports": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payer Lamports"
+          },
           "schema_version": {
             "title": "Schema Version",
             "type": "integer"
@@ -475,10 +486,22 @@
             "type": "string"
           },
           "settlement_mode": {
-            "$ref": "#/components/schemas/SettlementMode"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SettlementMode"
+              },
+              {
+                "const": "degraded",
+                "type": "string"
+              }
+            ],
+            "title": "Settlement Mode"
           },
           "status": {
-            "const": "ok",
+            "enum": [
+              "ok",
+              "degraded"
+            ],
             "title": "Status",
             "type": "string"
           },

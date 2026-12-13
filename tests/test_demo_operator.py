@@ -133,3 +133,26 @@ def test_demo_route_runs_real_autonomous_lifecycle_in_offline_mode(tmp_path, mon
     assert snap["ledger"]["seller_payable_base_units"] == "15000000"
     assert snap["ledger"]["fee_payable_base_units"] == "3000000"
     assert snap["ledger"]["refund_base_units"] == "20000000"
+
+
+def test_failed_demo_run_records_run_failed_event(tmp_path, monkeypatch):
+    """ASR37-04: a background demo failure must be visible in the run's event stream."""
+    monkeypatch.setenv("LIFEBOAT_DEMO_OPERATOR", "1")
+
+    def boom(store, run_id, adapter):
+        raise RuntimeError("simulated chain failure")
+
+    app = create_app(tmp_path / "fail.sqlite3", api_token=API_TOKEN, ui_token=UI_TOKEN, demo_runner_fn=boom)
+    client = TestClient(app, client=("127.0.0.1", 50000))
+    res = client.post("/demo/runs")
+    assert res.status_code == 201
+    run_id = res.json()["run_id"]
+    app.state.demo_runner.wait(timeout=5.0)
+    assert app.state.demo_runner.last_error == "simulated chain failure"
+
+    events = app.state.store.events_after(run_id, 0)
+    failed = [e for e in events if e["type"] in ("run.rejected", "run.aborting", "run.disputed")]
+    assert len(failed) == 1
+    assert failed[0]["payload"]["error"] == "simulated chain failure"
+    snap = client.get(f"/runs/{run_id}", headers={"Authorization": f"Bearer {res.json()['token']}"}).json()
+    assert snap["state"] == "REJECTED"

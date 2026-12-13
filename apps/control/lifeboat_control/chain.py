@@ -255,6 +255,41 @@ class EscrowChainAdapter:
             raise ChainError(f"LIFEBOAT_CHAIN_MODE=devnet requires Solana devnet genesis hash, got {genesis!r}")
         self._cluster_verified = True
 
+    MIN_PAYER_LAMPORTS = 50_000_000  # 0.05 SOL
+
+    def probe_health(self) -> tuple[bool, str, int | None]:
+        """Probe RPC reachability, cluster identity, programme executability, config PDA, and payer SOL."""
+        from lifeboat_chain import instructions as ix
+        from solders.pubkey import Pubkey
+
+        payer_lamports: int | None = None
+        try:
+            self._verify_cluster()
+            if not self.rpc.healthy():
+                return False, "degraded", None
+            program_id = self.config.program_id or str(ix.PROGRAM_ID)
+            acct = self.rpc.call(
+                "getAccountInfo",
+                program_id,
+                {"encoding": "base64", "commitment": self.config.commitment},
+            )
+            value = acct.get("value") if isinstance(acct, dict) else None
+            if not value or not value.get("executable"):
+                return False, "degraded", None
+            payer_lamports = int(self.rpc.lamports(self.config.payer.pubkey()))
+            if payer_lamports < self.MIN_PAYER_LAMPORTS:
+                return False, "degraded", payer_lamports
+            if self.settlement_mode == "devnet":
+                cfg_addr = Pubkey.find_program_address([b"config"], Pubkey.from_string(program_id))[0]
+                cfg_data = self.rpc.account_data(cfg_addr)
+                if cfg_data is None or len(cfg_data) < 41:
+                    return False, "degraded", payer_lamports
+                if Pubkey.from_bytes(cfg_data[9:41]) != self.config.payer.pubkey():
+                    return False, "degraded", payer_lamports
+        except Exception:
+            return False, "degraded", payer_lamports
+        return True, self.settlement_mode, payer_lamports
+
     @contextmanager
     def _client(self):
         """Thread-safe `EscrowClient` handle (FastAPI runs sync endpoints in a worker threadpool)."""
@@ -319,11 +354,29 @@ class EscrowChainAdapter:
                 )
                 self.mint = mint_kp.pubkey()
 
+            config_data = self.rpc.account_data(ix.config_address())
+            if config_data is not None and len(config_data) >= 41:
+                from solders.pubkey import Pubkey
+
+                fee_owner = Pubkey.from_bytes(config_data[9:41])
+            else:
+                self._require_confirmed(
+                    "setup:configure_fee_wallet",
+                    client.submit(
+                        f"setup:configure:{self.config.payer.pubkey()}",
+                        [ix.configure(self.config.payer.pubkey(), self.config.payer.pubkey())],
+                        self.config.payer,
+                        [],
+                        wait_secs=self.config.wait_secs,
+                    ),
+                )
+                fee_owner = self.config.payer.pubkey()
+
             owners = {
                 "buyer": self.config.buyer.pubkey(),
                 "provider": self.config.provider.pubkey(),
                 "seller": (self.config.seller or self.config.payer).pubkey(),
-                "fee": self.config.payer.pubkey(),
+                "fee": fee_owner,
             }
             acct_rent: int | None = None
             for name in PARTY_NAMES:
@@ -596,14 +649,19 @@ class EscrowChainAdapter:
             if target > 0:
                 self.await_clock(max(int(r["fields"]["issued_at"]) for r in receipts))
 
-            try:
-                sent = ag.meter_to(
-                    target,
-                    receipt=lambda n: _triple("receipt", receipts[n - 1]),
-                    wait_secs=self.config.wait_secs,
-                )
-            except MeteringStalled as exc:
-                raise ChainError(f"metering stalled for run {run_id}: {exc}") from exc
+            sent = 0
+            for attempt in range(5):
+                try:
+                    sent += ag.meter_to(
+                        target,
+                        receipt=lambda n: _triple("receipt", receipts[n - 1]),
+                        wait_secs=self.config.wait_secs,
+                    )
+                    break
+                except MeteringStalled as exc:
+                    if attempt == 4:
+                        raise ChainError(f"metering stalled for run {run_id}: {exc}") from exc
+                    time.sleep(1.0)
 
             final_state = ag.state()
             if final_state is None:

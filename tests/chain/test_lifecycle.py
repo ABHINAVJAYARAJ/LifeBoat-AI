@@ -122,7 +122,7 @@ def test_one_swap_settles_on_the_local_validator_from_the_evidence_the_saga_acce
             seller=world.seller_key,
             provider=world.provider_key,
             verifier_key=world.verifier,
-            controller=as_wire_key(world.controller),
+            controller=world.controller,
             chain=chain,
         )
 

@@ -239,11 +239,12 @@ class RunSnapshot(Model):
 
 
 class Health(Model):
-    status: Literal["ok"]
+    status: Literal["ok", "degraded"]
     schema_version: int
     service: str
     version: str
-    settlement_mode: SettlementMode
+    settlement_mode: SettlementMode | Literal["degraded"]
+    payer_lamports: int | None = None
 
 
 class RunCreate(Model):

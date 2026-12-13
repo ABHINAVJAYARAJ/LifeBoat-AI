@@ -502,6 +502,16 @@ def test_chain_failure_does_not_advance_saga(world, tmp_path):
         )
         ok(client, run_id, "slot.future_locked")
 
+        # ASR37-03: simulated funding must be refused when a chain adapter is configured.
+        sim_resp = send(
+            client,
+            run_id,
+            "escrow.funded",
+            detail={"settlement_mode": "simulated", "amount_base_units": f["escrow_base_units"]},
+        )
+        assert sim_resp.status_code == 409
+        assert client.get(f"/runs/{run_id}", headers=AUTH).json()["state"] == "FUTURE_LOCKED"
+
         resp = send(
             client,
             run_id,
@@ -517,43 +527,124 @@ def test_chain_failure_does_not_advance_saga(world, tmp_path):
     adapter.close()
 
 
-def test_create_app_selects_chain_adapter_from_env(tmp_path, monkeypatch):
-    """create_app reads LIFEBOAT_CHAIN_MODE, LIFEBOAT_RPC_URL, LIFEBOAT_PROGRAM_ID, LIFEBOAT_PAYER_KEYPAIR."""
+def test_create_app_selects_chain_adapter_from_env(world, tmp_path, monkeypatch):
+    """create_app reads env vars and /health probes RPC, programme executability, and payer SOL (ASR37-02)."""
+    from lifeboat_chain import instructions as ix
+
     monkeypatch.setenv("LIFEBOAT_CHAIN_MODE", "offline")
     app_offline = create_app(tmp_path / "off.sqlite3", API_TOKEN)
     assert app_offline.state.chain_adapter is None
     with TestClient(app_offline) as c:
-        assert c.get("/health").json()["settlement_mode"] == "simulated"
+        health = c.get("/health").json()
+        assert health["status"] == "ok" and health["settlement_mode"] == "simulated"
 
-    payer = Keypair()
-    kp_path = tmp_path / "payer.json"
-    kp_path.write_text(json.dumps(list(bytes(payer))))
+    # Unfunded payer + dead RPC port -> degraded (never reports local_validator without live probe).
+    unfunded_payer = Keypair()
+    unfunded_path = tmp_path / "unfunded.json"
+    unfunded_path.write_text(json.dumps(list(bytes(unfunded_payer))))
     monkeypatch.setenv("LIFEBOAT_CHAIN_MODE", "local-validator")
-    monkeypatch.setenv("LIFEBOAT_RPC_URL", "http://127.0.0.1:8899")
-    monkeypatch.setenv("LIFEBOAT_PROGRAM_ID", "HQDeTuJb3udxULmyQ5HRarX8bj69Nn1vbQiF3ChUt2Lp")
-    monkeypatch.setenv("LIFEBOAT_PAYER_KEYPAIR", str(kp_path))
+    monkeypatch.setenv("LIFEBOAT_RPC_URL", "http://127.0.0.1:1")
+    monkeypatch.setenv("LIFEBOAT_PROGRAM_ID", str(ix.PROGRAM_ID))
+    monkeypatch.setenv("LIFEBOAT_PAYER_KEYPAIR", str(unfunded_path))
+    app_dead = create_app(tmp_path / "dead.sqlite3", API_TOKEN)
+    assert app_dead.state.chain_adapter is not None
+    with TestClient(app_dead) as c:
+        health = c.get("/health").json()
+        assert health["status"] == "degraded" and health["settlement_mode"] == "degraded"
+
+    # Live RPC + valid programme but unfunded payer -> degraded.
+    monkeypatch.setenv("LIFEBOAT_RPC_URL", world.rpc.url)
+    app_unfunded = create_app(tmp_path / "unfunded.sqlite3", API_TOKEN)
+    with TestClient(app_unfunded) as c:
+        health = c.get("/health").json()
+        assert health["status"] == "degraded" and health["settlement_mode"] == "degraded"
+
+    # Live RPC + funded payer + non-existent programme ID -> degraded.
+    funded_path = tmp_path / "funded.json"
+    funded_path.write_text(json.dumps(list(bytes(world.payer))))
+    monkeypatch.setenv("LIFEBOAT_PAYER_KEYPAIR", str(funded_path))
+    monkeypatch.setenv("LIFEBOAT_PROGRAM_ID", str(Keypair().pubkey()))
+    app_missing_prog = create_app(tmp_path / "missing-prog.sqlite3", API_TOKEN)
+    with TestClient(app_missing_prog) as c:
+        health = c.get("/health").json()
+        assert health["status"] == "degraded" and health["settlement_mode"] == "degraded"
+
+    # Live RPC + deployed executable programme + funded payer -> ok / local_validator.
+    monkeypatch.setenv("LIFEBOAT_PROGRAM_ID", str(ix.PROGRAM_ID))
     app_local = create_app(tmp_path / "local.sqlite3", API_TOKEN)
     assert app_local.state.chain_adapter is not None
-    assert app_local.state.chain_adapter.config.rpc_url == "http://127.0.0.1:8899"
-    assert app_local.state.chain_adapter.config.payer.pubkey() == payer.pubkey()
+    assert app_local.state.chain_adapter.config.rpc_url == world.rpc.url
+    assert app_local.state.chain_adapter.config.payer.pubkey() == world.payer.pubkey()
     with TestClient(app_local) as c:
-        assert c.get("/health").json()["settlement_mode"] == "local_validator"
-    app_local.state.chain_adapter.close()
+        health = c.get("/health").json()
+        assert health["status"] == "ok" and health["settlement_mode"] == "local_validator"
 
+    # Devnet config wiring + mainnet URL rejection.
     monkeypatch.setenv("LIFEBOAT_CHAIN_MODE", "devnet")
-    monkeypatch.setenv("LIFEBOAT_RPC_URL", "https://api.devnet.solana.com")
+    monkeypatch.setenv("LIFEBOAT_RPC_URL", "https://api.mainnet-beta.solana.com")
     monkeypatch.setenv("LIFEBOAT_PROGRAM_ID", "DLJakY5aPt25HH2PZorWzYVLACr7cx1VFYFfSQaQte5H")
     monkeypatch.setenv("LIFEBOAT_NETWORK_ID", "1")
-    monkeypatch.setenv("LIFEBOAT_PAYER_KEYPAIR", str(kp_path))
+    with pytest.raises(RuntimeError, match="mainnet"):
+        create_app(tmp_path / "mainnet.sqlite3", API_TOKEN)
+
+    monkeypatch.setenv("LIFEBOAT_RPC_URL", "http://127.0.0.1:1")
     app_devnet = create_app(tmp_path / "devnet.sqlite3", API_TOKEN)
     assert app_devnet.state.chain_adapter is not None
     assert app_devnet.state.chain_adapter.network_id == 1
     assert app_devnet.state.chain_adapter.config.program_id == "DLJakY5aPt25HH2PZorWzYVLACr7cx1VFYFfSQaQte5H"
     with TestClient(app_devnet) as c:
-        assert c.get("/health").json()["settlement_mode"] == "devnet"
-    app_devnet.state.chain_adapter.close()
+        health = c.get("/health").json()
+        assert health["status"] == "degraded" and health["settlement_mode"] == "degraded"
 
     monkeypatch.setenv("LIFEBOAT_CHAIN_MODE", "bogus")
     with pytest.raises(RuntimeError, match="LIFEBOAT_CHAIN_MODE"):
         create_app(tmp_path / "bad.sqlite3", API_TOKEN)
     os.environ.pop("LIFEBOAT_CHAIN_MODE", None)
+
+
+def test_demo_runs_reaches_closed_on_local_validator_from_env(world, tmp_path, monkeypatch):
+    """ASR37-01: one-click POST /demo/runs with env-built adapter reaches CLOSED on real local validator."""
+    from lifeboat_chain import instructions as ix
+
+    payer_path = tmp_path / "demo-payer.json"
+    payer_path.write_text(json.dumps(list(bytes(world.payer))))
+    monkeypatch.setenv("LIFEBOAT_CHAIN_MODE", "local-validator")
+    monkeypatch.setenv("LIFEBOAT_RPC_URL", world.rpc.url)
+    monkeypatch.setenv("LIFEBOAT_PROGRAM_ID", str(ix.PROGRAM_ID))
+    monkeypatch.setenv("LIFEBOAT_NETWORK_ID", "0")
+    monkeypatch.setenv("LIFEBOAT_PAYER_KEYPAIR", str(payer_path))
+    monkeypatch.setenv("LIFEBOAT_DEMO_OPERATOR", "1")
+    monkeypatch.setenv("LIFEBOAT_DEMO_UNITS", "40")
+
+    app = create_app(tmp_path / "demo-chain.sqlite3", API_TOKEN)
+    with TestClient(app, client=("127.0.0.1", 50000)) as client:
+        health = client.get("/health").json()
+        assert health["status"] == "ok" and health["settlement_mode"] == "local_validator"
+
+        res = client.post("/demo/runs")
+        assert res.status_code == 201, res.text
+        body = res.json()
+        app.state.demo_runner.wait(timeout=180.0)
+        assert app.state.demo_runner.last_error is None, app.state.demo_runner.last_error
+
+        headers = {"Authorization": f"Bearer {body['token']}"}
+        snap = client.get(f"/runs/{body['run_id']}", headers=headers).json()
+        assert snap["state"] == "CLOSED"
+        assert snap["interrupted"] is True
+        assert snap["resumed"] is True
+        assert snap["ledger"]["settlement_mode"] == "local_validator"
+        assert snap["ledger"]["chain_status"] == "confirmed"
+        assert snap["ledger"]["tx_signature"]
+        # 40 accepted units inside agreed terms: provider=480_000, seller=15_000_000, fee=120_000, refund=34_400_000.
+        assert snap["ledger"]["provider_payable_base_units"] == "480000"
+        assert snap["ledger"]["seller_payable_base_units"] == "15000000"
+        assert snap["ledger"]["fee_payable_base_units"] == "120000"
+        assert snap["ledger"]["refund_base_units"] == "34400000"
+
+        # Confirm on-chain token balances directly from the validator.
+        adapter = app.state.chain_adapter
+        assert world.rpc.token_balance(adapter.tokens["provider"]) == 480_000
+        assert world.rpc.token_balance(adapter.tokens["seller"]) == 15_000_000
+        assert world.rpc.token_balance(adapter.tokens["fee"]) == 120_000
+        assert world.rpc.token_balance(adapter.tokens["buyer"]) == 34_400_000
+        assert world.rpc.signature_status(snap["ledger"]["tx_signature"])["err"] is None

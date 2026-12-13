@@ -182,12 +182,18 @@ def create_app(
 
     @app.get("/health", response_model=models.Health)
     def health():
+        if chain_adapter is None:
+            status, mode, payer_lamports = "ok", "simulated", None
+        else:
+            ready, mode, payer_lamports = chain_adapter.probe_health()
+            status = "ok" if ready else "degraded"
         return {
-            "status": "ok",
+            "status": status,
             "schema_version": SCHEMA_VERSION,
             "service": "lifeboat-control",
             "version": __version__,
-            "settlement_mode": chain_adapter.settlement_mode if chain_adapter else "simulated",
+            "settlement_mode": mode,
+            "payer_lamports": payer_lamports,
         }
 
     @app.post("/runs", status_code=202, response_model=models.RunAccepted, dependencies=[Depends(ui)])

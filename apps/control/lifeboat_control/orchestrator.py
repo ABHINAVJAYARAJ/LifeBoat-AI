@@ -695,63 +695,63 @@ def _submit_evidence_locked(
             if agreement is None or terms is None:
                 raise Refused(409, "run has no agreement terms yet")
             mode = ev.detail.get("settlement_mode") or chain_adapter.settlement_mode
-            if mode != "simulated":
-                ev = ev.model_copy(update={"detail": {**ev.detail, "settlement_mode": mode}})
-                now = int(time.time())
-                consents_raw = json.loads(agreement["consents"])
-                if any(
-                    _unix(datetime.fromisoformat(c["expires_at"].replace("Z", "+00:00"))) <= now for c in consents_raw
-                ):
-                    raise Refused(409, "a consent has expired since it was accepted")
-                if str(ev.detail.get("amount_base_units")) != terms["escrow_base_units"]:
-                    raise Refused(409, "funded amount differs from the escrow in the terms")
-                if NETWORK_OF_MODE.get(mode) != terms["network_id"]:
-                    raise Refused(409, "settlement mode names a different network from the signed terms")
-                if now > int(terms["funding_deadline"]):
-                    raise Refused(409, "funding deadline has passed")
-                bond_funded = bool(ev.detail.get("bond_funded"))
-                if bond_funded and not int(terms["bond_base_units"]):
-                    raise Refused(409, "terms carry no bond to fund")
+            if mode != chain_adapter.settlement_mode:
+                raise Refused(
+                    409,
+                    f"controller is configured for {chain_adapter.settlement_mode} settlement; refusing {mode!r}",
+                )
+            ev = ev.model_copy(update={"detail": {**ev.detail, "settlement_mode": mode}})
+            now = int(time.time())
+            consents_raw = json.loads(agreement["consents"])
+            if any(_unix(datetime.fromisoformat(c["expires_at"].replace("Z", "+00:00"))) <= now for c in consents_raw):
+                raise Refused(409, "a consent has expired since it was accepted")
+            if str(ev.detail.get("amount_base_units")) != terms["escrow_base_units"]:
+                raise Refused(409, "funded amount differs from the escrow in the terms")
+            if NETWORK_OF_MODE.get(mode) != terms["network_id"]:
+                raise Refused(409, "settlement mode names a different network from the signed terms")
+            if now > int(terms["funding_deadline"]):
+                raise Refused(409, "funding deadline has passed")
+            bond_funded = bool(ev.detail.get("bond_funded"))
+            if bond_funded and not int(terms["bond_base_units"]):
+                raise Refused(409, "terms carry no bond to fund")
 
-                buyer_rows = store.read(
-                    "SELECT signer_id FROM parties WHERE role='buyer' AND party_id=?", (terms["buyer_id"],)
-                )
-                seller_rows = store.read(
-                    "SELECT signer_id FROM parties WHERE role='seller' AND party_id=?", (terms["seller_id"],)
-                )
-                provider_rows = store.read(
-                    "SELECT signer_id FROM providers WHERE provider_id=?", (terms["provider_id"],)
-                )
-                if not buyer_rows or not seller_rows or not provider_rows:
-                    raise Refused(409, "buyer, seller and provider keys must be registered before on-chain funding")
+            buyer_rows = store.read(
+                "SELECT signer_id FROM parties WHERE role='buyer' AND party_id=?", (terms["buyer_id"],)
+            )
+            seller_rows = store.read(
+                "SELECT signer_id FROM parties WHERE role='seller' AND party_id=?", (terms["seller_id"],)
+            )
+            provider_rows = store.read("SELECT signer_id FROM providers WHERE provider_id=?", (terms["provider_id"],))
+            if not buyer_rows or not seller_rows or not provider_rows:
+                raise Refused(409, "buyer, seller and provider keys must be registered before on-chain funding")
 
-                worker_filter = ev.detail.get("seller_worker_id")
-                if worker_filter:
-                    worker_rows = store.read(
-                        "SELECT worker_id, enrolment FROM workers WHERE worker_id=? AND provider_id=?",
-                        (_key(worker_filter), terms["provider_id"]),
-                    )
-                else:
-                    worker_rows = store.read(
-                        "SELECT worker_id, enrolment FROM workers WHERE provider_id=? AND enrolment IS NOT NULL",
-                        (terms["provider_id"],),
-                    )
-                if not worker_rows or not worker_rows[0]["enrolment"]:
-                    raise Refused(409, "seller worker must be enrolled before on-chain funding")
-
-                consents_by_role = {c["role"]: c for c in consents_raw}
-                chain_result = chain_adapter.open_and_fund(
-                    run_id,
-                    terms,
-                    buyer_wallet=buyer_rows[0]["signer_id"],
-                    seller_wallet=seller_rows[0]["signer_id"],
-                    provider_wallet=provider_rows[0]["signer_id"],
-                    seller_ack_key=worker_rows[0]["worker_id"],
-                    seller_consent=_signed_consent(consents_by_role["seller"], terms),
-                    provider_consent=_signed_consent(consents_by_role["provider"], terms),
-                    seller_enrolment=_signed_enrolment(json.loads(worker_rows[0]["enrolment"])),
-                    bond_funded=bond_funded,
+            worker_filter = ev.detail.get("seller_worker_id")
+            if worker_filter:
+                worker_rows = store.read(
+                    "SELECT worker_id, enrolment FROM workers WHERE worker_id=? AND provider_id=?",
+                    (_key(worker_filter), terms["provider_id"]),
                 )
+            else:
+                worker_rows = store.read(
+                    "SELECT worker_id, enrolment FROM workers WHERE provider_id=? AND enrolment IS NOT NULL",
+                    (terms["provider_id"],),
+                )
+            if not worker_rows or not worker_rows[0]["enrolment"]:
+                raise Refused(409, "seller worker must be enrolled before on-chain funding")
+
+            consents_by_role = {c["role"]: c for c in consents_raw}
+            chain_result = chain_adapter.open_and_fund(
+                run_id,
+                terms,
+                buyer_wallet=buyer_rows[0]["signer_id"],
+                seller_wallet=seller_rows[0]["signer_id"],
+                provider_wallet=provider_rows[0]["signer_id"],
+                seller_ack_key=worker_rows[0]["worker_id"],
+                seller_consent=_signed_consent(consents_by_role["seller"], terms),
+                provider_consent=_signed_consent(consents_by_role["provider"], terms),
+                seller_enrolment=_signed_enrolment(json.loads(worker_rows[0]["enrolment"])),
+                bond_funded=bond_funded,
+            )
 
         elif agreement is not None and agreement["settlement_mode"] not in (None, "simulated"):
             on_chain = agreement["chain_status"] == "confirmed"
