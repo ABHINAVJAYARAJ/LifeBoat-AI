@@ -36,9 +36,9 @@ from pathlib import Path
 from lifeboat_control.verification.receipts import ReceiptValidator
 from lifeboat_control.verification.risk import RiskInputs
 from lifeboat_control.verification.verifier import Verifier
-from lifeboat_schema import settlement, vectors, wire
+from lifeboat_schema import collateral, settlement, vectors, wire
 
-from . import acks, risk, telemetry, training
+from . import acks, commands, risk, telemetry, training
 from .fence import write_lease_file
 from .identity import load_or_create
 
@@ -61,6 +61,28 @@ def terms_now(now: int | None = None) -> dict:
         }
     )
     return terms
+
+
+def write_command(work: Path, name: str, kind: str, terms: dict, slot_id: str, lease_epoch: int) -> str:
+    """Controller stand-in: sign a command with the TEST-ONLY controller key bound in the demo terms."""
+    now = int(time.time())
+    respond_by = now + int(terms["min_response_secs"])
+    step_deadline = collateral.STEP_DEADLINE.get(str(acks.KIND[kind]))
+    if step_deadline:  # a provider-owned step may not be asked to answer before its deadline in the terms
+        respond_by = max(respond_by, int(terms[step_deadline]))
+    cmd = commands.sign(
+        vectors.key("controller"),
+        kind=kind,
+        terms=terms,
+        slot_id=slot_id,
+        lease_epoch=lease_epoch,
+        command_id=vectors.uid(name),
+        issued_at=now,
+        respond_by=respond_by,
+    )
+    path = work / f"{name}.json"
+    path.write_text(json.dumps(cmd))
+    return str(path)
 
 
 def run_worker(args: list[str], cwd: Path) -> tuple[int, dict, float]:
@@ -125,9 +147,9 @@ def main(argv: list[str] | None = None) -> dict:
             "--terms",
             "terms.json",
             "--checkpoint-command",
-            vectors.uid("cmd-checkpoint"),
+            write_command(work, "cmd-checkpoint", "checkpoint", terms, slot, epoch0),
             "--stop-command",
-            vectors.uid("cmd-stop"),
+            write_command(work, "cmd-stop", "stop", terms, slot, epoch0),
         ],
         work,
     )
@@ -252,7 +274,7 @@ def main(argv: list[str] | None = None) -> dict:
             "--terms",
             "terms.json",
             "--resume-command",
-            vectors.uid("cmd-resume"),
+            write_command(work, "cmd-resume", "resume", terms, future_slot, fepoch),
         ],
         work,
     )
