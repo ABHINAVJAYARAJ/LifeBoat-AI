@@ -14,7 +14,7 @@ Measured on one Linux host: Python 3.10.12, `cryptography` 51.0.1 (OpenSSL 4.1.1
 
 | Command | Result |
 |---|---|
-| `pytest -q` | 9 failed (all `tests/test_market.py`, failing on `main` without this branch), 304 passed, 19 xfailed, 0 skipped |
+| `pytest -q` | 9 failed (all `tests/test_market.py`, failing on `main` without this branch), 307 passed, 19 xfailed, 0 skipped |
 | `pytest tests/assurance -q` | 94 passed, 19 xfailed |
 | `make test` (TypeScript) | 132 passed |
 | `make test` (Rust) | 3 passed |
