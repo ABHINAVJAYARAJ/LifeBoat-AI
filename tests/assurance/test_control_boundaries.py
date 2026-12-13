@@ -64,6 +64,7 @@ def protected_routes(run_id):
         ("POST", f"/runs/{run_id}/inject-failure", {}, True),
         ("POST", "/parties", {}, True),
         ("POST", f"/runs/{run_id}/evidence", {}, True),
+        ("POST", f"/runs/{run_id}/read-token", None, True),
     ]
 
 
@@ -100,7 +101,7 @@ def test_token_in_the_url_is_never_accepted(ui_client):
 
 def test_every_route_declares_its_credential(app):
     """Without a token: only health and the three grant- or signature-authenticated worker calls."""
-    by_dependency: dict[str, set[str]] = {"admin": set(), "ui": set(), "none": set()}
+    by_dependency: dict[str, set[str]] = {"admin": set(), "ui": set(), "reader": set(), "none": set()}
     for route in app.routes:
         if route.path in ("/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"):
             continue
@@ -119,7 +120,9 @@ def test_every_route_declares_its_credential(app):
         "POST /runs/{run_id}/inject-failure",
         "POST /parties",
         "POST /runs/{run_id}/evidence",
+        "POST /runs/{run_id}/read-token",
     }
+    assert by_dependency["reader"] == {"GET /runs/{run_id}", "GET /runs/{run_id}/events"}
 
 
 def test_health_discloses_nothing_sensitive(ui_client):
