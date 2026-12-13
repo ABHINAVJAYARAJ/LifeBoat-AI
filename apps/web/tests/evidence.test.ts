@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { collateralView, receiptEpochs } from '../src/evidence.ts';
+import { collateralView, executionEvidence, negotiationEvidence, receiptEpochs } from '../src/evidence.ts';
 import { fixtureCollateral, fixtureLedger } from '../src/fixtures.ts';
 import type { RunEvent, Snapshot } from '../src/contracts.ts';
 
@@ -34,6 +34,59 @@ const snapshot = { run_id: 'run', latest_seq: 12, agreement: { agreement_id: 'ag
 const event = (seq: number, type: string, payload: Record<string, unknown>, run_id = 'run'): RunEvent =>
   ({ seq, type, payload, run_id, schema_version: 1, occurred_at: '2026-12-13T08:00:00Z', source: 'control', provenance: 'CONFIGURED' });
 const receipt = (lease_epoch: unknown) => ({ receipt: { agreement_id: 'agreement', terms_hash: 'hash', slot_id: 'slot', lease_epoch } });
+
+test('execution progress comes only from bounded, agreement-bound verifier evidence, never saga state', () => {
+  const run = { ...snapshot, state: 'CLOSED', agreement: { ...snapshot.agreement!, terms: { ...snapshot.agreement!.terms, max_units: 1000 } } } as Snapshot;
+  const accepted = { ...event(9, 'receipt.accepted', { cumulative_accepted_units: 700,
+    receipt: { ...receipt(8).receipt, cumulative_accepted_units: 700 } }), source: 'verifier' as const, provenance: 'MEASURED' as const };
+  assert.equal(executionEvidence(run, []).acceptedUnits, null);
+  assert.equal(executionEvidence(run, [accepted]).acceptedUnits, 700);
+  assert.equal(executionEvidence(run, [accepted]).limit, 1000);
+  for (const unsafe of [
+    { ...accepted, run_id: 'another-run' }, { ...accepted, seq: 13 },
+    { ...accepted, provenance: 'REPLAY' as const }, { ...accepted, source: 'control' as const },
+    { ...accepted, payload: { ...accepted.payload, receipt: { ...receipt(8).receipt, cumulative_accepted_units: 1001 }, cumulative_accepted_units: 1001 } },
+    { ...accepted, payload: { ...accepted.payload, cumulative_accepted_units: 999 } },
+    { ...accepted, payload: { ...accepted.payload, receipt: { ...receipt(8).receipt, agreement_id: 'foreign', cumulative_accepted_units: 700 } } },
+    { ...accepted, payload: { cumulative_accepted_units: Number.MAX_SAFE_INTEGER + 1, receipt: { ...receipt(8).receipt, cumulative_accepted_units: Number.MAX_SAFE_INTEGER + 1 } } },
+  ]) assert.equal(executionEvidence(run, [unsafe]).acceptedUnits, null);
+});
+
+test('checkpoint and restore inspection requires a measured worker acknowledgement for this agreement', () => {
+  const checkpoint = { ...event(6, 'checkpoint.verified', { ack: { agreement_id: 'agreement', terms_hash: 'hash', subject_sha256: 'a'.repeat(64) } }), source: 'worker' as const, provenance: 'MEASURED' as const };
+  const restored = { ...checkpoint, seq: 10, type: 'workload.resumed' };
+  assert.equal(executionEvidence(snapshot, [checkpoint]).checkpoint?.digest, 'a'.repeat(64));
+  assert.equal(executionEvidence(snapshot, [checkpoint, restored]).checkpoint?.event.type, 'workload.resumed');
+  for (const unsafe of [
+    { ...checkpoint, run_id: 'foreign' }, { ...checkpoint, provenance: 'CONFIGURED' as const },
+    { ...checkpoint, source: 'control' as const }, { ...checkpoint, seq: 13 },
+    { ...checkpoint, payload: { ack: { agreement_id: 'foreign', terms_hash: 'hash', subject_sha256: 'a'.repeat(64) } } },
+    { ...checkpoint, payload: { ack: { agreement_id: 'agreement', terms_hash: 'hash', subject_sha256: 'invalid' } } },
+  ]) assert.equal(executionEvidence(snapshot, [unsafe]).checkpoint, null);
+});
+
+test('negotiation output stays bound to this run and terms, labels fallback, and rejects unsafe economics', () => {
+  const run = { ...snapshot, agreement: { ...snapshot.agreement!, terms: { ...snapshot.agreement!.terms, seller_comp_base_units: '15000000' } } } as Snapshot;
+  const market = { negotiation_mode: 'LIVE / featherless (configured model)', negotiation_live: true,
+    cash_base_units: '30000000', economic_base_units: '38000000', seller_net_base_units: '13000000', seller_comp_base_units: '15000000',
+    current_offer_id: '12345678-1234-1234-1234-123456789abc', future_offer_id: '87654321-1234-1234-1234-123456789abc' };
+  const quote = event(2, 'offer.quoted', { agreement_id: 'agreement', terms_hash: 'hash', market });
+  assert.equal(negotiationEvidence(run, [quote])?.live, true);
+  assert.equal(negotiationEvidence(run, [quote])?.cash, '30000000');
+  assert.equal(negotiationEvidence(run, [quote])?.sellerCompensation, '15000000');
+  assert.equal(negotiationEvidence(run, [quote])?.currentOfferId, market.current_offer_id);
+  assert.equal(negotiationEvidence(run, [quote])?.futureOfferId, market.future_offer_id);
+  const changed = (patch: Record<string, unknown>) => ({ ...quote, payload: { ...quote.payload, market: { ...market, ...patch } } });
+  const fallback = negotiationEvidence(run, [changed({ negotiation_mode: 'NOT LIVE / deterministic fallback (timeout)', negotiation_live: false })]);
+  assert.equal(fallback?.live, false);
+  assert.equal(fallback?.fallback, true);
+  assert.equal(negotiationEvidence(run, [changed({ negotiation_live: false })])?.mode, null);
+  assert.equal(negotiationEvidence(run, [changed({ current_offer_id: '<invalid>' })])?.currentOfferId, null);
+  assert.equal(negotiationEvidence(run, [changed({ cash_base_units: '0.03', economic_base_units: '18446744073709551616', seller_comp_base_units: '1' })])?.cash, null);
+  assert.equal(negotiationEvidence(run, [changed({ seller_comp_base_units: '1' })])?.sellerCompensation, null);
+  for (const unsafe of [{ ...quote, run_id: 'foreign' }, { ...quote, seq: 13 }, { ...quote, provenance: 'REPLAY' as const },
+    { ...quote, payload: { ...quote.payload, terms_hash: 'foreign' } }]) assert.equal(negotiationEvidence(run, [unsafe]), null);
+});
 
 test('epoch display never invents a buyer lease or accepts unsafe and cross-agreement fields', () => {
   assert.equal(receiptEpochs(snapshot, []).seller, 7);
