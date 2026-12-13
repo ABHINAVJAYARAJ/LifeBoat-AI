@@ -219,6 +219,7 @@ def main(argv: list[str] | None = None) -> dict:
     receipts = verifier.receipts()
     for r in receipts:
         validator.validate(r)
+        verifier.mark_posted(r)
     last = receipts[-1]
     steps["receipts"] = {
         "count": len(receipts),

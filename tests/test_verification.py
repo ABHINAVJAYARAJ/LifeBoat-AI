@@ -12,7 +12,7 @@ from hypothesis import strategies as st
 from lifeboat_control.verification import receipts as rc
 from lifeboat_control.verification import risk as vrisk
 from lifeboat_control.verification.receipts import ReceiptRejected, ReceiptValidator
-from lifeboat_control.verification.verifier import LeaseConflict, Verifier
+from lifeboat_control.verification.verifier import LeaseConflict, PostRejected, Verifier
 from lifeboat_schema import models, vectors, wire
 from lifeboat_worker import risk
 from lifeboat_worker.fence import Lease, StaticFence, write_lease_file
@@ -339,9 +339,12 @@ def test_worker_killed_mid_run_failover_keeps_accepted_ids(tmp_path, inputs):
     assert 300 <= len(partial) < 1000
 
     v = make_verifier(tmp_path, terms, inputs)
-    submit(v, terms, partial)
+    val = validator(terms)
+    for d in submit(v, terms, partial):
+        val.validate(d.receipt)
+        v.mark_posted(d.receipt)
     accepted_before = v.accepted_rows()
-    assert len(accepted_before) == len(partial)
+    assert len(accepted_before) == len(partial) == v.posted_cumulative()
 
     # Failover: the lease moves to worker B at epoch 9; only unaccepted rows are re-purchased.
     write_lease_file(lease, slot, 9, b.public_hex, 60)
@@ -359,10 +362,56 @@ def test_worker_killed_mid_run_failover_keeps_accepted_ids(tmp_path, inputs):
     assert all(d.accepted for d in submit(v, terms, risk.read_results(tmp_path / "b.jsonl"), epoch=9))
     assert v.cumulative() == 1000 and v.accepted_rows() == set(range(1000))
     # The validator follows the epoch change; the newest receipt carries the full count.
-    val = validator(terms)
-    rs = v.receipts()
-    for r in rs:
-        if int(r["fields"]["lease_epoch"]) == 9 and val.lease_epoch == 8:
-            val.advance_lease(slot, 9)
+    val.advance_lease(slot, 9)
+    for r in v.receipts()[len(partial) :]:
         val.validate(r)
-    assert val.cumulative == 1000
+        v.mark_posted(r)
+    assert val.cumulative == v.posted_cumulative() == 1000
+
+
+def test_failover_voids_unposted_receipt_and_resigns_it_once(tmp_path, inputs, honest):
+    terms, results = honest
+    slot = terms["current_slot_id"]
+    v, val = make_verifier(tmp_path, terms, inputs), validator(terms)
+    first = submit(v, terms, results[:3])
+    for d in first[:2]:
+        val.validate(d.receipt)
+        v.mark_posted(d.receipt)
+    unposted = first[2].receipt  # signed at epoch 8, never posted
+    assert (v.cumulative(), v.posted_cumulative()) == (3, 2)
+
+    v.set_lease(slot, 9)
+    val.advance_lease(slot, 9)
+    assert (v.cumulative(), v.posted_cumulative()) == (2, 2)
+    assert results[2]["row"] not in v.accepted_rows()
+    with pytest.raises(ReceiptRejected, match="stale_epoch"):
+        val.validate(unposted)
+    with pytest.raises(PostRejected, match="void"):
+        v.mark_posted(unposted)
+
+    again = submit(v, terms, [results[2]], epoch=9)
+    assert again[0].accepted
+    f = again[0].receipt["fields"]
+    assert (f["lease_epoch"], f["sequence"], f["cumulative_accepted_units"]) == ("9", "3", "3")
+    assert val.validate(again[0].receipt) == 3
+    v.mark_posted(again[0].receipt)
+    v.mark_posted(again[0].receipt)  # idempotent
+    assert {d.reason for d in submit(v, terms, results[:3], epoch=9)} == {"duplicate"}
+    with pytest.raises(ReceiptRejected):
+        val.validate(unposted)
+    assert val.cumulative == v.posted_cumulative() == v.cumulative() == 3
+    assert [r["fields"]["sequence"] for r in v.receipts()] == ["1", "2", "3"]
+    assert len(v.receipts(include_void=True)) == 4
+
+
+def test_receipts_post_in_sequence_order(tmp_path, inputs, honest):
+    terms, results = honest
+    v = make_verifier(tmp_path, terms, inputs)
+    ds = submit(v, terms, results[:2])
+    with pytest.raises(PostRejected, match="order"):
+        v.mark_posted(ds[1].receipt)
+    with pytest.raises(PostRejected, match="unknown"):
+        v.mark_posted({**ds[0].receipt, "signature": ds[1].receipt["signature"]})
+    v.mark_posted(ds[0].receipt)
+    v.mark_posted(ds[1].receipt)
+    assert v.posted_cumulative() == 2
