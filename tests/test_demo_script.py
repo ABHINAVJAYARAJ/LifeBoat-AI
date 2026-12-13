@@ -1,32 +1,40 @@
 """`scripts/demo.sh` must never say a chain settles while the control plane reports otherwise
-(ASR31-01). These tests run the real script with `--check`: it starts the services, prints the
-start banner and stops. They need Node and the terminal's dependencies; the local-validator
-case also needs the Solana CLI and the built programme. Absent prerequisites skip with the
-reason, and fail instead when LIFEBOAT_REQUIRE_CHAIN=1."""
+(ASR31-01). These tests run the real script with `--check`: it starts the services on their
+fixed ports, prints the start banner and stops. They need Node, the terminal's installed
+dependencies and ports 8000 and 5173 free; the local-validator case also needs the Solana CLI,
+the built programme and port 8899. A missing prerequisite skips with the reason, and fails
+instead when LIFEBOAT_REQUIRE_DEMO=1 (set in CI's escrow job, which runs this file on its own
+because the chain tests' validator holds port 8000 while they run)."""
 
 import os
 import shutil
+import socket
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from lifeboat_chain.localnet import unavailable_reason
 from lifeboat_control.app import create_app
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def _unavailable(reason: str):
-    if os.environ.get("LIFEBOAT_REQUIRE_CHAIN") == "1":
+    if os.environ.get("LIFEBOAT_REQUIRE_DEMO") == "1":
         pytest.fail(reason)
     pytest.skip(reason)
 
 
-def _banner(state: Path, *args: str, mode: str | None = None) -> str:
+def _banner(state: Path, *args: str, mode: str | None = None, ports=(8000, 5173)) -> str:
     if not shutil.which("node") or not shutil.which("npm"):
         _unavailable("Node and npm are needed to start the terminal")
+    if not (ROOT / "apps" / "web" / "node_modules").is_dir():
+        _unavailable("the terminal's dependencies are not installed (npm ci in apps/web)")
+    for port in ports:
+        with socket.socket() as probe:
+            if probe.connect_ex(("127.0.0.1", port)) == 0:
+                _unavailable(f"port {port} is in use")
     env = {k: v for k, v in os.environ.items() if not k.startswith("LIFEBOAT_")}
     env["VENV"] = sys.prefix
     env["LIFEBOAT_DEMO_STATE"] = str(state)  # never the operator's var/demo
@@ -58,10 +66,14 @@ def _settlement_lines(banner: str) -> str:
 
 
 def test_local_validator_banner_states_what_the_control_plane_reports(tmp_path):
+    try:
+        from lifeboat_chain.localnet import unavailable_reason
+    except ImportError:
+        _unavailable("the chain client is not installed (pip install -e .[chain])")
     reason = unavailable_reason()
     if reason:
         _unavailable(reason)
-    banner = _banner(tmp_path / "demo", mode="local-validator")
+    banner = _banner(tmp_path / "demo", mode="local-validator", ports=(8000, 5173, 8899))
     reported = _reported_by_control_plane(tmp_path)
     settlement = _settlement_lines(banner)
 

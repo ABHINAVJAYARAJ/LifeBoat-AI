@@ -76,3 +76,5 @@ jobs:
         working-directory: apps/web
       - name: Local-validator tests
         run: LIFEBOAT_REQUIRE_CHAIN=1 pytest -q tests/chain
+      - name: Start script against the real validator (on its own: it needs the fixed ports)
+        run: LIFEBOAT_REQUIRE_DEMO=1 pytest -q tests/test_demo_script.py
