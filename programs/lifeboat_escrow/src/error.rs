@@ -62,4 +62,6 @@ pub enum EscrowError {
     DuplicateJob,
     #[msg("only the programme's upgrade authority may set the configuration")]
     ConfigAuthority,
+    #[msg("resume acknowledgement names a different checkpoint than the stop or revocation")]
+    CheckpointMismatch,
 }

@@ -16,16 +16,16 @@ make test-chain      # builds the programme, then pytest tests/chain on a real v
 | Suite | Result |
 |---|---|
 | `cargo test -p lifeboat_escrow` (golden wire and settlement vectors, Ed25519 instruction parsing) | 5 passed |
-| `pytest tests/chain` (local validator, real SPL token accounts) | 57 passed, 0 failed, 0 skipped |
+| `pytest tests/chain` (local validator, real SPL token accounts) | 59 passed, 0 failed, 0 skipped |
 
 ## Demo contract, balances read from the validator
 
-Raw record with every transaction signature, slot and balance after each step: `docs/evidence/escrow-local-validator.json` (commit `65caef6` plus the rebase fix-up, programme id `HQDeTuJb3udxULmyQ5HRarX8bj69Nn1vbQiF3ChUt2Lp`).
+Raw record with every transaction signature, slot and balance after each step: `docs/evidence/escrow-local-validator.json` (run on the working tree on top of commit `a19d337`, programme id `HQDeTuJb3udxULmyQ5HRarX8bj69Nn1vbQiF3ChUt2Lp`).
 
 | Run | Token balances in base units, before → after |
 |---|---|
-| Without bond | buyer 999294500000 → 999264500000 | seller 45000000 → 60000000 | provider 1000020400000 → 1000032400000 | fee 5100000 → 8100000 |
-| With 25-token bond | buyer 999264500000 → 999234500000 | seller 60000000 → 75000000 | provider 1000032400000 → 1000044400000 | fee 8100000 → 11100000 |
+| Without bond | buyer 999294500000 → 999264500000 · seller 45000000 → 60000000 · provider 1000020400000 → 1000032400000 · fee 5100000 → 8100000 |
+| With 25-token bond | buyer 999264500000 → 999234500000 · seller 60000000 → 75000000 · provider 1000032400000 → 1000044400000 · fee 8100000 → 11100000 |
 
 Buyer pays 30, provider receives 12, seller 15, platform 3; vault and bond vault end at 0; the bond returns to the provider in full.
 
@@ -37,12 +37,12 @@ tests/chain/test_adversarial.py::test_stale_sequence_and_decreasing_count_are_re
 tests/chain/test_adversarial.py::test_out_of_order_replay_of_an_earlier_receipt_pays_nothing PASSED
 tests/chain/test_adversarial.py::test_repeat_of_the_last_job_is_rejected PASSED
 tests/chain/test_adversarial.py::test_receipt_with_a_wrong_binding_is_rejected[cumulative_accepted_units=1001-OverCap] PASSED
-tests/chain/test_adversarial.py::test_receipt_with_a_wrong_binding_is_rejected[provider_id=bb926f90-PartyMismatch] PASSED
-tests/chain/test_adversarial.py::test_receipt_with_a_wrong_binding_is_rejected[buyer_id=13ebff2a-PartyMismatch] PASSED
-tests/chain/test_adversarial.py::test_receipt_with_a_wrong_binding_is_rejected[slot_id=3ef3fa46-SlotMismatch] PASSED
+tests/chain/test_adversarial.py::test_receipt_with_a_wrong_binding_is_rejected[provider_id=d76cc316-PartyMismatch] PASSED
+tests/chain/test_adversarial.py::test_receipt_with_a_wrong_binding_is_rejected[buyer_id=e3f6430f-PartyMismatch] PASSED
+tests/chain/test_adversarial.py::test_receipt_with_a_wrong_binding_is_rejected[slot_id=420d79aa-SlotMismatch] PASSED
 tests/chain/test_adversarial.py::test_receipt_with_a_wrong_binding_is_rejected[lease_epoch=7-EpochMismatch] PASSED
 tests/chain/test_adversarial.py::test_receipt_with_a_wrong_binding_is_rejected[lease_epoch=6-EpochMismatch] PASSED
-tests/chain/test_adversarial.py::test_receipt_with_a_wrong_binding_is_rejected[agreement_id=6b9f26eb-AgreementMismatch] PASSED
+tests/chain/test_adversarial.py::test_receipt_with_a_wrong_binding_is_rejected[agreement_id=80c2c796-AgreementMismatch] PASSED
 tests/chain/test_adversarial.py::test_receipt_with_a_wrong_binding_is_rejected[terms_hash=abababab-AgreementMismatch] PASSED
 tests/chain/test_adversarial.py::test_receipt_with_a_wrong_binding_is_rejected[program_id=cdcdcdcd-AgreementMismatch] PASSED
 tests/chain/test_adversarial.py::test_receipt_with_a_wrong_binding_is_rejected[network_id=1-AgreementMismatch] PASSED
@@ -80,6 +80,8 @@ tests/chain/test_reconciliation.py::test_new_transaction_is_signed_only_after_th
 tests/chain/test_reconciliation.py::test_node_outage_leaves_the_intent_pending PASSED
 tests/chain/test_reconciliation.py::test_rejected_transaction_is_recorded_failed_and_not_resent PASSED
 tests/chain/test_reconciliation.py::test_idempotency_key_cannot_be_reused_for_a_different_payment PASSED
+tests/chain/test_reconciliation.py::test_identical_payments_under_two_keys_are_two_transactions PASSED
+tests/chain/test_reconciliation.py::test_second_client_on_the_same_journal_cannot_replace_a_claimed_intent PASSED
 tests/chain/test_settlement.py::test_full_delivery_pays_12_15_3_and_refunds_20 PASSED
 tests/chain/test_settlement.py::test_partial_delivery_of_700_pays_only_accepted_work PASSED
 tests/chain/test_settlement.py::test_release_by_provider_lease_revocation_then_zero_units PASSED

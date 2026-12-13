@@ -4,13 +4,13 @@
   "token": "LBT test token (SPL mint created for this run, 6 decimals; not USDC)",
   "validator": "4.4.2",
   "program_id": "HQDeTuJb3udxULmyQ5HRarX8bj69Nn1vbQiF3ChUt2Lp",
-  "mint": "2CEr6vt4pnB64ynnB6g6eqay5mfAia7UjASm7ZbrqFaY",
-  "commit": "65caef67976ed0d9d4147cda81ad68a0656dd5e6",
+  "mint": "HMsyrefT1poxWDEXhZB7C21kYQfxXE26xecHvd2YMQEp",
+  "commit": "a19d33796c93664e93dc9860c822b7f2fd2a6140",
   "amounts": "integer base units of the mint",
   "runs": {
     "without_bond": {
-      "agreement": "6UWGtdyK1rtLgfVghBSFQv3MwQgZJrFDX2dMk4QcRBiR",
-      "terms_sha256": "69e8800df10c58c3e4314052470995b6184c85f495433852ed0ff8ef5d961dc1",
+      "agreement": "HtVJSHUTyo215jkSEdKHQPuEfTXF5w1reEHBHZYYmFyE",
+      "terms_sha256": "9e3d5d580a6b9bbc6cdfe2dda3aa74109e63f510f0b8cd90188d667ca1665052",
       "bond_base_units": 0,
       "balances_before": {
         "buyer": 999294500000,
@@ -28,9 +28,9 @@
       "steps": [
         {
           "step": "open",
-          "signature": "126VFZqcGb5FBeCvjqj6FfeDXSpZqFbHTySb7PqPRg2JmyQKD1jz2zxZBgmuq7kYeo7CyL8daQw5vjT6cGUs7HjH",
+          "signature": "5ABg5ZsixwUUiZjfu5sod9SKbjjFhGqB8N5rBi3wnV4oVJp5MbbsE6RJG7zpvjRf5NzMWJNPRDKwpD1TiSrUZNv3",
           "status": "confirmed",
-          "slot": 197,
+          "slot": 200,
           "balances_after": {
             "buyer": 999294500000,
             "seller": 45000000,
@@ -40,9 +40,9 @@
         },
         {
           "step": "confirm_party seller consent",
-          "signature": "pTwJc8WM7QUeruHkJUKmbk2gwHyfFovsEp2mEpHeyLXzABAUXNQQZgYQynwqwsRmNJDSaC6w4HdsLk6YZk7vNcS",
+          "signature": "4nW9czoRMa3Bct9Fd9RV99FPP3pYV7AdsFTWDRoCvdVXEQpmFtjF3y7aJtqrU9zGge1FYCSyCtywnyJtTT1jDPDq",
           "status": "confirmed",
-          "slot": 198,
+          "slot": 201,
           "balances_after": {
             "buyer": 999294500000,
             "seller": 45000000,
@@ -53,9 +53,9 @@
         },
         {
           "step": "confirm_party provider consent",
-          "signature": "5KzjnRLELNv65p62zxQCLGwM2ZfPCnyANw8JSGi8xhvZJHwPkBT7fKqKKcuqmST9MTCf7oMvofD3iyrgkxAbGJrw",
+          "signature": "481AQnUDwmzPSEHHXCimnFNjU5SQdHNomP8TMXpEHHgx1wgotgNPVEWVPvRXavTb2E217nXsDuytfeSRyYScAkv3",
           "status": "confirmed",
-          "slot": 199,
+          "slot": 202,
           "balances_after": {
             "buyer": 999294500000,
             "seller": 45000000,
@@ -66,9 +66,9 @@
         },
         {
           "step": "confirm_party enrolment grant",
-          "signature": "5y1bnn6smzRkA9jfLV97c6KXuBicy3PM2ZpqNqLeSmuXGbp7TZQhb73oZ5DXVqLdJ6QNQVgsZ9sQfUC9PFRH5xPm",
+          "signature": "3maXaEpjDkZcjoQ5cpGEC3mqCGBTMP3yWBp6JNmEyigsnjZSbLsjZUnxECzKQYioTAZBvhCPCxH14dbaPQZ628Hm",
           "status": "confirmed",
-          "slot": 200,
+          "slot": 203,
           "balances_after": {
             "buyer": 999294500000,
             "seller": 45000000,
@@ -79,46 +79,7 @@
         },
         {
           "step": "fund",
-          "signature": "4U7oGXSLypC5kpdRWmwiHSh3RCm3JAqq4TNYwwq8JPdHViefUuxaidjGP7tbuhinB5GwLbXijk1q8TCRXnWPwVTB",
-          "status": "confirmed",
-          "slot": 201,
-          "balances_after": {
-            "buyer": 999244500000,
-            "seller": 45000000,
-            "provider": 1000020400000,
-            "fee": 5100000,
-            "vault": 50000000
-          }
-        },
-        {
-          "step": "accept_release",
-          "signature": "4LJPjvUK5rGQAxJ5PYKSx6AWT7NmyQDDM9gyYxNv4eVK1J1jm9ADuUBnxGQZ9qxZc8H573s6zJ8iXECjahZERccW",
-          "status": "confirmed",
-          "slot": 202,
-          "balances_after": {
-            "buyer": 999244500000,
-            "seller": 45000000,
-            "provider": 1000020400000,
-            "fee": 5100000,
-            "vault": 50000000
-          }
-        },
-        {
-          "step": "accept_meter 1000",
-          "signature": "JY3js2mjF7tULBFEmfXVcByfasYWefHxcfjfu348V4zkV8in4HDDgFfTWkv3FtPNKXnMSePzPvmNHjV3eYtHbqC",
-          "status": "confirmed",
-          "slot": 203,
-          "balances_after": {
-            "buyer": 999244500000,
-            "seller": 45000000,
-            "provider": 1000020400000,
-            "fee": 5100000,
-            "vault": 50000000
-          }
-        },
-        {
-          "step": "confirm_resume",
-          "signature": "3yZmn5vXQHmgtMi6KGUxZjv13RJGunwYwwFJQtKGjGfhQBy7iwEBVkH9MvFjEiq8pLymDRSqNCKuFzGSwgp8duLs",
+          "signature": "3Sy7h5KzDs2WYuJ85JvyxhLkKRLECYWERkNrGk3tGZgoaqjqkCtiXDvZWGkhuAbQ8xbUY4mhFiEcAMSa96vNF3bq",
           "status": "confirmed",
           "slot": 204,
           "balances_after": {
@@ -130,8 +91,8 @@
           }
         },
         {
-          "step": "settle",
-          "signature": "JJLLJXTPSLSCKqDBGUmSEwNbZMW2FkyJpBvep1FG3rBcxGU6rVjMTHnWbWPP9HjisMRu1HwDFiryjDwmyEzBLvV",
+          "step": "accept_release",
+          "signature": "5rD399euj58iwx6abvpuYBLDh9QAyAaNZvdgHbwc9YevMmerx9GcKijeh9CipMrmXCxVdV6DoRMYpZfFEDgg2fhp",
           "status": "confirmed",
           "slot": 205,
           "balances_after": {
@@ -143,10 +104,49 @@
           }
         },
         {
-          "step": "payout provider",
-          "signature": "4GFkXSUYSAjgssrq4YSFDwBtVozPTPGUeHaavq3bfUCAN1ueV7Gj1kMaRc1z3wxNxf5pawaFD6dveZvBVpfTAyxh",
+          "step": "accept_meter 1000",
+          "signature": "5EX54jPZoVUad6MoiAsYeSwiwgvYtAL4jSWRne47tfdDRDLrBWaiEmnU6fXsDpNXpAJLWxjfc8FdWFkDrM4gGxmj",
           "status": "confirmed",
           "slot": 206,
+          "balances_after": {
+            "buyer": 999244500000,
+            "seller": 45000000,
+            "provider": 1000020400000,
+            "fee": 5100000,
+            "vault": 50000000
+          }
+        },
+        {
+          "step": "confirm_resume",
+          "signature": "Cs6Xj2r9fb5dk2RN79Nu7JqP54vg6zaoMsvu3ATKCvzcbg2zTU7SnSTcwcL5RzAZDLhsiYoyiib9oQrFEPoNmHM",
+          "status": "confirmed",
+          "slot": 207,
+          "balances_after": {
+            "buyer": 999244500000,
+            "seller": 45000000,
+            "provider": 1000020400000,
+            "fee": 5100000,
+            "vault": 50000000
+          }
+        },
+        {
+          "step": "settle",
+          "signature": "2P2ywxPf3nY4XHDx8Q63BDiggHrnu6JD3MTQ7huM5S9YiJFaK8PJrQUjZfiMVnjn1bZgBTTJaX3RgwkHPrJgGBXe",
+          "status": "confirmed",
+          "slot": 208,
+          "balances_after": {
+            "buyer": 999244500000,
+            "seller": 45000000,
+            "provider": 1000020400000,
+            "fee": 5100000,
+            "vault": 50000000
+          }
+        },
+        {
+          "step": "payout provider",
+          "signature": "2QWnsuY4zYRARWcoDbytkkEVU9M8JUUazNaqKGfRfY7dy9vxXEAZQCvP2UU3gB5pv4eMhvchpA4iMqERvXsrYLYh",
+          "status": "confirmed",
+          "slot": 209,
           "balances_after": {
             "buyer": 999244500000,
             "seller": 45000000,
@@ -157,9 +157,9 @@
         },
         {
           "step": "payout seller",
-          "signature": "G8BnqSdihgo7AtJynCDu5Afg3s62DCx2mAp2DjziFM4Y6MnPbvyqvHftT9scGNecdFRSo6mQXPVaGKbmFnJgToq",
+          "signature": "3RaXDAL1J24hFx5GiexcCkVAsWgFR76fYR4wJhVK6uJTsKCDzkatsrJrHjEZGmdGMMLbJHv1xUdiBkdGueAVQyqG",
           "status": "confirmed",
-          "slot": 207,
+          "slot": 210,
           "balances_after": {
             "buyer": 999244500000,
             "seller": 60000000,
@@ -170,9 +170,9 @@
         },
         {
           "step": "payout fee",
-          "signature": "mQXBhRvhaRrVEbtH1HcPBzyeYu97UaHfsnUjKSkd5eytkX1Jp2HCfGKXNbEKmNmHvrCssoKziW3MBJjM9mhH5c7",
+          "signature": "rZjH4qu7VqD3Q7KzaTjYr6SdTHxvbzJ5Hz65c7mMXRTnHieEeJVD1t9QydVGLpcSnUpcpey2PVCkt6wDTHX4fHs",
           "status": "confirmed",
-          "slot": 208,
+          "slot": 211,
           "balances_after": {
             "buyer": 999244500000,
             "seller": 60000000,
@@ -183,9 +183,9 @@
         },
         {
           "step": "payout buyer",
-          "signature": "4MQwP5364f39MVyEkEEmzAhZZ1MW5ofdW7DcbjRXQNLxt83SySn163xqmKADNY3YmAJAJu5QiokdtbHJsAQswLn1",
+          "signature": "A4Xbwiu1w2wdTwsJm1yoJikds7D22QeXBymdTVWBz1EjFz2ZkANJeDwQ6GvKZbzwibN95ukZJdmtWfVCb5i76BP",
           "status": "confirmed",
-          "slot": 209,
+          "slot": 212,
           "balances_after": {
             "buyer": 999264500000,
             "seller": 60000000,
@@ -197,8 +197,8 @@
       ]
     },
     "with_bond": {
-      "agreement": "58KHzHYY3rCMHGiEkHbvmefUzvvzF3SkGNVXWhb59Czw",
-      "terms_sha256": "ed8862ab9fd2f3817b3984447631e86ac8582373d651d4e70674753fad620a1c",
+      "agreement": "DC2LTEM4cAXBbv99rpR9UzsN7ARBHe82j9s16CxzVNJ4",
+      "terms_sha256": "683959919ba57467ff660d66d7666888cd084e5f0830edb1e71cc7e8e403c07c",
       "bond_base_units": 25000000,
       "balances_before": {
         "buyer": 999264500000,
@@ -217,9 +217,9 @@
       "steps": [
         {
           "step": "open",
-          "signature": "zjQoUhoL6HL1CT2sd4EaPM2Z5iTjRZdu1KA5b6umz1TxENJAwpVkyCnDuxJSJ4dGpyi12MHcZwSbQporn3iqXb5",
+          "signature": "5wNS8dWvxfFVkSGATSjuTwz4Us2qVxUkZR7xfGjxzQkDMa8JUu1PGnC5hxAZRjj52hJzvn2HGP4sC54ujmheHNdT",
           "status": "confirmed",
-          "slot": 210,
+          "slot": 213,
           "balances_after": {
             "buyer": 999264500000,
             "seller": 60000000,
@@ -229,9 +229,9 @@
         },
         {
           "step": "confirm_party seller consent",
-          "signature": "4y17rWXk64soRHofkmdQxkd3BaaYRYPakD5kJLXCwxgXSyBxh6r1n73F5iZ5bUjyQegRq68wxi3ezn3GA1LfoANM",
+          "signature": "5zU3QDFvbufh45SQ7yNv6gQR7uJ13JWVZktpjNvMbGjL9BKnDuKr4d9MBecVqTq8uPaZSxVH7E6zWZNUdFdFGzya",
           "status": "confirmed",
-          "slot": 211,
+          "slot": 214,
           "balances_after": {
             "buyer": 999264500000,
             "seller": 60000000,
@@ -242,9 +242,9 @@
         },
         {
           "step": "confirm_party provider consent",
-          "signature": "5yUnWPSeJKjf1YMwCSB3REzWMTMFSeLkdj7bW8hVTHePdN9eJN1wG89aCd1Yx2MZERQdpYL7tt5VUuU3AKDbSHrg",
+          "signature": "APV23cVAimU1WfcfMkKk6gnqYrd8dJ4es3vwL9wPffRT4XuKzwMiskvEywzhtu9XEb4KUzr1J7bjDGPXNC1fwiH",
           "status": "confirmed",
-          "slot": 212,
+          "slot": 215,
           "balances_after": {
             "buyer": 999264500000,
             "seller": 60000000,
@@ -255,9 +255,9 @@
         },
         {
           "step": "confirm_party enrolment grant",
-          "signature": "2oK3Fq6ycakit9jf7e4WwN9v8ivhNFYJuZ7G3e1VWqqgoEHStG7CAB4riX4aPE3ZpfXu3657MJKjgin7hkdDRZDQ",
+          "signature": "3S8PvE81nhhEvHovf5S1Udm5otHMN7Mfz21VqPmhqy6RHnUqr3ZgCcpWJH6fwSH2tR6PppzWaXyq9TArgQp1YxyY",
           "status": "confirmed",
-          "slot": 213,
+          "slot": 216,
           "balances_after": {
             "buyer": 999264500000,
             "seller": 60000000,
@@ -268,9 +268,9 @@
         },
         {
           "step": "fund_bond",
-          "signature": "xcwjnT2co3KbkkxiG738j15ZKsQR9TGVJPrG6QsAatGUb7B9XLfPRZfv7G7tE4DqaiFaxioUyhgVQbDQS6wQRXB",
+          "signature": "2FTWt4ZtgUq6VEgDVxFrxxQWJMEkJoov9awPP3gaPV4ZSYCFFcfMVqfdZWcsoLU8YMX4Te6G42RPdgWdA5kcbiBV",
           "status": "confirmed",
-          "slot": 214,
+          "slot": 217,
           "balances_after": {
             "buyer": 999264500000,
             "seller": 60000000,
@@ -282,49 +282,7 @@
         },
         {
           "step": "fund",
-          "signature": "2PQ6UKtBLfxS5dupAKf4rQjWByW2pqGQsmmQdCz15C7mWyWL7jqyf3e1h6xh1YF52Z4Fpu2LcWjiJZaRWQ4DAE9a",
-          "status": "confirmed",
-          "slot": 215,
-          "balances_after": {
-            "buyer": 999214500000,
-            "seller": 60000000,
-            "provider": 1000007400000,
-            "fee": 8100000,
-            "vault": 50000000,
-            "bond_vault": 25000000
-          }
-        },
-        {
-          "step": "accept_release",
-          "signature": "2RKA1sF6nAtf1gnCdwW9r1xvwSR4F7hKftxJRZ2whFAhNnFyezJyuhF9RRijNfxW3E22i8rJQjeTHTz2ro7eA3dg",
-          "status": "confirmed",
-          "slot": 216,
-          "balances_after": {
-            "buyer": 999214500000,
-            "seller": 60000000,
-            "provider": 1000007400000,
-            "fee": 8100000,
-            "vault": 50000000,
-            "bond_vault": 25000000
-          }
-        },
-        {
-          "step": "accept_meter 1000",
-          "signature": "5pQMaguQvNnkarvBGStpvxXgsqziqvkP4fwEsi3SMG6XafZXEpzWC1oJhRdVUaJUuPr1yVwQkwYswfty2dehFqcD",
-          "status": "confirmed",
-          "slot": 217,
-          "balances_after": {
-            "buyer": 999214500000,
-            "seller": 60000000,
-            "provider": 1000007400000,
-            "fee": 8100000,
-            "vault": 50000000,
-            "bond_vault": 25000000
-          }
-        },
-        {
-          "step": "confirm_resume",
-          "signature": "32VHxhrSbBHxHBYPjGgMWsVsFDDXtRtzFQbtQsVFUzRKdcQGPw521uRAaEpoFH1P9rW7bSzaqSJrpVPWSTJQ5uzY",
+          "signature": "2qM8XpUdoZxuqunJzuYVqUDXbkt71jZbhh1H42Jn8vUjsgEnhjuPjbBkoiWyzHDaasSnsAAo74tb8Ni7UDodyxPE",
           "status": "confirmed",
           "slot": 218,
           "balances_after": {
@@ -337,8 +295,8 @@
           }
         },
         {
-          "step": "settle",
-          "signature": "JTNdZynQBeoyZFW31ekGn5QVSZYd93ib2KHQ99U9Mf2oCmLFK22c2o2w6TC8nSq9esTtvaXpgRxxw35sYefrMFb",
+          "step": "accept_release",
+          "signature": "4zXpi5a1c9kQoy3iNsYMufgsWnLHEFvLQab9bTs5VmfLNeENhyqoSQ7jbcpMKCDhVb1HpXc8WRi8PYZ22KGQ4ah6",
           "status": "confirmed",
           "slot": 219,
           "balances_after": {
@@ -351,10 +309,52 @@
           }
         },
         {
-          "step": "payout provider",
-          "signature": "5qCPQ12niY6LwDNnBFbX2xkEQKaS6XfabvLFgekaJpYzT24nQxA6rrrcbuM2swAeMSfXmKgprZYy9wqYwfURZMdr",
+          "step": "accept_meter 1000",
+          "signature": "4f9jt4Hx6VNNksgr63whCA7cJnFTA1qoETTj39BCeBw4bwQy2ZfYSV1r9aAjDEvbD9erhUVD2KNXG7Z3JndyFjmy",
           "status": "confirmed",
           "slot": 220,
+          "balances_after": {
+            "buyer": 999214500000,
+            "seller": 60000000,
+            "provider": 1000007400000,
+            "fee": 8100000,
+            "vault": 50000000,
+            "bond_vault": 25000000
+          }
+        },
+        {
+          "step": "confirm_resume",
+          "signature": "3asyVWXtnMw5VnqybP8CtgWbG7tdttKn98UQPJA7R82pC3EfFKiHt7mhvJdoJgELost4dRDYf2SFdamFD3HPnxsD",
+          "status": "confirmed",
+          "slot": 221,
+          "balances_after": {
+            "buyer": 999214500000,
+            "seller": 60000000,
+            "provider": 1000007400000,
+            "fee": 8100000,
+            "vault": 50000000,
+            "bond_vault": 25000000
+          }
+        },
+        {
+          "step": "settle",
+          "signature": "5iPEAc3nmuyreS571wYAiQKr6FVxqnPj7r8SzfxQz3mVrroQAdTNk75muDA3GLqAGj21xVS8xN7QkATnS63wLSYi",
+          "status": "confirmed",
+          "slot": 222,
+          "balances_after": {
+            "buyer": 999214500000,
+            "seller": 60000000,
+            "provider": 1000007400000,
+            "fee": 8100000,
+            "vault": 50000000,
+            "bond_vault": 25000000
+          }
+        },
+        {
+          "step": "payout provider",
+          "signature": "2mH46Ak3sVP11Qzwcu9fXoqkJ5yX2yBrfxyxd6jnVsWvZUCLpgGh3HqWdmXLuCBsuT16xBJPC9esyiiigmjNjWdj",
+          "status": "confirmed",
+          "slot": 223,
           "balances_after": {
             "buyer": 999214500000,
             "seller": 60000000,
@@ -366,9 +366,9 @@
         },
         {
           "step": "payout seller",
-          "signature": "3NvPS8eQySt5pcww13WTUcPudKr5JuE9NapfDayQz5KqbYZCK9sNo8TJVQCLLGEdHWNFRdBF4VzsrsUXsqiQfUrc",
+          "signature": "cjouPJMXhTPB4HTkUYRXwRWPBAGKc4sUFryRyAtGykLVbcjcrUaUU7gFA4sJd8TwTqvfroS2e2cmvQacbftg4oa",
           "status": "confirmed",
-          "slot": 221,
+          "slot": 224,
           "balances_after": {
             "buyer": 999214500000,
             "seller": 75000000,
@@ -380,9 +380,9 @@
         },
         {
           "step": "payout fee",
-          "signature": "2Jw7poRYwJfVSafLLrqQjUqdqPtjW3i5nWQHcWGAJ95Nog4guLaGic7hQSMuGkQ9Mhx9KHSKhfWpHgSDmAhfVmkR",
+          "signature": "3h2RWQkG9kJSqkXZfcUqDupQKuRCNofswCBmVnsjfKt4f11UBrsK9CBfAZvSm7yrRd1DhCVur33S2vQGYX7PgDAG",
           "status": "confirmed",
-          "slot": 222,
+          "slot": 225,
           "balances_after": {
             "buyer": 999214500000,
             "seller": 75000000,
@@ -394,9 +394,9 @@
         },
         {
           "step": "payout buyer",
-          "signature": "3fyqFsd7gJNFo1uN6V789RtHby5JXob4BJBL5V5Kc5aiefSZRF1nfxqWt16wHT3E7FGFZSigDvY6GneDLsUVgmAN",
+          "signature": "2TS2KWgsKgnprWdj5dB7JMC4sGiRrSVQiZDexvBkbj1pfnBvB21zZ9hapGKGDwAVfnh5VmHLH1NK7fJNHhrpstVZ",
           "status": "confirmed",
-          "slot": 223,
+          "slot": 226,
           "balances_after": {
             "buyer": 999234500000,
             "seller": 75000000,
@@ -408,9 +408,9 @@
         },
         {
           "step": "return_bond",
-          "signature": "3qY1dhpo3Zpdu3ZU9fBF5vC6PatHcG3X3SANKVJT4kSAnTuF7t87mxDDB3SkS8eeqZfLnc2HL18Qo6rp5nYjnYsB",
+          "signature": "EHtfr4LBN6Sq4Mdfs1nrWgmmk5onSfJbkK41NA6gqzynRdpWtgHDm8vAfQ8Wwnx6jCGnZ2dsNSLaZPUTpMbFyxV",
           "status": "confirmed",
-          "slot": 224,
+          "slot": 227,
           "balances_after": {
             "buyer": 999234500000,
             "seller": 75000000,

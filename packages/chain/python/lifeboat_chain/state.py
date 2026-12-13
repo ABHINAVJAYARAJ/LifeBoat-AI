@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from solders.pubkey import Pubkey
 
 _DISCRIMINATOR = hashlib.sha256(b"account:Agreement").digest()[:8]
-_LAYOUT = struct.Struct("<8B16s32s16s16s16s16sQ16sQ16s" + "32s" * 8 + "7Q4qI4Q4Q4Q2Q")
+_LAYOUT = struct.Struct("<8B16s32s16s16s16s16sQ16sQ16s32s" + "32s" * 8 + "7Q4qI4Q4Q4Q2Q")
 
 # Order of `EscrowError` in programs/lifeboat_escrow/src/error.rs; codes start at 6000.
 ERRORS = (
@@ -44,6 +44,7 @@ ERRORS = (
     "BindingMismatch",
     "DuplicateJob",
     "ConfigAuthority",
+    "CheckpointMismatch",
 )
 
 
@@ -114,8 +115,8 @@ def decode_agreement(data: bytes) -> Agreement:
     if data[:8] != _DISCRIMINATOR or len(data) < 8 + _LAYOUT.size:
         raise ValueError("not a lifeboat_escrow Agreement account")
     f = _LAYOUT.unpack_from(data, 8)
-    keys = [Pubkey.from_bytes(k) for k in f[18:26]]
-    numbers = f[26:]
+    keys = [Pubkey.from_bytes(k) for k in f[19:27]]
+    numbers = f[27:]
     return Agreement(
         state=State(f[1]),
         network_id=f[2],

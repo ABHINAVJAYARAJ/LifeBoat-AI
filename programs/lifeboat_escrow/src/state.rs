@@ -75,6 +75,8 @@ pub struct Agreement {
     pub future_slot_epoch: u64,
     /// Job of the last accepted receipt.
     pub last_job_id: [u8; 16],
+    /// Checkpoint hash named by the accepted stop or revocation.
+    pub checkpoint_sha256: [u8; 32],
 
     pub buyer_wallet: Pubkey,
     pub seller_wallet: Pubkey,

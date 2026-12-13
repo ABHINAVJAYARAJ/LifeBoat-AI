@@ -228,6 +228,8 @@ def test_resume_needs_the_seller_worker_and_a_live_lease(world):
         (deal.resume_ixs(kind=2), "WrongAckKind"),
         (deal.resume_ixs(slot_id=str(uuid.uuid4())), "SlotMismatch"),
         (deal.resume_ixs(lease_epoch=2), "EpochMismatch"),
+        # Resuming from anything but the checkpoint the seller was stopped at earns no fee.
+        (deal.resume_ixs(subject_sha256="44" * 32), "CheckpointMismatch"),
         # Back on the original slot only under an epoch newer than the buyer's lease.
         (deal.resume_ixs(slot_id=deal.terms["current_slot_id"], lease_epoch=9), "EpochMismatch"),
     ]
@@ -301,6 +303,8 @@ def test_consent_and_grant_must_be_for_this_agreement_role_and_time(world):
     cases = [
         (ix.confirm_party(deal.address, *other.consent(2, world.seller_key)), "AgreementMismatch"),
         (deal.seller_consent_ixs(expires_at=now - 1), "MessageTimeInvalid"),
+        # A consent that lapses inside the funding window could be used after it expired.
+        (deal.seller_consent_ixs(expires_at=int(deal.terms["funding_deadline"]) - 1), "MessageTimeInvalid"),
         (deal.seller_consent_ixs(party_id=deal.terms["provider_id"]), "PartyMismatch"),
         (deal.seller_consent_ixs(role=1), "WrongAckKind"),  # a buyer consent binds nothing
         # The seller's key cannot stand in as the provider, and the reverse.

@@ -131,7 +131,12 @@ pub mod lifeboat_escrow {
                     && consent.terms_hash == a.terms_hash,
                 EscrowError::AgreementMismatch
             );
-            require!(now <= consent.expires_at, EscrowError::MessageTimeInvalid);
+            // A consent must stay valid for the whole funding window, so `fund`
+            // can never rely on one that has since expired.
+            require!(
+                now <= consent.expires_at && consent.expires_at >= a.funding_deadline,
+                EscrowError::MessageTimeInvalid
+            );
             match consent.role {
                 wire::CONSENT_SELLER => {
                     require!(consent.party_id == a.seller_id, EscrowError::PartyMismatch);
@@ -269,6 +274,7 @@ pub mod lifeboat_escrow {
             EscrowError::DeadlinePassed
         );
         a.interrupted = true;
+        a.checkpoint_sha256 = ack.subject_sha256;
         a.state = State::Active;
         emit!(ReleaseAccepted {
             agreement: a.key(),
@@ -358,6 +364,11 @@ pub mod lifeboat_escrow {
         );
         let expected_key = a.seller_ack_key;
         check_ack(a, &ack, &signer, &expected_key)?;
+        // Resumption counts only from the checkpoint the seller was stopped at.
+        require!(
+            ack.subject_sha256 == a.checkpoint_sha256,
+            EscrowError::CheckpointMismatch
+        );
         // The seller resumes in the later slot, or in the original one under a
         // newer epoch than the one it was stopped at.
         if ack.slot_id == a.future_slot_id {

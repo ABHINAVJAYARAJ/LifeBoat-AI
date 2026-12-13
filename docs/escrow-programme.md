@@ -18,7 +18,7 @@ An Anchor programme that holds a buyer's escrow in a programme-owned SPL token v
 | `fund` | buyer wallet | all three keys confirmed; bond present when the terms require one; before the funding deadline | moves exactly `escrow_base_units` into the vault; Funded |
 | `accept_release` | anyone | stop ack signed by the seller worker key, or lease revocation signed by the provider key, for the current slot and epoch | seller compensation becomes owed; Active |
 | `accept_meter` | anyone | receipt rule below | raises the accepted unit count |
-| `confirm_resume` | anyone | resume ack signed by the seller worker key, dated on or before the resume deadline | platform fee becomes payable |
+| `confirm_resume` | anyone | resume ack signed by the seller worker key, naming the same checkpoint hash as the accepted stop or revocation, dated on or before the resume deadline | platform fee becomes payable |
 | `settle` | anyone, or buyer and provider together | timing rule below | freezes the four amounts owed; Settling |
 | `payout` | anyone | destination token account is owned by the recorded wallet; amount not already paid | pays one recipient once; Closed when all are paid |
 | `expire_refund` | anyone, or with the seller's signature | never interrupted and the handover window has passed, or the seller waives | returns the whole escrow to the buyer; Closed |
@@ -52,6 +52,8 @@ The terms name the buyer, seller and provider by UUID. The buyer declares three 
 | seller wallet | seller consent (role 2) over this `terms_hash`, signed by that key | owner of the seller compensation account; may waive |
 | provider wallet | provider consent (role 3) over this `terms_hash`, signed by that key | owner of the provider payout and bond accounts; signs lease revocations |
 | seller worker key | unexpired enrolment grant for that worker key, signed by the confirmed provider key for the terms' provider | signs stop and resume acks |
+
+A consent is accepted only if it does not expire before the funding deadline, so funding never rests on a lapsed consent.
 
 The fee wallet is not caller-supplied: it is copied from the config account at `open`. The buyer wallet is the `open` signer and is part of the agreement address.
 
@@ -88,6 +90,8 @@ The programme is also safe by itself against repeats: every instruction is eithe
 3. **Single verifier key.** Whoever holds the terms' verifier key can raise the accepted count up to the cap. The chain checks authenticity and bounds, not that the computation was correct.
 4. **Lease epoch is relative.** The chain cannot see the controller's active epoch; it enforces only that epochs never go backwards and exceed the seller's stopped epoch.
 5. **Clock.** Deadlines use the cluster clock; signed timestamps may be up to 60 s ahead of it. A signer can backdate `occurred_at`; the dispute window bounds how late backdated evidence can be submitted.
+12. **Checkpoint.** The chain checks that the resume ack names the checkpoint hash of the accepted stop or revocation, not that the controller verified that checkpoint or that the workload really restored from it.
+13. **Any legacy SPL mint the terms name is accepted.** The mint is fixed per agreement by `terms_hash`, not programme-wide.
 6. **Ed25519 strictness** is the validator's native programme's. The tests show it rejects a non-reduced `S` and a small-order key on Solana CLI 4.4.2; this is not a full cryptographic review.
 7. **Legacy SPL Token only.** Token-2022 mints are rejected. The mint used in tests has no freeze authority; the programme does not check that, so a mint with one could freeze a vault.
 8. **Rent is not reclaimed.** Agreement and vault accounts stay open after Closed.
