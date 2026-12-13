@@ -1,7 +1,9 @@
 from base64 import b64encode
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from itertools import product
+from threading import Event
 from uuid import UUID
 
 import pytest
@@ -603,3 +605,27 @@ def test_negotiation_revalidates_reply_against_fresh_clock(book):
     with pytest.raises(MarketError, match="inconsistent draft"):
         negotiate(market, tiers, **args, clock=lambda: next(times))
     assert len(market.inventory(NOW)) == 3
+
+
+def test_negotiation_rechecks_expiry_after_waiting_for_binding_lock(book, monkeypatch):
+    market, tiers, args, (agreement, _) = negotiation_tiers(book)
+    write = market._write
+    binding_started = Event()
+    now = NOW
+
+    @contextmanager
+    def observed_write():
+        binding_started.set()
+        with write() as db:
+            yield db
+
+    monkeypatch.setattr(market, "_write", observed_write)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        with write():
+            future = executor.submit(negotiate, market, tiers, **args, clock=lambda: now)
+            assert binding_started.wait(timeout=5)
+            now = agreement.terms.funding_deadline + timedelta(seconds=1)
+        with pytest.raises(MarketError, match="inconsistent draft"):
+            future.result(timeout=5)
+    with closing(market._connect()) as db:
+        assert db.execute("SELECT 1 FROM market_negotiations").fetchone() is None

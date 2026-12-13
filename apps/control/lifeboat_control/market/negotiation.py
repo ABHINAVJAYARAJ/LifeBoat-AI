@@ -101,7 +101,7 @@ def negotiate(
     approved: dict[str, tuple[Proposal, SignedTier]] = {}
     rejections: list[tuple[str, str]] = []
 
-    def verify(tier: SignedTier, now: datetime, *, bind: bool = False) -> None:
+    def verify(tier: SignedTier, now: datetime | Callable[[], datetime], *, bind: bool = False) -> None:
         market.validate_flex(
             tier.agreement,
             buyer=buyer,
@@ -160,7 +160,7 @@ def negotiate(
     def finish(proposal: Proposal | None) -> NegotiationResult:
         tier = approved[proposal.terms_hash][1] if proposal is not None else None
         if tier is not None:
-            verify(tier, utc(clock()), bind=True)
+            verify(tier, clock, bind=True)
         return NegotiationResult(label, proposal, tier, tuple(sorted(rejections)))
 
     opening = reply(buyer_agent, Round("buyer_open", choices))

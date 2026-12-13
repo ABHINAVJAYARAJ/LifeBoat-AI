@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import closing, contextmanager
 from datetime import datetime, timedelta
 from hashlib import sha256
@@ -190,10 +190,12 @@ class Market:
         seller_policy: Policy,
         current_offer_id: UUID,
         future_offer_id: UUID,
-        now: datetime,
+        now: datetime | Callable[[], datetime],
         bind: bool = False,
     ) -> None:
-        """Validate a proposal; bind only after acceptance, without placing holds."""
+        """Validate a proposal; binding requires a clock read inside the write transaction."""
+        if bind and not callable(now):
+            raise MarketError("binding requires a trusted clock")
         key = str(agreement.agreement_id)
         request = self._reservation_request(
             agreement, buyer, seller, mandate, seller_policy, current_offer_id, future_offer_id
@@ -213,7 +215,7 @@ class Market:
                 seller_policy,
                 current_offer_id,
                 future_offer_id,
-                now,
+                utc(now()) if callable(now) else now,
             )
             if bind:
                 db.execute(
