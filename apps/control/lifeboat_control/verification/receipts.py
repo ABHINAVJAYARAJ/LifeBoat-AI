@@ -17,8 +17,8 @@ CLOCK_SKEW_SECS = 30
 
 
 def _epoch(value) -> int:
-    if type(value) is not int or value < 0:
-        raise ValueError("lease epoch must be a non-negative integer")
+    if type(value) is not int or not 0 <= value < 2**64:
+        raise ValueError("lease epoch must be an integer in the u64 range")
     return value
 
 

@@ -66,7 +66,7 @@ def test_settled_rejects_everything_and_lease_changes():
         book.advance_epoch(book.v.lease_epoch + 1)
 
 
-@pytest.mark.parametrize("epoch", ["9", 9.0, True, None, -1])
+@pytest.mark.parametrize("epoch", ["9", 9.0, True, None, -1, 2**64, 2**70])
 def test_epochs_must_be_increasing_integers(epoch):
     book = rules.ledger()
     with pytest.raises(ReceiptRejected):
@@ -85,3 +85,11 @@ def test_slot_is_bound_to_the_terms():
 def test_malformed_receipt_is_rejected(bad):
     with pytest.raises(ReceiptRejected, match="malformed"):
         rules.ledger().v.validate(bad)
+
+
+def test_largest_u64_epoch_is_accepted_and_construction_rejects_overflow():
+    book = rules.ledger()
+    book.advance_epoch(2**64 - 1)
+    assert book.v.lease_epoch == 2**64 - 1
+    with pytest.raises(ValueError, match="u64"):
+        ReceiptValidator(rules.TERMS, lease_epoch=2**64)
