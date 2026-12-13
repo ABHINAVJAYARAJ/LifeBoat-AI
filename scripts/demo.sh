@@ -193,8 +193,9 @@ say "LifeBoat is running (commit $(git rev-parse --short HEAD 2>/dev/null || ech
 say "  Terminal       http://127.0.0.1:$WEB_PORT"
 say "  Control plane  http://127.0.0.1:$API_PORT/health"
 # What settles is what the control plane reports, never what this script started.
-SETTLEMENT="$(curl -fsS "http://127.0.0.1:$API_PORT/health" \
-  | "$PY" -c 'import json,sys; print(json.load(sys.stdin).get("settlement_mode") or "unknown")' 2>/dev/null || echo unknown)"
+# The raw answer is kept in the state directory so the banner can be checked against it.
+curl -fsS "http://127.0.0.1:$API_PORT/health" >"$STATE/health.json" 2>/dev/null || : >"$STATE/health.json"
+SETTLEMENT="$("$PY" -c 'import json,sys; print(json.load(sys.stdin).get("settlement_mode") or "unknown")' <"$STATE/health.json" 2>/dev/null || echo unknown)"
 case "$MODE" in
   local-validator) say "  Chain          LOCAL VALIDATOR running at $LIFEBOAT_RPC_URL, programme $LIFEBOAT_PROGRAM_ID (throwaway ledger, not Devnet)"
                    EXPECTED=local_validator ;;
