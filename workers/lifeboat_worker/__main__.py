@@ -80,7 +80,6 @@ def cmd_train(args) -> int:
     started_at = time.time()
     base = {"command": "train", "pid": os.getpid(), "worker_id": ident.public_hex, "fence": fence_kind}
     resume_ack: list[dict] = []
-    pointer = checkpoint.latest(args.dir)
     signs_acks = bool(terms) and not args.no_lease
 
     def ack(kind: str, command_id: str, subject: str) -> dict:
@@ -95,10 +94,10 @@ def cmd_train(args) -> int:
             subject_sha256=subject,
         )
 
-    def on_chunk(_record: dict) -> None:
+    def on_chunk(record: dict) -> None:
         # The seller has resumed once its first chunk after restoring commits, not when training finishes.
-        if signs_acks and pointer and args.resume_command and not resume_ack:
-            resume_ack.append(ack("resume", args.resume_command, pointer[1]))
+        if signs_acks and record["restored_sha256"] and args.resume_command and not resume_ack:
+            resume_ack.append(ack("resume", args.resume_command, record["restored_sha256"]))
 
     try:
         result = training.train(
