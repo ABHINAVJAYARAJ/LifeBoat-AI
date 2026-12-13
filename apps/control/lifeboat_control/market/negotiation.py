@@ -52,19 +52,36 @@ class Negotiator(Protocol):
 class DeterministicFallback:
     """NOT LIVE: opening at the low tier, countering at the nearest signed midpoint."""
 
+    def __init__(self, *, reservation_price_base_units: int | None = None):
+        if reservation_price_base_units is not None and (
+            type(reservation_price_base_units) is not int or reservation_price_base_units < 0
+        ):
+            raise MarketError("buyer reservation price must be a nonnegative integer")
+        self.reservation_price_base_units = reservation_price_base_units
+
     def propose(self, round_: Round) -> Proposal | None:
         low, high = round_.choices[0], round_.choices[-1]
         if round_.stage == "buyer_open":
+            if (
+                self.reservation_price_base_units is not None
+                and low.seller_compensation > self.reservation_price_base_units
+            ):
+                return None
             return low
-        if round_.stage == "buyer_reply":
-            if round_.previous not in round_.choices:
-                raise MarketError("buyer fallback received an unapproved counter")
-            return round_.previous
         midpoint_twice = low.seller_compensation + high.seller_compensation
-        return min(
+        midpoint = min(
             round_.choices,
             key=lambda p: (abs(2 * p.seller_compensation - midpoint_twice), p.seller_compensation),
         )
+        if round_.stage == "buyer_reply":
+            counter = round_.previous
+            if counter is None or counter not in round_.choices:
+                raise MarketError("buyer fallback received an unapproved counter")
+            limit = self.reservation_price_base_units
+            if limit is None:
+                limit = midpoint.seller_compensation
+            return counter if counter.seller_compensation <= limit else None
+        return midpoint
 
 
 @dataclass(frozen=True)
@@ -101,7 +118,7 @@ def negotiate(
     approved: dict[str, tuple[Proposal, SignedTier]] = {}
     rejections: list[tuple[str, str]] = []
 
-    def verify(tier: SignedTier, now: datetime | Callable[[], datetime], *, bind: bool = False) -> None:
+    def verify(tier: SignedTier, now: datetime) -> None:
         market.validate_flex(
             tier.agreement,
             buyer=buyer,
@@ -111,7 +128,6 @@ def negotiate(
             current_offer_id=current_offer_id,
             future_offer_id=future_offer_id,
             now=now,
-            bind=bind,
         )
 
     for tier in tiers:
@@ -160,7 +176,16 @@ def negotiate(
     def finish(proposal: Proposal | None) -> NegotiationResult:
         tier = approved[proposal.terms_hash][1] if proposal is not None else None
         if tier is not None:
-            verify(tier, clock, bind=True)
+            market._bind_negotiated_flex(
+                tier.agreement,
+                buyer=buyer,
+                seller=seller,
+                mandate=tier.buyer_mandate,
+                seller_policy=tier.seller_policy,
+                current_offer_id=current_offer_id,
+                future_offer_id=future_offer_id,
+                clock=clock,
+            )
         return NegotiationResult(label, proposal, tier, tuple(sorted(rejections)))
 
     opening = reply(buyer_agent, Round("buyer_open", choices))
