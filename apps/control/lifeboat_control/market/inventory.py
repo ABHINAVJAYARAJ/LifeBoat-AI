@@ -44,7 +44,7 @@ class Market:
         self.slots = dict(slots)
         self.context = (0, program_id, mint, verifier_id, controller_id)
         self.collateral = collateral
-        with closing(self._connect()) as db:
+        with closing(self._connect()) as db, db:
             db.executescript("""
                 PRAGMA journal_mode = WAL;
                 CREATE TABLE IF NOT EXISTS market_quotes (
@@ -58,12 +58,15 @@ class Market:
                     agreement TEXT PRIMARY KEY, request TEXT NOT NULL, released INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE TABLE IF NOT EXISTS market_negotiations (
-                    agreement TEXT PRIMARY KEY, request TEXT NOT NULL
+                    agreement TEXT PRIMARY KEY, request TEXT NOT NULL, expires_at TEXT
                 );
                 CREATE TABLE IF NOT EXISTS market_holds (
                     slot TEXT PRIMARY KEY, agreement TEXT NOT NULL REFERENCES market_reservations(agreement)
                 );
             """)
+            db.execute("BEGIN IMMEDIATE")
+            if not any(column[1] == "expires_at" for column in db.execute("PRAGMA table_info(market_negotiations)")):
+                db.execute("ALTER TABLE market_negotiations ADD COLUMN expires_at TEXT")
 
     def _connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.path, timeout=5)
@@ -176,8 +179,18 @@ class Market:
         ).hexdigest()
 
     @staticmethod
-    def _check_binding(db: sqlite3.Connection, agreement: str, request: str) -> None:
-        bound = db.execute("SELECT request FROM market_negotiations WHERE agreement = ?", (agreement,)).fetchone()
+    def _check_binding(db: sqlite3.Connection, agreement: str, request: str, now: datetime) -> None:
+        bound = db.execute(
+            """
+            SELECT n.request FROM market_negotiations n
+            WHERE n.agreement = ? AND (
+                n.expires_at IS NULL OR n.expires_at > ? OR EXISTS (
+                    SELECT 1 FROM market_reservations r WHERE r.agreement = n.agreement
+                )
+            )
+            """,
+            (agreement, utc(now).isoformat(timespec="microseconds")),
+        ).fetchone()
         if bound is not None and bound[0] != request:
             raise MarketError("agreement is bound to a different negotiated tier")
 
@@ -191,23 +204,12 @@ class Market:
         seller_policy: Policy,
         current_offer_id: UUID,
         future_offer_id: UUID,
-        now: datetime | Callable[[], datetime],
-        bind: bool = False,
+        now: datetime,
     ) -> None:
-        """Validate a proposal; binding requires a clock read inside the write transaction."""
-        if bind and not callable(now):
-            raise MarketError("binding requires a trusted clock")
-        key = str(agreement.agreement_id)
-        request = self._reservation_request(
-            agreement, buyer, seller, mandate, seller_policy, current_offer_id, future_offer_id
-        )
-        with self._write() if bind else closing(self._connect()) as db:
-            if not bind:
-                db.execute("BEGIN")
-            if db.execute("SELECT 1 FROM market_reservations WHERE agreement = ?", (key,)).fetchone():
-                raise MarketError("agreement id already used or released")
-            self._check_binding(db, key, request)
-            self._validate_flex(
+        """Check eligibility without binding a tier or reserving capacity."""
+        with closing(self._connect()) as db:
+            db.execute("BEGIN")
+            self._validate_unreserved_flex(
                 db,
                 agreement,
                 buyer,
@@ -216,14 +218,87 @@ class Market:
                 seller_policy,
                 current_offer_id,
                 future_offer_id,
-                utc(now()) if callable(now) else now,
+                now,
             )
-            if bind:
-                db.execute(
-                    "INSERT INTO market_negotiations (agreement, request) VALUES (?, ?) "
-                    "ON CONFLICT(agreement) DO NOTHING",
-                    (key, request),
+
+    def _bind_negotiated_flex(
+        self,
+        agreement: Agreement,
+        *,
+        buyer: Workload,
+        seller: Workload,
+        mandate: Policy,
+        seller_policy: Policy,
+        current_offer_id: UUID,
+        future_offer_id: UUID,
+        clock: Callable[[], datetime],
+    ) -> None:
+        key = str(agreement.agreement_id)
+        with self._write() as db:
+            request = self._validate_unreserved_flex(
+                db,
+                agreement,
+                buyer,
+                seller,
+                mandate,
+                seller_policy,
+                current_offer_id,
+                future_offer_id,
+                utc(clock()),
+            )
+            # Validation requires every signed expiry to be at or after the funding deadline.
+            expires_at = utc(agreement.terms.funding_deadline).isoformat(timespec="microseconds")
+            db.execute(
+                """
+                INSERT INTO market_negotiations (agreement, request, expires_at) VALUES (?, ?, ?)
+                ON CONFLICT(agreement) DO UPDATE SET request = excluded.request, expires_at = excluded.expires_at
+                """,
+                (key, request, expires_at),
+            )
+
+    def prune_expired_negotiations(self, now: datetime) -> int:
+        """Remove expired bindings only for agreement IDs that have never been reserved."""
+        with self._write() as db:
+            return db.execute(
+                """
+                DELETE FROM market_negotiations WHERE expires_at <= ? AND NOT EXISTS (
+                    SELECT 1 FROM market_reservations r WHERE r.agreement = market_negotiations.agreement
                 )
+                """,
+                (utc(now).isoformat(timespec="microseconds"),),
+            ).rowcount
+
+    def _validate_unreserved_flex(
+        self,
+        db: sqlite3.Connection,
+        agreement: Agreement,
+        buyer: Workload,
+        seller: Workload,
+        mandate: Policy,
+        seller_policy: Policy,
+        current_offer_id: UUID,
+        future_offer_id: UUID,
+        now: datetime,
+    ) -> str:
+        key = str(agreement.agreement_id)
+        if db.execute("SELECT 1 FROM market_reservations WHERE agreement = ?", (key,)).fetchone():
+            raise MarketError("agreement id already used or released")
+        request = self._reservation_request(
+            agreement, buyer, seller, mandate, seller_policy, current_offer_id, future_offer_id
+        )
+        self._check_binding(db, key, request, now)
+        self._validate_flex(
+            db,
+            agreement,
+            buyer,
+            seller,
+            mandate,
+            seller_policy,
+            current_offer_id,
+            future_offer_id,
+            now,
+        )
+        return request
 
     def reserve_flex(
         self,
@@ -235,16 +310,17 @@ class Market:
         seller_policy: Policy,
         current_offer_id: UUID,
         future_offer_id: UUID,
-        now: datetime,
+        clock: Callable[[], datetime],
     ) -> bool:
-        """Reserve both whole slots, or neither; False is an exact retry of a successful hold."""
+        """Reserve both slots using a trusted clock read under the write lock; False is an exact retry."""
         t = agreement.terms
         key = str(agreement.agreement_id)
         request = self._reservation_request(
             agreement, buyer, seller, mandate, seller_policy, current_offer_id, future_offer_id
         )
         with self._write() as db:
-            self._check_binding(db, key, request)
+            now = utc(clock())
+            self._check_binding(db, key, request, now)
             previous = db.execute(
                 "SELECT request, released FROM market_reservations WHERE agreement = ?",
                 (key,),
@@ -263,6 +339,10 @@ class Market:
                 current_offer_id,
                 future_offer_id,
                 now,
+            )
+            db.execute(
+                "DELETE FROM market_negotiations WHERE agreement = ? AND expires_at <= ?",
+                (key, utc(now).isoformat(timespec="microseconds")),
             )
             db.execute("INSERT INTO market_reservations (agreement, request) VALUES (?, ?)", (key, request))
             db.executemany(
