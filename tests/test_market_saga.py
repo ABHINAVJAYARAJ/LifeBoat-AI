@@ -337,6 +337,51 @@ def test_featherless_http_403_distinguished_from_unreachable_and_short_circuits(
     assert "unreachable" not in result.negotiation.mode
 
 
+@pytest.mark.parametrize(
+    "exc",
+    [
+        "bad_status_line",
+        "incomplete_read",
+        "key_error",
+    ],
+)
+def test_featherless_http_exception_and_key_error_fall_back_to_not_live(market_fixture, exc):
+    import http.client
+
+    now, market, current, future, buyer, seller = market_fixture
+    run_id = UUID(int=70023)
+    tiers = [
+        _draft_tier(now, run_id, 71013, current, future, seller_comp=price)
+        for price in (10_000_000, 15_000_000, 20_000_000)
+    ]
+    cfg = FeatherlessConfig.from_env({"FEATHERLESS_API_KEY": "fl_test_asr33_02_key"})
+    calls = 0
+
+    def failing_transport(url, headers, body, timeout):
+        nonlocal calls
+        calls += 1
+        if exc == "bad_status_line":
+            raise http.client.BadStatusLine("truncated status")
+        if exc == "incomplete_read":
+            raise http.client.IncompleteRead(b"partial")
+        raise KeyError("unexpected-key")
+
+    result = quote_and_negotiate(
+        market,
+        tiers,
+        buyer=buyer,
+        seller=seller,
+        current_offer_id=current.offer.offer_id,
+        future_offer_id=future.offer.offer_id,
+        clock=lambda: now,
+        featherless_config=cfg,
+        transport=failing_transport,
+    )
+    assert calls == 1
+    assert result.accepted and not result.live
+    assert result.negotiation.mode == "NOT LIVE / deterministic fallback (featherless unreachable)"
+
+
 def test_featherless_default_transport_refuses_redirects(market_fixture):
     import http.server
     import threading

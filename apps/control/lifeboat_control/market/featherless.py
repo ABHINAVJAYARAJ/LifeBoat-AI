@@ -9,6 +9,7 @@ back to ``DeterministicFallback`` and labels the outcome ``NOT LIVE``.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import urllib.error
@@ -266,7 +267,15 @@ class FeatherlessNegotiator:
             else:
                 reason = f"featherless http {exc.code}"
             return self._fallback_propose(round_, reason)
-        except (urllib.error.URLError, TimeoutError, OSError, RuntimeError, ValueError):
+        except (
+            http.client.HTTPException,
+            urllib.error.URLError,
+            TimeoutError,
+            OSError,
+            RuntimeError,
+            ValueError,
+            KeyError,
+        ):
             return self._fallback_propose(round_, "featherless unreachable")
 
         ok, proposal, reason = self._parse_and_validate(raw, round_)
