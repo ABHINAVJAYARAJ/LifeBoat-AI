@@ -87,6 +87,7 @@ export default function App() {
   const collateralState = collateralView(collateral, state === 'DISPUTED');
   const epochEvidence = receiptEpochs(snapshot, run.events);
   const execution = executionEvidence(snapshot, run.events);
+  const checkpointLabel = execution.checkpoint?.event.type === 'workload.resumed' ? 'Restore acknowledgement' : 'Checkpoint acknowledgement';
   const negotiation = negotiationEvidence(snapshot, [...(marketQuote.current ? [marketQuote.current] : []), ...run.events]);
   const epochs = replay ? { seller: 1, buyer: stage >= 4 ? 2 : null, accepted: stage >= 5 ? 2 : null, matches: null } : epochEvidence;
   const epochLabel = (value: number | null) => value === null ? '—' : String(value);
@@ -155,7 +156,7 @@ export default function App() {
       const next = parseRunReadToken(token, runId);
       if (tokenRef.current) tokenRef.current.value = '';
       follow(next);
-    } catch (error) { setFormError((error as Error).message); }
+    } catch (error) { if (tokenRef.current) tokenRef.current.value = ''; setFormError((error as Error).message); }
   }
   function disconnect() { activeRead.current?.abort(); marketQuote.current = null; runRef.current = emptyRun(); setSession(null); setConnection('closed'); setMode('live'); setRun(runRef.current); setLastRefresh(null); setPlaying(false); setStage(0); setError(''); }
   function inspectOffer(offer: Offer) { open('Capacity offer · signed fields', { received_in_snapshot: lastRefresh && new Date(lastRefresh).toISOString(), offer }); }
@@ -190,7 +191,7 @@ export default function App() {
         <span className="mono"><span aria-label="Configured chain mode">{chainMode}</span> · {session && connection !== 'error' && <span title={`Token expiry reported in its scope; controller verifies it: ${new Date(session.expiresAt).toISOString()}`}>{tokenExpired ? 'Expired' : `Token ${Math.max(0, Math.ceil((session.expiresAt - now) / 1_000))}s`} · </span>}{lastRefresh ? `Snapshot ${Math.max(0, Math.floor((now - lastRefresh) / 1_000))}s ago · seq ${snapshot?.latest_seq}` : 'No snapshot yet'}{connection === 'stale' && !tokenExpired ? <button onClick={() => setRetry(++retryRef.current)}>Retry</button> : null}</span>}
     </div>
 
-    <section className="summary" aria-label="Exchange summary"><div><span className="eyebrow">Current state</span><strong className={dangerous ? 'amber' : 'accent'}>{state ? labels[state] : 'Not connected'}</strong><small>{replay ? 'Illustrative saga' : 'Controller-confirmed state'}</small></div>
+    <section className="summary" aria-label="Exchange summary"><div><span className="eyebrow">Current state</span><strong className={dangerous ? 'amber' : 'accent'}>{state ? labels[state] : 'Not connected'}</strong><small>{replay ? 'Illustrative saga' : tokenExpired ? 'Retained controller snapshot' : 'Controller-confirmed state'}</small></div>
       <div><span className="eyebrow">Buyer authorisation</span><strong>{amount(escrow)}<em> {unit}</em></strong><small>{escrow ? 'Configured cap · not a wallet balance' : 'UNKNOWN · no agreement'}</small></div>
       <div><span className="eyebrow">Provider accrued</span><strong>{amount(ledger?.provider_payable_base_units)}<em> {unit}</em></strong><small>{ledger ? `${ledger.provenance} · ${ledger.settlement_mode.replace('_', ' ')}` : 'UNKNOWN · awaiting ledger'}</small></div>
       <div><span className="eyebrow">Seller compensation</span><strong>{amount(ledger?.seller_payable_base_units)}<em> {unit}</em></strong><small>Owed after verified interruption</small></div>
@@ -249,7 +250,7 @@ export default function App() {
       <div className="handover-note"><span aria-hidden="true">↳</span>{replay ? 'REPLAY · illustrative ownership, not a physical transfer' : 'Owners shown only from snapshot offers; missing owners remain unknown.'}</div>
       <div className="section-heading ruled"><h3>Execution evidence</h3>{(replay || snapshot) && <button className="inline-button" onClick={() => open('Raw snapshot & metric provenance', replay ? { provenance: 'REPLAY', measured_execution: false, note: 'Presentation fixture; no execution timings or signatures are fabricated.' } : snapshot)}>Inspect ↗</button>}</div>
       {!!metrics.length && <div className="telemetry">{metrics.slice(0, 3).map((metric, index) => <button key={index} onClick={() => open(metric.name, metric)}><span className="eyebrow">{metric.name}</span><b>{metric.value.toLocaleString()} <small>{metric.unit}</small></b><small>{metric.provenance} · {time(metric.occurred_at)} UTC{stale(metric.occurred_at, now) ? ' · stale' : ''}</small></button>)}</div>}
-      {!replay && execution.checkpoint && <button className="evidence-link" onClick={() => open('Checkpoint acknowledgement · controller evidence', execution.checkpoint!.event)}>{execution.checkpoint.event.type === 'workload.resumed' ? 'Restore acknowledgement' : 'Checkpoint acknowledgement'} · {short(execution.checkpoint.digest)} <span>↗</span></button>}
+      {!replay && execution.checkpoint && <button className="evidence-link" onClick={() => open(`${checkpointLabel} · controller evidence`, execution.checkpoint!.event)}>{checkpointLabel} · {short(execution.checkpoint.digest)} <span>↗</span></button>}
       <button className={`epoch-strip ${epochs.matches === false ? 'epoch-mismatch' : ''}`} onClick={() => open('Receipt epoch handover', replay ? { provenance: 'REPLAY', ...epochs, signature_verified: false } : { ...epochEvidence, retained_events: run.events.length, note: 'Controller evidence only. Not an independent signature or physical-isolation verification. Missing history stays unknown.' })}>
         <span className="eyebrow">Receipt epoch handover <span aria-hidden="true">↗</span></span>
         <span className="epoch-values"><span>Seller <b>{epochLabel(epochs.seller)}</b></span><span aria-hidden="true">→</span><span>Buyer <b>{epochLabel(epochs.buyer)}</b></span><span>Receipt <b>{epochLabel(epochs.accepted)}</b></span></span>
