@@ -126,7 +126,7 @@ def bench_verification(work: Path, reps: int) -> dict:
             else:
                 arith.append(timed(lambda: inputs.freivalds(rows, claimed))[0])
             v = Verifier(work / f"{policy}-{i}.sqlite3", vectors.key("verifier"), terms, inputs, policy=policy)
-            v.set_lease(slot, epoch)
+            v.set_lease(slot, epoch, settled_sequence=0)
             checks.append(timed(lambda v=v: v._check(results))[0])
             ms, decisions = timed(lambda v=v: v.submit_batch(results, slot_id=slot, lease_epoch=epoch))
             assert all(d.accepted for d in decisions)

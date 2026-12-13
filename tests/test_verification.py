@@ -41,7 +41,7 @@ def make_verifier(tmp_path, terms, inputs, epoch=8, policy="full", clock=time.ti
     v = Verifier(tmp_path / name, VERIFIER_KEY, terms, vrisk.RiskInputs(*inputs), policy=policy, clock=clock)
     if epoch is not None:
         try:
-            v.set_lease(terms["current_slot_id"], epoch)
+            v.set_lease(terms["current_slot_id"], epoch, settled_sequence=0)
         except LeaseConflict:
             pass
     return v
@@ -162,11 +162,11 @@ def test_lease_fencing(tmp_path, inputs, honest):
     terms, results = honest
     v = make_verifier(tmp_path, terms, inputs, epoch=None)
     assert submit(v, terms, results[:1])[0].reason == "no_lease"
-    v.set_lease(terms["current_slot_id"], 8)
+    v.set_lease(terms["current_slot_id"], 8, settled_sequence=0)
     with pytest.raises(LeaseConflict):
-        v.set_lease(terms["current_slot_id"], 8)
+        v.set_lease(terms["current_slot_id"], 8, settled_sequence=0)
     with pytest.raises(LeaseConflict):
-        v.set_lease(terms["current_slot_id"], 7)
+        v.set_lease(terms["current_slot_id"], 7, settled_sequence=0)
     assert submit(v, terms, results[:1], epoch=7)[0].reason == "stale_epoch"
     assert submit(v, terms, results[:1], slot=vectors.uid("other-slot"))[0].reason == "wrong_slot"
     assert submit(v, terms, results[:1])[0].accepted
@@ -348,7 +348,7 @@ def test_worker_killed_mid_run_failover_keeps_accepted_ids(tmp_path, inputs):
 
     # Failover: the lease moves to worker B at epoch 9; only unaccepted rows are re-purchased.
     write_lease_file(lease, slot, 9, b.public_hex, 60)
-    v.set_lease(slot, 9)
+    v.set_lease(slot, 9, settled_sequence=val.sequence)
     code, out = run_cli([*common, "--key", "a.key", "--epoch", "8", "--out", "stale.jsonl"], tmp_path)
     assert code == 3  # the old worker is fenced if it comes back
     late = submit(v, terms, partial[:20], epoch=8)
@@ -380,7 +380,7 @@ def test_failover_voids_unposted_receipt_and_resigns_it_once(tmp_path, inputs, h
     unposted = first[2].receipt  # signed at epoch 8, never posted
     assert (v.cumulative(), v.posted_cumulative()) == (3, 2)
 
-    v.set_lease(slot, 9)
+    v.set_lease(slot, 9, settled_sequence=val.sequence)
     val.advance_lease(slot, 9)
     assert (v.cumulative(), v.posted_cumulative()) == (2, 2)
     assert results[2]["row"] not in v.accepted_rows()
@@ -402,6 +402,49 @@ def test_failover_voids_unposted_receipt_and_resigns_it_once(tmp_path, inputs, h
     assert val.cumulative == v.posted_cumulative() == v.cumulative() == 3
     assert [r["fields"]["sequence"] for r in v.receipts()] == ["1", "2", "3"]
     assert len(v.receipts(include_void=True)) == 4
+
+
+@pytest.mark.parametrize("order", [[2, 3, 4, 5], [3, 2, 4, 5]])
+def test_failover_racing_mark_posted_keeps_settled_work(tmp_path, inputs, honest, order):
+    """ASR14-01: settlement accepted receipt 3, then failover ran before mark_posted(3)."""
+    terms, results = honest
+    slot = terms["current_slot_id"]
+    v, val = make_verifier(tmp_path, terms, inputs), validator(terms)
+    first = submit(v, terms, results[:3])
+    for d in first[:2]:
+        val.validate(d.receipt)
+        v.mark_posted(d.receipt)
+    val.validate(first[2].receipt)  # accepted by settlement; mark_posted lost the race
+
+    v.set_lease(slot, 9, settled_sequence=val.sequence)
+    val.advance_lease(slot, 9)
+    assert val.cumulative == v.posted_cumulative() == v.cumulative() == 3
+    v.mark_posted(first[2].receipt)  # a late mark_posted is a no-op, not a rejection
+
+    for d in submit(v, terms, [results[i] for i in order], epoch=9):
+        if d.accepted:
+            val.validate(d.receipt)
+            v.mark_posted(d.receipt)
+        else:
+            assert d.reason == "duplicate" and d.row == results[2]["row"]
+    assert val.cumulative == v.posted_cumulative() == v.cumulative() == 6
+    assert v.accepted_rows() == {results[i]["row"] for i in range(6)}
+    assert len({r["fields"]["job_id"] for r in v.receipts()}) == len(v.receipts()) == 6
+
+
+def test_failover_refuses_a_settled_sequence_the_verifier_cannot_explain(tmp_path, inputs, honest):
+    terms, results = honest
+    slot = terms["current_slot_id"]
+    v, val = make_verifier(tmp_path, terms, inputs), validator(terms)
+    ds = submit(v, terms, results[:2])
+    val.validate(ds[0].receipt)
+    v.mark_posted(ds[0].receipt)
+    for bad in (0, 3, -1, True):
+        with pytest.raises(LeaseConflict):
+            v.set_lease(slot, 9, settled_sequence=bad)
+    assert (v.posted_cumulative(), v.cumulative()) == (1, 2)  # refused failovers change nothing
+    v.set_lease(slot, 9, settled_sequence=1)
+    assert (v.posted_cumulative(), v.cumulative()) == (1, 1)
 
 
 def test_receipts_post_in_sequence_order(tmp_path, inputs, honest):

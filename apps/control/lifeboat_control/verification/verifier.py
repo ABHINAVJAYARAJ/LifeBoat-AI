@@ -153,18 +153,43 @@ class Verifier:
 
     # --- lease ------------------------------------------------------------
 
-    def set_lease(self, slot_id: str, lease_epoch: int) -> None:
+    def set_lease(self, slot_id: str, lease_epoch: int, *, settled_sequence: int) -> None:
         """Record the controller's current lease. The epoch only moves forward.
 
-        Failover voids every receipt signed but not posted under an older epoch and
-        resets sequence/cumulative to the last posted values.
+        `settled_sequence` is the last sequence settlement has accepted (`ReceiptValidator.sequence`).
+        Receipts up to it are marked posted first, so a failover that races `mark_posted` never
+        voids work settlement already accepted. Every other receipt signed but not posted under an
+        older epoch is then void, and sequence/cumulative reset to the last posted values.
         """
         if type(lease_epoch) is not int or not 0 <= lease_epoch < 2**64:
             raise LeaseConflict("lease epoch must be an integer in the u64 range")
+        if type(settled_sequence) is not int or settled_sequence < 0:
+            raise LeaseConflict("settled sequence must be a non-negative integer")
         with self._tx() as db:
-            row = db.execute("SELECT lease_epoch FROM agreements WHERE agreement_id=?", (self.agreement_id,)).fetchone()
+            row = db.execute(
+                "SELECT lease_epoch, posted_sequence FROM agreements WHERE agreement_id=?", (self.agreement_id,)
+            ).fetchone()
             if row["lease_epoch"] is not None and lease_epoch <= row["lease_epoch"]:
                 raise LeaseConflict(f"epoch {lease_epoch} does not advance {row['lease_epoch']}")
+            posted = row["posted_sequence"]
+            if settled_sequence < posted:
+                raise LeaseConflict(f"settled sequence {settled_sequence} is behind posted sequence {posted}")
+            if settled_sequence > posted:
+                pending = db.execute(
+                    "SELECT sequence, cumulative FROM accepted WHERE agreement_id=? AND status='signed' "
+                    "AND sequence>? AND sequence<=? ORDER BY sequence",
+                    (self.agreement_id, posted, settled_sequence),
+                ).fetchall()
+                if [r["sequence"] for r in pending] != list(range(posted + 1, settled_sequence + 1)):
+                    raise LeaseConflict(f"settlement reports sequence {settled_sequence} this verifier did not sign")
+                db.execute(
+                    "UPDATE accepted SET status='posted' WHERE agreement_id=? AND status='signed' AND sequence<=?",
+                    (self.agreement_id, settled_sequence),
+                )
+                db.execute(
+                    "UPDATE agreements SET posted_sequence=?, posted_cumulative=? WHERE agreement_id=?",
+                    (settled_sequence, pending[-1]["cumulative"], self.agreement_id),
+                )
             db.execute(
                 "UPDATE accepted SET status='void' WHERE agreement_id=? AND status='signed' AND lease_epoch<?",
                 (self.agreement_id, lease_epoch),
@@ -176,7 +201,11 @@ class Verifier:
             )
 
     def mark_posted(self, receipt: dict) -> None:
-        """Record that settlement accepted `receipt`. Idempotent; receipts post in sequence order."""
+        """Record that settlement accepted `receipt`. Idempotent; receipts post in sequence order.
+
+        Trusts its caller: call it only after `ReceiptValidator.validate(receipt)` succeeded, since a
+        posted receipt survives failover and is never re-signed.
+        """
         f = receipt["fields"]
         with self._tx() as db:
             row = db.execute(

@@ -170,7 +170,7 @@ def main(argv: list[str] | None = None) -> dict:
     exposure, shocks = risk.generate_inputs()
     inputs_sha = risk.write_inputs(work / "risk-inputs.lbin", exposure, shocks)
     verifier = Verifier(work / "verifier.sqlite3", vectors.key("verifier"), terms, RiskInputs(exposure, shocks))
-    verifier.set_lease(slot, epoch1)
+    verifier.set_lease(slot, epoch1, settled_sequence=0)
     bcommon = ["--key", str(buyer_key), "--lease-file", str(lease), "--slot", slot, "--epoch", str(epoch1)]
     risk_args = [
         "risk",
