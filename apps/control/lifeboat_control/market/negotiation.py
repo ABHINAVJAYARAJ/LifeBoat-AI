@@ -1,15 +1,16 @@
 """NOT LIVE: bounded bilateral negotiation over independently signed terms."""
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal, NamedTuple, Protocol
 from uuid import UUID
 
 from lifeboat_schema.models import Agreement, Workload
+from lifeboat_schema.settlement import TermsError
 
 from .inventory import Market
-from .policy import MarketError, Policy
+from .policy import MarketError, Policy, utc
 
 FALLBACK_LABEL = "NOT LIVE / deterministic fallback"
 MAX_TIERS = 32
@@ -20,6 +21,14 @@ class SignedTier:
     agreement: Agreement
     buyer_mandate: Policy
     seller_policy: Policy
+
+    @property
+    def package_key(self) -> tuple[str, str, str]:
+        return (
+            self.agreement.model_dump_json(),
+            self.buyer_mandate.model_dump_json(),
+            self.seller_policy.model_dump_json(),
+        )
 
 
 class Proposal(NamedTuple):
@@ -48,6 +57,8 @@ class DeterministicFallback:
         if round_.stage == "buyer_open":
             return low
         if round_.stage == "buyer_reply":
+            if round_.previous not in round_.choices:
+                raise MarketError("buyer fallback received an unapproved counter")
             return round_.previous
         midpoint_twice = low.seller_compensation + high.seller_compensation
         return min(
@@ -61,6 +72,7 @@ class NegotiationResult:
     mode: str
     proposal: Proposal | None
     signed_tier: SignedTier | None = None
+    rejections: tuple[tuple[str, str], ...] = field(default=(), compare=False)
 
 
 def negotiate(
@@ -87,8 +99,9 @@ def negotiate(
     nonprice_terms = tiers[0].agreement.terms.model_dump(exclude={"seller_comp_base_units"})
     run = tiers[0].agreement.run_id
     approved: dict[str, tuple[Proposal, SignedTier]] = {}
+    rejections: list[tuple[str, str]] = []
 
-    def verify(tier: SignedTier) -> None:
+    def verify(tier: SignedTier, now: datetime | Callable[[], datetime], *, bind: bool = False) -> None:
         market.validate_flex(
             tier.agreement,
             buyer=buyer,
@@ -97,7 +110,8 @@ def negotiate(
             seller_policy=tier.seller_policy,
             current_offer_id=current_offer_id,
             future_offer_id=future_offer_id,
-            now=clock(),
+            now=now,
+            bind=bind,
         )
 
     for tier in tiers:
@@ -105,9 +119,11 @@ def negotiate(
         tier = SignedTier(agreement, tier.buyer_mandate, tier.seller_policy)
         if agreement.run_id != run or agreement.terms.model_dump(exclude={"seller_comp_base_units"}) != nonprice_terms:
             raise MarketError("negotiation tiers may differ only in seller compensation")
+        now = utc(clock())
         try:
-            verify(tier)
-        except ValueError:
+            verify(tier, now)
+        except (MarketError, TermsError) as exc:
+            rejections.append((agreement.terms_hash, str(exc)))
             continue
         proposal = Proposal(
             agreement.terms_hash,
@@ -115,10 +131,12 @@ def negotiate(
             str(current_offer_id),
             str(future_offer_id),
         )
-        approved[proposal.terms_hash] = proposal, tier
+        previous = approved.get(proposal.terms_hash)
+        if previous is None or tier.package_key < previous[1].package_key:
+            approved[proposal.terms_hash] = proposal, tier
     choices = tuple(sorted((p for p, _ in approved.values()), key=lambda p: (p.seller_compensation, p.terms_hash)))
     if not choices:
-        return NegotiationResult(label, None)
+        return NegotiationResult(label, None, rejections=tuple(sorted(rejections)))
 
     def reply(agent: Negotiator, round_: Round) -> Proposal | None:
         proposal = agent.propose(round_)
@@ -136,15 +154,18 @@ def negotiate(
         if approved_response is None or approved_response[0] != proposal:
             raise MarketError("negotiator returned an unapproved proposal")
         selected, tier = approved_response
-        verify(tier)
+        verify(tier, utc(clock()))
         return selected
 
     def finish(proposal: Proposal | None) -> NegotiationResult:
-        return NegotiationResult(label, proposal, approved[proposal.terms_hash][1] if proposal is not None else None)
+        tier = approved[proposal.terms_hash][1] if proposal is not None else None
+        if tier is not None:
+            verify(tier, clock, bind=True)
+        return NegotiationResult(label, proposal, tier, tuple(sorted(rejections)))
 
     opening = reply(buyer_agent, Round("buyer_open", choices))
     if opening is None:
-        return NegotiationResult(label, None)
+        return finish(None)
     counter = reply(seller_agent, Round("seller_reply", choices, opening))
     if counter is None or counter == opening:
         return finish(counter)
