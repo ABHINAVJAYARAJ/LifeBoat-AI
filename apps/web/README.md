@@ -1,0 +1,39 @@
+# LifeBoat G1 terminal
+
+One-screen React/TypeScript market terminal. **The default experience is a presentation fixture, not execution evidence.** It does not run workers, verify computation, sign transactions or move funds. All fixture panels, frames and inspection data remain labelled REPLAY. CPU stays CPU; unavailable measurements stay UNKNOWN.
+
+## Start
+
+Node 22.18+ (Node 24 recommended):
+
+```sh
+cd apps/web
+npm install
+npm run dev
+```
+
+Open http://127.0.0.1:5173. `npm run build` produces `dist/`; `npm run preview` serves the static production build locally. `npm test` exercises stream parsing, sequence reconciliation, authentication boundaries, integer accounting and contract validation. `npm run typecheck` checks the frontend.
+
+## Controller integration
+
+1. Start the separately managed controller on `127.0.0.1:8000` and create a run from an authorised controller client. The Vite development server proxies `/api` to it without injecting credentials.
+2. Obtain a **read-scoped UI token** from the Principal's authentication integration. Never use the controller admin/worker token in a browser. The foundation controller alone has no safe UI token, so stay in replay until that integration is available.
+3. Select **Development replay** in the header, enter the run UUID and runtime read token, and choose **Follow run**. The token is memory-only: not in URLs, local/session storage, source, build environment, inspector, error messages or logs. Disconnect/reload forgets it. No command or signing authority exists in the UI.
+4. The application uses same-origin `/api/runs/{id}` and `/api/runs/{id}/events`. For a production frontend host, configure an authenticated same-origin reverse proxy/gateway to the backend. A static Vercel build alone does not proxy the API. Forward `Authorization`, `Last-Event-ID`, SSE headers and streaming bodies without buffering; use HTTPS outside localhost. No external deployment is included.
+5. Shared JSON Schemas are imported directly from `packages/schema/json/` and validated with Ajv. Payloads are deliberately not used as snapshot patches: the G0 event payload is untyped. Each accepted event triggers a canonical snapshot refresh. Keepalive frames maintain stream liveness, not worker freshness. Gaps trigger snapshot reconciliation; missing events are never invented. Event tape is bounded to the most recent 200 observed events. Resume uses `Last-Event-ID`; duplicate/out-of-order sequence numbers never replay an effect. Invalid contracts, wrong-run data and backwards snapshots fail closed. Transient failures retry with bounded backoff. Quiet/broken streams time out after 30 seconds.
+
+## Display contracts / limitations
+
+- The browser is a read-only observer, not a signature verifier, scheduler or economic-policy engine. Inspectors expose actual signed fields supplied by the backend, with an explicit independent-verification disclaimer.
+- Fixtures illustrate the approved fee gate: proportional fee only after timely seller resume. Seller compensation is independently owed after verified interruption. Backend enforcement belongs to its specialist.
+- Fixtures illustrate both no bond and a 25-token funded bond, separately from buyer escrow. 20/5-token claim caps, 1 token per started late minute and zero premium are development parameters, not a guarantee or provider-fault inference. Missing acknowledgements never establish fault in the frontend.
+- Live monetary values remain integer **base units** until a trustworthy mint-decimals/symbol contract exists. The fixture alone uses six-decimal illustrative LBT, never test USDC. No wallet balance is inferred. Accrued payables are not labelled paid. Conservation is checked using BigInt; it does not prove settlement.
+- Explorer links appear only for non-replay Devnet ledgers with an actual signature, Devnet network ID, and confirmed/finalized status. Local-validator signatures remain inspectable but receive no public explorer link.
+- Worker freshness is timestamp based with the foundation 6-second TTL; an expired heartbeat does not establish freed capacity. Offer expiry is explicit. Mixed CPU/GPU counts are not aggregated as interchangeable hardware.
+- The v1 snapshot does not carry typed per-workload progress, market route rankings, offer provenance or verified mint metadata. Live views therefore leave those unknown rather than inferring them from saga state. Live slot owners come only from offers matching the agreed slot IDs. Raw snapshots remain inspectable.
+- Optional self-described `metrics` display requires `{name, value: finite number, unit, occurred_at: ISO datetime, source, provenance}`. This is a display convention, **not** a shared-schema change. Other metric shapes are available in the inspector and shown as UNKNOWN in the overview until a typed contract is approved.
+- Replay controls affect fixtures only; there is no pause/reset endpoint or destructive failure injection. Reduced motion respects the OS preference and can also be selected in the footer. The inspector uses native modal focus containment, Escape dismissal and focus restoration.
+
+## Integration handoff
+
+No backend or shared-contract files are changed. Merge/reconcile the Principal's read-token work separately. CI for this module is isolated in `.github/workflows/web.yml`; it installs the lockfile, checks types, runs Node tests and builds the production bundle. Full real-worker / on-chain acceptance remains a cross-specialist integration gate, not something fixtures establish.
