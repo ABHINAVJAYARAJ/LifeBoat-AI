@@ -100,9 +100,7 @@ def quote_and_negotiate(
     terms = agreement.terms
     mandate = result.signed_tier.buyer_mandate
     mandate_providers = frozenset(mandate.eligible_providers)
-    allowed_providers = (
-        mandate_providers if eligible_providers is None else mandate_providers & eligible_providers
-    )
+    allowed_providers = mandate_providers if eligible_providers is None else mandate_providers & eligible_providers
     now = utc(clock())
     fee = min(int(terms.fee_cap_base_units), terms.max_units * int(terms.fee_rate_base_units))
     admissible = list(
@@ -164,7 +162,10 @@ def submit_quoted_offer(
     received_at: int | None = None,
 ) -> tuple[int, str]:
     """Advance a saga run from ``OBSERVE`` to ``QUOTED`` using a ``MarketQuoteResult``."""
-    if quote_result.evidence is None:
+    if quote_result.evidence is None or quote_result.negotiation.signed_tier is None:
         raise MarketError("cannot submit offer.quoted: negotiation produced no accepted tier")
+    expected_run_id = str(quote_result.negotiation.signed_tier.agreement.run_id)
+    if str(run_id) != expected_run_id:
+        raise MarketError("run_id does not match negotiated agreement run_id")
     ts = int(time.time()) if received_at is None else received_at
     return store.advance(run_id, lambda db, run: orchestrator.decide(db, run, quote_result.evidence, ts))

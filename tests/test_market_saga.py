@@ -560,6 +560,13 @@ def test_submit_quoted_offer_helper_and_invalid_market_detail_rejected(tmp_path,
             clock=lambda: now,
             featherless_config=FeatherlessConfig.from_env({}),
         )
+        other_run_id = client.post(
+            "/runs", headers=AUTH, json={"scenario_id": "flex-swap-v1", "idempotency_key": "market-saga-0002-other"}
+        ).json()["run_id"]
+        with pytest.raises(MarketError, match="run_id does not match"):
+            submit_quoted_offer(app.state.store, other_run_id, quote_result)
+        assert app.state.store.get_run(other_run_id)["state"] == "OBSERVE"
+
         seq, ev_type = submit_quoted_offer(app.state.store, run_id, quote_result)
         assert seq == 2 and ev_type == "offer.quoted"
         assert app.state.store.get_run(run_id)["state"] == "QUOTED"
@@ -601,8 +608,7 @@ def test_ineligible_direct_offer_does_not_block_valid_flex_quote(tmp_path):
 
     buyer, seller = _workload(now, BUYER), _workload(now, SELLER)
     tiers = [
-        _draft_tier(now, UUID(int=7301), 7301, current, future, seller_comp=price)
-        for price in (10_000_000, 15_000_000)
+        _draft_tier(now, UUID(int=7301), 7301, current, future, seller_comp=price) for price in (10_000_000, 15_000_000)
     ]
     result = quote_and_negotiate(
         market,
