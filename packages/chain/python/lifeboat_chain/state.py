@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from solders.pubkey import Pubkey
 
 _DISCRIMINATOR = hashlib.sha256(b"account:Agreement").digest()[:8]
-_LAYOUT = struct.Struct("<10B16s32s16s16s16s16sQ16sQ16s32s" + "32s" * 9 + "7Q4qI2q4Q4Q4Q2Q")
+_LAYOUT = struct.Struct("<10B16s32s16s16s16s16sQ16sQ16s32s" + "32s" * 10 + "7Q4qI2q4Q4Q4Q2Q")
 
 # Order of `EscrowError` in programs/lifeboat_escrow/src/error.rs; codes start at 6000.
 ERRORS = (
@@ -91,6 +91,7 @@ class Agreement:
     parties_bound: bool
     slot_returned: bool
     controller: Pubkey
+    rent_payer: Pubkey
     funded_at: int
     interrupted_at: int
     agreement_id: bytes
@@ -123,9 +124,9 @@ def decode_agreement(data: bytes) -> Agreement:
     if data[:8] != _DISCRIMINATOR or len(data) < 8 + _LAYOUT.size:
         raise ValueError("not a lifeboat_escrow Agreement account")
     f = _LAYOUT.unpack_from(data, 8)
-    keys = [Pubkey.from_bytes(k) for k in f[21:30]]
+    keys = [Pubkey.from_bytes(k) for k in f[21:31]]
     # 7 economics, 4 deadlines, window, funded_at, interrupted_at, then the counters.
-    numbers = f[30:42] + f[44:]
+    numbers = f[31:43] + f[45:]
     return Agreement(
         state=State(f[1]),
         network_id=f[2],
@@ -134,8 +135,8 @@ def decode_agreement(data: bytes) -> Agreement:
         parties_bound=bool(f[5] and f[6] and f[7] and f[8]),
         slot_returned=bool(f[9]),
         controller=keys[7],
-        funded_at=f[42],
-        interrupted_at=f[43],
+        funded_at=f[43],
+        interrupted_at=f[44],
         agreement_id=f[10],
         terms_hash=f[11],
         buyer_wallet=keys[0],
@@ -144,7 +145,8 @@ def decode_agreement(data: bytes) -> Agreement:
         fee_wallet=keys[3],
         seller_ack_key=keys[4],
         verifier=keys[6],
-        mint=keys[8],
+        mint=keys[9],
+        rent_payer=keys[8],
         escrow=numbers[0],
         bond=numbers[6],
         deposited=numbers[12],

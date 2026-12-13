@@ -308,6 +308,8 @@ def test_release_must_answer_a_command_signed_by_the_terms_controller(world):
             "MessageTimeInvalid",
         ),  # noqa: E501
         (deal.release_ixs(command={"issued_at": now, "respond_by": now}), "MessageTimeInvalid"),
+        # An answer dated after the time the command allowed for it.
+        (deal.release_ixs(occurred_at=now + 31, command={"respond_by": now + 30}), "MessageTimeInvalid"),
     ]
     for instructions, error in cases:
         assert error in world.rejected(instructions), error
@@ -770,3 +772,38 @@ def test_validator_rejects_non_canonical_ed25519_signatures(world, live):
     error = world.rejected(ix.ed25519_verify(identity, identity + bytes(32), message))
     assert error.startswith("instruction 0:"), error
     unchanged(live, before)
+
+
+def test_job_ledger_rent_is_reclaimed_only_after_the_agreement_closes(world):
+    deal = Deal.build(world, max_units=6, escrow_base_units=30 * TOKEN).active()
+    jobs = ix.jobs_address(deal.address)
+    opener = world.payer.pubkey()
+    close = ix.close_jobs(deal.address, opener)
+    assert "InvalidState" in world.rejected(close)
+    world.send(deal.meter_ixs(6))
+    world.send(deal.resume_ixs())
+    assert "InvalidState" in world.rejected(close)
+    world.send(ix.settle(deal.address))
+    # Settling is not Closed: payouts are still outstanding.
+    assert "InvalidState" in world.rejected(close)
+    for recipient in Recipient:
+        if deal.state().owed[recipient]:
+            world.send(deal.payout_ix(recipient))
+    assert deal.state().state is State.CLOSED
+    rent = world.rpc.lamports(jobs)
+    assert rent == world.rpc.rent_exempt_minimum(16 + 6 * 16)
+    # The rent goes to the wallet that opened the agreement, whoever submits the close.
+    stranger = Keypair()
+    world.airdrop(stranger.pubkey())
+    assert "WrongRecipient" in world.rejected(ix.close_jobs(deal.address, stranger.pubkey()), payer=stranger)
+    target = Keypair().pubkey()
+    assert "WrongRecipient" in world.rejected(ix.close_jobs(deal.address, target))
+    before = world.rpc.lamports(opener)
+    world.send(close, payer=stranger)
+    assert world.rpc.lamports(opener) == before + rent
+    assert world.rpc.account_data(jobs) is None
+    # Closed for good: no second close, no reopening of the same terms, no metering.
+    assert world.rejected(close, payer=stranger)
+    assert world.rejected(deal.open_ix()) == "instruction 0: Custom(0)"
+    assert "InvalidState" in world.rejected(deal.meter_raw(*deal.receipt(7)))
+    assert deal.state().state is State.CLOSED
