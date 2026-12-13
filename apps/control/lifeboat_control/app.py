@@ -223,10 +223,9 @@ def create_app(db_path: str | Path | None = None, api_token: str | None = None) 
             raise HTTPException(403, "heartbeat signature invalid")
         if abs(int(time.time()) - _unix(body.sent_at)) > CLOCK_SKEW_SECS:
             raise HTTPException(403, "heartbeat is stale")
+        slot_id = str(body.slot_id) if body.slot_id and str(body.slot_id) != NIL_UUID else None
         try:
-            result = store.heartbeat(
-                signer, str(body.slot_id) if body.slot_id else None, body.lease_epoch, body.sequence
-            )
+            result = store.heartbeat(signer, slot_id, body.lease_epoch, body.sequence)
         except NotFound as exc:
             raise HTTPException(403, "worker not registered") from exc
         except Conflict as exc:

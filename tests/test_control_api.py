@@ -217,8 +217,11 @@ def test_heartbeat_sequence_signature_and_fencing(client):
         "fenced": False,
     }
     assert client.post(url, json=heartbeat(1)).status_code == 409  # replay
+    idle = heartbeat(2)
+    idle["slot_id"] = "00000000-0000-0000-0000-000000000000"
+    assert client.post(url, json=idle).json()["fenced"] is False
     assert client.post(url, json=heartbeat(3)).status_code == 200
-    assert client.post(url, json=heartbeat(2)).status_code == 409  # out of order
+    assert client.post(url, json=heartbeat(3)).status_code == 409  # out of order
     stale_epoch = client.post(url, json=heartbeat(4, epoch=5, slot=vectors.uid("slot-current")))
     assert stale_epoch.status_code == 200 and stale_epoch.json()["fenced"] is True
     tampered = heartbeat(5)
