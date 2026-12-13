@@ -1,0 +1,158 @@
+{
+  "label": "Timeout calibration measurements: single host, CPU only, TEST-ONLY keys",
+  "provenance": "MEASURED (timings); CONFIGURED (demo workload sizes); no GPU, network, provider or chain timing",
+  "host": {
+    "platform": "Linux-6.8.0-1060-aws-x86_64-with-glibc2.35",
+    "python": "3.10.12"
+  },
+  "telemetry_sample": {
+    "schema": 1,
+    "provenance": "MEASURED",
+    "source": "psutil",
+    "sampled_at": "2026-12-13T04:25:21Z",
+    "ttl_secs": 6,
+    "resource_class": "cpu",
+    "host": {
+      "fingerprint_sha256": "0ed5abd870d33601bbfeb09d4e7c5ee33f47ac8edb976a043479b96095f072ca",
+      "cpu_model": "Intel(R) Xeon(R) Processor",
+      "logical_cpus": 4,
+      "physical_cpus": 4,
+      "memory_total_bytes": 16770650112
+    },
+    "cpu_percent": 0.0,
+    "load_avg_1m": 0.096,
+    "memory_used_bytes": 1339613184,
+    "process": {
+      "pid": 16428,
+      "rss_bytes": 41881600,
+      "cpu_user_s": 0.07,
+      "cpu_system_s": 0.01,
+      "num_threads": 1
+    },
+    "gpu": {
+      "provenance": "UNKNOWN",
+      "reason": "nvidia-smi not found; no GPU telemetry"
+    },
+    "monotonic_s": 2974.193
+  },
+  "measured_at": "2026-12-13T04:25:21Z",
+  "checkpoint": {
+    "checkpoint_bytes": 120245,
+    "write_atomic_fsync": {
+      "n": 30,
+      "median_ms": 4.709,
+      "p95_ms": 7.231,
+      "min_ms": 2.252,
+      "max_ms": 8.579
+    },
+    "read_verify_load": {
+      "n": 30,
+      "median_ms": 0.744,
+      "p95_ms": 0.838,
+      "min_ms": 0.73,
+      "max_ms": 0.868
+    },
+    "train_chunk_10_steps": {
+      "n": 30,
+      "median_ms": 3.389,
+      "p95_ms": 9.842,
+      "min_ms": 3.184,
+      "max_ms": 15.828
+    }
+  },
+  "processes": {
+    "python_import_worker": {
+      "n": 30,
+      "median_ms": 94.621,
+      "p95_ms": 107.208,
+      "min_ms": 90.26,
+      "max_ms": 183.581
+    },
+    "process_start_to_checkpoint_at_40": {
+      "n": 30,
+      "median_ms": 142.261,
+      "p95_ms": 186.025,
+      "min_ms": 132.86,
+      "max_ms": 311.33
+    },
+    "process_restore_40_plus_one_chunk": {
+      "n": 30,
+      "median_ms": 122.93,
+      "p95_ms": 134.507,
+      "min_ms": 115.032,
+      "max_ms": 234.304
+    },
+    "process_resume_40_to_100": {
+      "n": 30,
+      "median_ms": 158.46,
+      "p95_ms": 201.949,
+      "min_ms": 148.279,
+      "max_ms": 324.097
+    }
+  },
+  "verification": {
+    "worker_compute_1000_rows_in_process": {
+      "n": 1,
+      "median_ms": 53.035,
+      "p95_ms": 53.035,
+      "min_ms": 53.035,
+      "max_ms": 53.035
+    },
+    "rows": 1000,
+    "full": {
+      "arithmetic_only_1000_rows": {
+        "n": 30,
+        "median_ms": 1.978,
+        "p95_ms": 2.459,
+        "min_ms": 1.635,
+        "max_ms": 2.594
+      },
+      "all_checks_1000_rows": {
+        "n": 30,
+        "median_ms": 25.203,
+        "p95_ms": 26.169,
+        "min_ms": 24.603,
+        "max_ms": 38.439
+      },
+      "submit_batch_1000_rows_sign_and_commit": {
+        "n": 30,
+        "median_ms": 88.93,
+        "p95_ms": 92.27,
+        "min_ms": 86.136,
+        "max_ms": 95.217
+      },
+      "rows_per_second_submit_median": 11245
+    },
+    "freivalds": {
+      "arithmetic_only_1000_rows": {
+        "n": 30,
+        "median_ms": 0.6,
+        "p95_ms": 0.935,
+        "min_ms": 0.55,
+        "max_ms": 1.069
+      },
+      "all_checks_1000_rows": {
+        "n": 30,
+        "median_ms": 24.075,
+        "p95_ms": 44.026,
+        "min_ms": 23.34,
+        "max_ms": 52.882
+      },
+      "submit_batch_1000_rows_sign_and_commit": {
+        "n": 30,
+        "median_ms": 88.856,
+        "p95_ms": 164.676,
+        "min_ms": 85.556,
+        "max_ms": 194.003
+      },
+      "rows_per_second_submit_median": 11254
+    },
+    "validate_1000_receipts": {
+      "n": 30,
+      "median_ms": 112.685,
+      "p95_ms": 231.265,
+      "min_ms": 106.867,
+      "max_ms": 248.028
+    }
+  }
+}
