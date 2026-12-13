@@ -139,6 +139,16 @@ def cmd_train(args) -> int:
         # The stop already happened. Re-emit the stored acks and sign only the ones a crash cut off,
         # over the checkpoint it stopped at; acting again could only move the stop point.
         subject = redelivered[stopping[0]]["fields"]["subject_sha256"]
+        if verified.keys() - {"resume"}:
+            # A new stop is true only if the worker still sits at the checkpoint the stored ack names.
+            try:
+                latest = checkpoint.latest(args.dir)
+            except checkpoint.CheckpointCorrupt:
+                latest = None
+            if latest is None or latest[1] != subject:
+                reason = "a new stop cannot be signed over a redelivered stop once training moved on"
+                _emit({**base, "outcome": "command_rejected", "reason": reason, "acks": []})
+                return EXIT_COMMAND_REJECTED
         out = []
         for k in ("checkpoint", "stop", "resume"):
             if k in redelivered:

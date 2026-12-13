@@ -435,6 +435,20 @@ def test_a_stop_pair_cut_off_after_the_checkpoint_ack_completes_on_redelivery(tm
     assert rc == 0 and third["acks"] == again["acks"]
 
 
+def test_a_new_stop_beside_a_redelivered_one_is_refused_once_training_moved_on(tmp_path):
+    terms, _, base = _cmd_setup(tmp_path)
+    ckpt = ["--checkpoint-command", write_command(tmp_path, "c1", "checkpoint", terms, SLOT, 7)]
+    rc, _ = run_cli([*base, "--stop-at", "40", *ckpt], tmp_path)
+    assert rc == 0
+    rc, _ = run_cli([*base, "--target", "60"], tmp_path)
+    assert rc == 0
+    stop = ["--stop-command", write_command(tmp_path, "c3", "stop", terms, SLOT, 7)]
+    rc, out = run_cli([*base, "--stop-at", "80", *ckpt, *stop], tmp_path)
+    assert rc == 6 and "moved on" in out["reason"] and out["acks"] == []
+    rc, out = run_cli([*base, "--stop-at", "80", *stop], tmp_path)  # the stop id was not spent
+    assert rc == 0 and out["step"] == 80 and len(out["acks"]) == 1
+
+
 def _start_resume(tmp_path, terms, base):
     rc, stopped = run_cli(
         [*base, "--stop-at", "40", "--stop-command", write_command(tmp_path, "c1", "stop", terms, SLOT, 7)], tmp_path
