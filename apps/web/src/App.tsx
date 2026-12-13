@@ -3,7 +3,7 @@ import type { FormEvent, ReactNode } from 'react';
 import type { Offer, Provenance } from './contracts.ts';
 import { Drawer } from './Drawer.tsx';
 import { balance, explorer, money } from './finance.ts';
-import { disputedFixture, fixtureCollateral, fixtureLedger, fixtureStages, fixtureTime } from './fixtures.ts';
+import { disputedFixture, fixtureBondTerms, fixtureCollateral, fixtureLedger, fixtureStages, fixtureTime } from './fixtures.ts';
 import { collateralView, receiptEpochs } from './evidence.ts';
 import { metricSamples, short, stale, time } from './model.ts';
 import { emptyRun, followRun } from './stream.ts';
@@ -192,7 +192,7 @@ export default function App() {
         <div className="bond-balances"><span>Held <b>{amount(collateral?.remaining_locked_base_units)}</b></span><span>Returned <b>{amount(collateral?.returned_base_units)}</b></span></div>
         <small>{state === 'DISPUTED' ? 'Dispute is not a fault verdict. No automatic bond release.' : collateralState.held && BigInt(collateralState.held) > 0n ? 'Bond remains locked, even if the run is closed.' : collateral ? 'Claims and allocation are separate from buyer escrow.' : 'UNKNOWN · no collateral ledger'}</small>
       </div>
-      <button className="evidence-link" onClick={() => open('Terms, consents & separate ledgers', { provenance: replay ? 'REPLAY' : collateral?.provenance ?? 'UNKNOWN', agreement: snapshot?.agreement, ledger, collateral, collateral_conserves_bond: collateralState.conserved, bond_state: collateralState.status })}>Inspect agreement & ledgers <span>↗</span></button>
+      <button className="evidence-link" onClick={() => open('Terms, consents & separate ledgers', { provenance: replay ? 'REPLAY' : collateral?.provenance ?? 'UNKNOWN', agreement: snapshot?.agreement, ledger, collateral, replay_bond_terms: replay && bond ? fixtureBondTerms : null, collateral_conserves_bond: collateralState.conserved, bond_state: collateralState.status })}>Inspect agreement & ledgers <span>↗</span></button>
       <div className="chain-note">{explorerUrl ? <a href={explorerUrl} target="_blank" rel="noreferrer">Confirmed Devnet transaction ↗</a> : <><span className="eyebrow">Chain evidence</span><p>{replay ? 'Not submitted · fixture ledger only' : ledger?.tx_signature ? `${ledger.chain_status} · ${ledger.settlement_mode} · inspect signature` : 'No transaction signature reported'}</p></>}</div>
     </Panel></div>
 

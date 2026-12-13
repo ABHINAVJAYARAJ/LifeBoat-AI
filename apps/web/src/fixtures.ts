@@ -2,6 +2,9 @@ import type { Collateral, Ledger, State } from './contracts.ts';
 
 /** Presentation-only fixtures, deliberately NOT signed API objects or execution evidence. */
 export const fixtureTime = '2026-12-13T08:00:00Z';
+export const fixtureBondTerms = { provenance: 'REPLAY', signed: false, buyer_claim_cap_base_units: '20000000',
+  seller_claim_cap_base_units: '5000000', late_rate_base_units: '1000000', late_rate_unit: 'per started minute',
+  guarantee_premium_base_units: '0', note: 'Illustrative configurable development terms, not a provider guarantee.' };
 export const disputedFixture = { state: 'DISPUTED' as const, title: 'Dispute open. Settlement paused.',
   detail: 'REPLAY · buyer escrow and provider collateral remain separate. An open dispute is not a fault verdict or payment.', event: 'run.disputed' };
 export const fixtureCollateral = (funded: boolean): Collateral => ({ bond_base_units: funded ? '25000000' : '0',
