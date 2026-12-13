@@ -51,6 +51,10 @@ class FinancialGrid:
     provider_bond_pending: int = 0  # a step has no evidence yet or its evidence window is still open
 
     @property
+    def bond_pending(self) -> bool:
+        return self.provider_bond_pending > 0
+
+    @property
     def collateral_status(self) -> str:
         return "funded" if self.bond_deposit else "no collateral"
 

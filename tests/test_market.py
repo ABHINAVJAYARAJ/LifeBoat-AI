@@ -746,13 +746,17 @@ def test_a_late_answer_projects_no_claim_before_the_dispute_window_expires(book)
 
     for now in (handover + 1, handover + t.dispute_window_secs):
         result = project(now)
+        assert result.bond_pending
         assert (result.buyer_claim, result.seller_claim) == (0, 0)
         assert (result.provider_bond_return, result.provider_bond_held, result.provider_bond_pending) == (
             0,
             0,
             25_000_000,
         )
-    assert project(handover + t.dispute_window_secs + 1).buyer_claim > 0
+    after = project(handover + t.dispute_window_secs + 1)
+    # The default is established; the rest of the bond waits on the resume step, which has no evidence yet.
+    assert after.buyer_claim > 0 and after.provider_bond_held == 0
+    assert after.buyer_claim + after.provider_bond_pending == 25_000_000
 
 
 def test_negotiation_rechecks_expiry_after_waiting_for_binding_lock(book, monkeypatch):
