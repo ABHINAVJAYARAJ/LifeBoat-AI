@@ -1,0 +1,121 @@
+{
+  "host": {
+    "platform": "Linux-6.8.0-1060-aws-x86_64-with-glibc2.35",
+    "python": "3.10.12"
+  },
+  "label": "G1 Compute evidence: single host, CPU only, TEST-ONLY keys, local lease files",
+  "provenance": {
+    "gpu": "UNKNOWN (no GPU attached; nothing ran on a GPU)",
+    "hosts": "single host; two-host failover not demonstrated",
+    "terms_and_rates": "CONFIGURED (golden-vector demo terms, deadlines rebased to now)",
+    "timings_pids_hashes": "MEASURED"
+  },
+  "settlement_preview": {
+    "fee": 3000000,
+    "label": "integer arithmetic only; not on-chain",
+    "provider": 12000000,
+    "refund": 20000000,
+    "seller": 15000000
+  },
+  "steps": {
+    "buyer_risk": {
+      "accepted_unique_jobs": 1000,
+      "duplicate_resubmission": "10/10 rejected duplicate",
+      "fault_injected_rows": [
+        137
+      ],
+      "pid": 11842,
+      "process_ms": 175.781,
+      "rejected_first_pass": [
+        [
+          137,
+          "wrong_output"
+        ]
+      ],
+      "rerun_pid": 11843,
+      "rerun_rows": [
+        137
+      ],
+      "rows": 1000,
+      "stale_epoch_resubmission": "10/10 rejected stale_epoch",
+      "verification": "full independent recomputation of every row",
+      "verify_ms_1000_rows": 151.642
+    },
+    "receipts": {
+      "count": 1000,
+      "last": {
+        "job_id": "cc734011-563b-5cfd-8153-d321066c2724",
+        "sequence": "1000",
+        "signature": "d8d65c6b2c8770c342b43b57d0e000c8166f8977bca2ee3c2ab79be491ea40b1a2fb578ac1e82a987b38cf518cd02e64d46c25109f1860f257f5f34332d80b00"
+      },
+      "message_bytes": 302,
+      "signature_bytes": 64,
+      "validated_cumulative": 1000
+    },
+    "reference": {
+      "final_checkpoint_sha256": "91a95d87322c43c96067445c0a32195a05f609bcd1673b0bf10232e45779665b",
+      "pid": 11839,
+      "process_ms": 215.896
+    },
+    "seller_checkpoint": {
+      "acks_verified": [
+        "checkpoint",
+        "stop"
+      ],
+      "checkpoint_bytes": 120245,
+      "checkpoint_sha256": "12318cb8ddd5ef28b570720c11fdf6078679d0f084cbe11cc41173f7ec1705ba",
+      "checkpoint_write_ms": 3.037,
+      "pid": 11840,
+      "process_exited": true,
+      "process_ms": 171.502,
+      "step": 40
+    },
+    "seller_resume": {
+      "ack_verified": "resume",
+      "final_checkpoint_sha256_equals_reference": true,
+      "final_step": 100,
+      "pid": 11844,
+      "process_ms": 171.583,
+      "restore_read_ms": 1.135,
+      "restored_step": 40,
+      "weights_bitwise_equal_reference": true
+    },
+    "stale_seller_fenced": {
+      "checkpoint_unchanged": true,
+      "exit_code": 3,
+      "reason": "held epoch 7 on 58f831e8-6dc6-54d3-b249-da8347a5da9a; controller has epoch 8 on 58f831e8-6dc6-54d3-b249-da8347a5da9a for 3ed9f09a07948b78ecc653f8aea2fe397f26187ddaa9dcc1c7914a15edbb373e"
+    }
+  },
+  "telemetry_sample": {
+    "cpu_percent": 0.0,
+    "gpu": {
+      "provenance": "UNKNOWN",
+      "reason": "nvidia-smi not found; no GPU telemetry"
+    },
+    "host": {
+      "cpu_model": "Intel(R) Xeon(R) Processor",
+      "fingerprint_sha256": "0ed5abd870d33601bbfeb09d4e7c5ee33f47ac8edb976a043479b96095f072ca",
+      "logical_cpus": 4,
+      "memory_total_bytes": 16770650112,
+      "physical_cpus": 4
+    },
+    "load_avg_1m": 0.27,
+    "memory_used_bytes": 1345925120,
+    "monotonic_s": 778.129,
+    "process": {
+      "cpu_system_s": 0.01,
+      "cpu_user_s": 0.07,
+      "num_threads": 1,
+      "pid": 11837,
+      "rss_bytes": 42782720
+    },
+    "provenance": "MEASURED",
+    "resource_class": "cpu",
+    "sampled_at": "2026-12-13T03:48:45Z",
+    "schema": 1,
+    "source": "psutil",
+    "ttl_secs": 6
+  },
+  "wall_s": 1.3,
+  "workdir": "(temporary)"
+}
