@@ -602,6 +602,19 @@ def test_settlement_records_the_handover_attribution(client, parties, monkeypatc
     assert client.app.state.store.events_after(on_time, 0)[-1]["payload"]["attribution"]["handover"] == "NONE"
 
 
+def test_a_revocation_stored_without_a_receipt_time_is_not_attributed(client, parties):
+    """Events written before receipt times were recorded still settle; their timing is unknown."""
+    run_id = advance(client, terms_fields(), "lease.revoked")
+    db = sqlite3.connect(client.app.state.store.path)
+    db.execute("UPDATE events SET payload=json_remove(payload, '$.observed_at') WHERE type='lease.revoked'")
+    db.commit()
+    db.close()
+    ok(client, run_id, "run.recovering")
+    ok(client, run_id, "settlement.confirmed")
+    settled = client.app.state.store.events_after(run_id, 0)[-1]["payload"]
+    assert settled["attribution"] == {"handover": None, "provider_seen_at": None}
+
+
 def test_resume_is_compared_with_the_signed_stop_time_and_judged_on_receipt(client, parties, monkeypatch):
     """A stop report that arrives late must not block a correctly dated resumption."""
     f = terms_fields()

@@ -305,7 +305,10 @@ def provider_seen_at(events: list[dict]) -> int | None:
     times = [
         e["payload"]["observed_at"]
         for e in events
-        if e["source"] == "provider" and "ack" in e["payload"] and e["payload"]["ack"]["role"] == "provider"
+        if e["source"] == "provider"
+        and "ack" in e["payload"]
+        and e["payload"]["ack"]["role"] == "provider"
+        and "observed_at" in e["payload"]  # events stored before receipt times were recorded prove nothing
     ]
     return max(times, default=None)
 
@@ -317,6 +320,9 @@ def handover_attribution(events: list[dict], terms: dict, now: int) -> dict:
     absent and a missed handover can only come out as CONTROLLER_FAILURE, never PROVIDER_DEFAULT.
     """
     revoked = next((e["payload"] for e in events if e["type"] == "lease.revoked"), None)
+    if revoked and "observed_at" not in revoked:
+        # Stored before receipt times were recorded: when it arrived is not known.
+        return {"handover": None, "provider_seen_at": provider_seen_at(events)}
     evidence = StepEvidence(
         int(terms["handover_deadline"]),
         ack_occurred_at=revoked and _unix(datetime.fromisoformat(revoked["ack"]["occurred_at"].replace("Z", "+00:00"))),
