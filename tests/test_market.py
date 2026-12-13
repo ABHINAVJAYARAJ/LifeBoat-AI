@@ -804,7 +804,8 @@ def test_signed_option_a_commands_slashing_disputed_and_duplicate_claims(book):
         0,
     )
 
-    # Backdated ack (signed on time, received late) and unverifiable publication hold the bond after the window.
+    # Backdated ack, unverifiable publication, replayed old message, or own answer in provider_messages hold the bond.
+    h_backdated_ack = _signed_ack(h_cmd, occurred_at=handover, received_at=handover + 1)
     h_backdated = verified_step_evidence(
         t,
         step="handover",
@@ -812,7 +813,7 @@ def test_signed_option_a_commands_slashing_disputed_and_duplicate_claims(book):
         command=h_cmd,
         command_signature_hex=h_sig,
         published_at=handover - 5,
-        answer=_signed_ack(h_cmd, occurred_at=handover, received_at=handover + 1),
+        answer=h_backdated_ack,
         provider_key=KEY,
     )
     h_unpub = verified_step_evidence(
@@ -825,7 +826,27 @@ def test_signed_option_a_commands_slashing_disputed_and_duplicate_claims(book):
         provider_key=KEY,
         provider_messages=(reachable_ack,),
     )
-    for ev in (h_backdated, h_unpub):
+    h_replayed_old = verified_step_evidence(
+        t,
+        step="handover",
+        kind="3",
+        command=h_cmd,
+        command_signature_hex=h_sig,
+        published_at=handover - 5,
+        provider_key=KEY,
+        provider_messages=(_signed_ack(r_cmd, occurred_at=handover - 6, received_at=handover),),
+    )
+    h_own_answer_in_messages = verified_step_evidence(
+        t,
+        step="handover",
+        kind="3",
+        command=h_cmd,
+        command_signature_hex=h_sig,
+        published_at=handover - 5,
+        provider_key=KEY,
+        provider_messages=(h_backdated_ack,),
+    )
+    for ev in (h_backdated, h_unpub, h_replayed_old, h_own_answer_in_messages):
         held = project_settlement(
             t,
             accepted=0,
