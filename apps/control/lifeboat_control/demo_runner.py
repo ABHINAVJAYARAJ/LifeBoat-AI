@@ -540,6 +540,7 @@ def run_autonomous_lifecycle(store: Store, run_id: str, chain_adapter: Any | Non
                 detail={
                     "settlement_mode": chain_adapter.settlement_mode,
                     "amount_base_units": terms["escrow_base_units"],
+                    "seller_worker_id": _b58_pub(seller_worker),
                 },
             )
         else:
