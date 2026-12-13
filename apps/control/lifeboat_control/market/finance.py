@@ -1,11 +1,24 @@
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import Literal
 
-from lifeboat_schema.collateral import BondTerms, Cause, StepEvidence, attribute, settle_bond
+from lifeboat_schema.collateral import (
+    VERDICT,
+    Answer,
+    BondTerms,
+    Cause,
+    StepEvidence,
+    Verdict,
+    attribute,
+    open_claim,
+    settle_bond,
+    step_evidence,
+)
 from lifeboat_schema.models import Terms
 from lifeboat_schema.settlement import MAX_BASE_UNITS, MAX_RATE, Settlement, SettlementTerms, TermsError, settle
 
-from .policy import MarketError, seconds, terms_hash, utc
+from .policy import MarketError, _public_key, seconds, terms_fields, terms_hash, utc
 
 
 @dataclass(frozen=True)
@@ -47,7 +60,8 @@ class FinancialGrid:
     buyer_claim: int
     seller_claim: int
     provider_bond_return: int
-    provider_bond_held: int = 0  # locked while a step's fault is undetermined
+    provider_bond_held: int = 0  # a step's evidence window closed without establishing fault
+    provider_bond_pending: int = 0  # a step has no evidence yet or its evidence window is still open
 
     @property
     def collateral_status(self) -> str:
@@ -57,17 +71,56 @@ class FinancialGrid:
 DEFAULT_COLLATERAL = CollateralPolicy()
 
 
+def verified_step_evidence(
+    t: Terms,
+    *,
+    step: Literal["handover", "resume"],
+    kind: str,
+    command: Mapping[str, str] | None,
+    command_signature_hex: str | None,
+    published_at: int | None,
+    answer: Answer | None = None,
+    provider_key: str | None = None,
+    provider_seen_at: int | None = None,
+) -> StepEvidence:
+    """Build step evidence bound to the 444-byte signed terms and controller_id."""
+    if step == "handover":
+        slot_id, lease_epoch, deadline = str(t.current_slot_id), t.current_slot_epoch, int(seconds(t.handover_deadline))
+    elif step == "resume":
+        slot_id, lease_epoch, deadline = str(t.future_slot_id), t.future_slot_epoch, int(seconds(t.resume_deadline))
+    else:
+        raise MarketError("step must be 'handover' or 'resume'")
+    provider_key_id = _public_key(provider_key).hex() if provider_key is not None else None
+    return step_evidence(
+        command,
+        command_signature_hex,
+        terms=terms_fields(t),
+        slot_id=slot_id,
+        lease_epoch=lease_epoch,
+        kind=kind,
+        respond_by=deadline,
+        published_at=published_at,
+        answer=answer,
+        provider_key_id=provider_key_id,
+        provider_seen_at=provider_seen_at,
+    )
+
+
 def _step_cause(evidence: StepEvidence | None, deadline: datetime, t: Terms, now: int | None) -> Cause:
     if evidence is None:
-        return Cause.UNATTRIBUTED
+        return Cause.PENDING
     if type(now) is not int or evidence.respond_by > int(seconds(deadline)):
         raise MarketError("step evidence requires chain time and a response deadline within the signed terms")
-    return attribute(
+    cause = attribute(
         evidence,
         now=now,
         dispute_window_secs=t.dispute_window_secs,
         min_response_secs=t.min_response_secs,
     )
+    # Undetermined fault holds the bond only once the step's evidence window has closed.
+    if VERDICT[cause] is Verdict.DISPUTED and now <= evidence.respond_by + t.dispute_window_secs:
+        return Cause.PENDING
+    return cause
 
 
 def project_settlement(
@@ -83,12 +136,16 @@ def project_settlement(
     replacement_rate: int | None = None,
     collateral: CollateralPolicy = DEFAULT_COLLATERAL,
     verified_funding_terms_hash: str | None = None,
+    handover_command_id: str | None = None,
+    resume_command_id: str | None = None,
+    claimed: frozenset[str] = frozenset(),
 ) -> FinancialGrid:
-    """Project cash flows from verified step evidence and chain time; does not verify signatures or submit claims."""
+    """Project cash flows from verified step evidence and chain time; does not submit claims."""
     bond_terms = collateral.validate_terms(t)
     if type(funded_bond) is not int or funded_bond < 0:
         raise MarketError("invalid funded bond")
-    if funded_bond and (funded_bond != bond_terms.bond or verified_funding_terms_hash != terms_hash(t)):
+    h = terms_hash(t)
+    if funded_bond and (funded_bond != bond_terms.bond or verified_funding_terms_hash != h):
         raise MarketError("funded bond is not bound to the signed terms")
     if replacement_rate is not None and (type(replacement_rate) is not int or not 0 <= replacement_rate <= MAX_RATE):
         raise MarketError("invalid replacement rate")
@@ -108,15 +165,30 @@ def project_settlement(
         funds, accepted=accepted, interrupted=interrupted, resumed=resumed_at is not None and resumed_at <= deadline
     )
     delay = max(timedelta(), resumed_at - deadline) if resumed_at is not None else timedelta()
+    handover = _step_cause(handover_evidence, t.handover_deadline, t, now)
+    resume = _step_cause(resume_evidence, deadline, t, now)
+    if funded_bond:
+        seen_claims = claimed
+        for cause, command_id in ((handover, handover_command_id), (resume, resume_command_id)):
+            if cause is Cause.PROVIDER_DEFAULT and command_id is not None:
+                try:
+                    seen_claims = open_claim(seen_claims, h, command_id)
+                except TermsError as exc:
+                    raise MarketError("duplicate bond claim") from exc
+    pending = Cause.PENDING in (handover, resume)
+    # A pending step cannot be settled yet: project only claims already established on the other step.
     bond = settle_bond(
         bond_terms,
         funded=bool(funded_bond),
-        handover=_step_cause(handover_evidence, t.handover_deadline, t, now),
-        resume=_step_cause(resume_evidence, deadline, t, now),
+        handover=Cause.NONE if handover is Cause.PENDING else handover,
+        resume=Cause.NONE if resume is Cause.PENDING else resume,
         seller_comp_paid=split.seller,
         rate=funds.rate,
         replacement_rate=replacement_rate if replacement_rate is not None else funds.rate,
         undelivered_units=funds.max_units - accepted,
         late_secs=delay.days * 86400 + delay.seconds + bool(delay.microseconds),
     )
+    if pending:
+        rest = bond.returned + bond.held
+        return FinancialGrid(split, funded_bond, bond.buyer, bond.seller, 0, 0, rest)
     return FinancialGrid(split, funded_bond, bond.buyer, bond.seller, bond.returned, bond.held)

@@ -157,7 +157,7 @@ def verify_market_signature(payload: bytes, signature: str, key: str) -> None:
         raise MarketError("invalid market signature") from exc
 
 
-def terms_hash(terms: Terms) -> str:
+def terms_fields(terms: Terms) -> dict[str, str]:
     fields = {}
     for name, value in terms:
         if isinstance(value, datetime):
@@ -166,7 +166,11 @@ def terms_hash(terms: Terms) -> str:
             fields[name] = _public_key(value).hex()
         else:
             fields[name] = str(value)
-    return digest("terms", fields)
+    return fields
+
+
+def terms_hash(terms: Terms) -> str:
+    return digest("terms", terms_fields(terms))
 
 
 def validate_consents(agreement: Agreement, keys: Mapping[tuple[str, UUID], str], now: datetime) -> None:

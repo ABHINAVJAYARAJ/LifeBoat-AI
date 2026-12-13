@@ -4,7 +4,7 @@ The module proposes procurement and accounts for verified outcomes. It does not 
 transfer funds, attest hardware, infer provider fault, or claim that configured/synthetic data are live.
 
 1. Construct `inventory.Market` with a durable local SQLite file, authenticated party signing keys, an
-   authoritative dedicated-slot-to-provider catalog, and the local program, mint and verifier IDs. The caller
+   authoritative dedicated-slot-to-provider catalog, and the local program, mint, verifier and controller IDs. The caller
    owns authentication and tenant filtering; never expose the unfiltered inventory or the methods directly.
 2. A provider signs `policy.quote_bytes(Quote)`; place its base64 signature in the shared `Offer.signature`.
    Publish only quotes for provisioned slots; no external quote adapter is wired. Feed `Market.inventory(now)`
@@ -21,13 +21,16 @@ transfer funds, attest hardware, infer provider fault, or claim that configured/
    safe to recycle without reconciliation.
 4. After verified interruption, delivery and optional resumption, use `finance.project_settlement` to project
    the separated escrow and collateral waterfalls. Pass funding only when the chain adapter verifies the full
-   bond for the signed terms. Pass separately verified `handover_evidence` and `resume_evidence` with chain
-   time (`now`, Unix seconds). The caller authenticates and binds evidence to the agreement and step;
-   the market attributes each step using the signed `min_response_secs` and dispute window. A missing
-   acknowledgement alone does not establish default. A handover default can reimburse the buyer, including
-   a replacement rate from the verified replacement actually used; a resumption default can also compensate
-   the seller. Late compensation uses verified resumption time and signed `late_rate_base_units`. The demo
-   terms are 25/20/5/1 tokens at six decimals with no premium. No transfer is submitted by this program.
+   bond for the signed 444-byte terms (including `controller_id`). Build `handover_evidence` and `resume_evidence`
+   with `finance.verified_step_evidence` so commands are bound to `Terms.controller_id` and acknowledgements to the
+   provider key, and pass chain time (`now`, Unix seconds). The market attributes each step using the signed
+   `min_response_secs` and dispute window: missing evidence or an open dispute window keeps the unsettled balance in
+   `provider_bond_pending`, an expired window with undetermined fault moves it to `provider_bond_held` (DISPUTED),
+   and proven default opens one capped claim per `command_id` (duplicates refused via `open_claim`). A handover
+   default can reimburse the buyer, including a replacement rate from the verified replacement actually used; a
+   resumption default can also compensate the seller. Late compensation uses verified resumption time and signed
+   `late_rate_base_units`. The demo terms are 25/20/5/1 tokens at six decimals with no premium. No transfer is
+   submitted by this program.
 
 ## Evidence and scope
 
