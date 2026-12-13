@@ -116,7 +116,7 @@ def draft(i, current, future, *, bonded=False, max_escrow=50_000_000, min_net=0,
         expires_at=NOW + timedelta(minutes=10),
         dispute_window_secs=60,
         min_response_secs=30,
-        late_rate_base_units=0,
+        late_rate_base_units=str(1_000_000 if bonded else 0),
     )
     h = terms_hash(t)
     consents = []
