@@ -64,6 +64,8 @@ def protected_routes(run_id):
         ("POST", f"/runs/{run_id}/inject-failure", {}, True),
         ("POST", "/parties", {}, True),
         ("POST", f"/runs/{run_id}/evidence", {}, True),
+        ("POST", f"/runs/{run_id}/commands", {}, True),
+        ("POST", f"/runs/{run_id}/meter", {}, True),
         ("POST", f"/runs/{run_id}/read-token", None, True),
     ]
 
@@ -120,6 +122,8 @@ def test_every_route_declares_its_credential(app):
         "POST /runs/{run_id}/inject-failure",
         "POST /parties",
         "POST /runs/{run_id}/evidence",
+        "POST /runs/{run_id}/commands",
+        "POST /runs/{run_id}/meter",
         "POST /runs/{run_id}/read-token",
     }
     assert by_dependency["reader"] == {"GET /runs/{run_id}", "GET /runs/{run_id}/events"}

@@ -37,12 +37,13 @@ class Market:
         mint: str,
         verifier_id: str,
         controller_id: str,
+        network_id: int = 0,
         collateral: CollateralPolicy = DEFAULT_COLLATERAL,
     ):
         self.path = Path(db_path)
         self.keys = dict(keys)
         self.slots = dict(slots)
-        self.context = (0, program_id, mint, verifier_id, controller_id)
+        self.context = (network_id, program_id, mint, verifier_id, controller_id)
         self.collateral = collateral
         with closing(self._connect()) as db, db:
             db.executescript("""

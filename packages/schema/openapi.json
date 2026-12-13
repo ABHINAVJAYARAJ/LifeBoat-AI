@@ -466,6 +466,17 @@
       "Health": {
         "additionalProperties": false,
         "properties": {
+          "payer_lamports": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payer Lamports"
+          },
           "schema_version": {
             "title": "Schema Version",
             "type": "integer"
@@ -475,10 +486,22 @@
             "type": "string"
           },
           "settlement_mode": {
-            "$ref": "#/components/schemas/SettlementMode"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SettlementMode"
+              },
+              {
+                "const": "degraded",
+                "type": "string"
+              }
+            ],
+            "title": "Settlement Mode"
           },
           "status": {
-            "const": "ok",
+            "enum": [
+              "ok",
+              "degraded"
+            ],
             "title": "Status",
             "type": "string"
           },
@@ -2110,6 +2133,61 @@
         "summary": "Snapshot"
       }
     },
+    "/runs/{run_id}/commands": {
+      "post": {
+        "description": "Issue and persist a controller-signed command (stop/revoke) bound to the run's terms.",
+        "operationId": "issue_command_runs__run_id__commands_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "title": "Body",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Issue Command"
+      }
+    },
     "/runs/{run_id}/events": {
       "get": {
         "operationId": "events_runs__run_id__events_get",
@@ -2242,6 +2320,49 @@
           }
         ],
         "summary": "Post /Runs/{Run Id}/Inject-Failure"
+      }
+    },
+    "/runs/{run_id}/meter": {
+      "post": {
+        "description": "Flush accepted receipts for a run to the escrow programme via `meter_to`.",
+        "operationId": "meter_on_chain_runs__run_id__meter_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Meter On Chain"
       }
     },
     "/runs/{run_id}/read-token": {

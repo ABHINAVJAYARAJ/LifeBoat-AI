@@ -68,12 +68,35 @@ CREATE TABLE IF NOT EXISTS agreements (
   consents TEXT NOT NULL DEFAULT '[]',
   settlement_mode TEXT,
   tx_signature TEXT,
+  chain_status TEXT NOT NULL DEFAULT 'none',
+  agreement_address TEXT,
+  funded_at INTEGER,
+  chain_metered_units INTEGER NOT NULL DEFAULT 0,
+  chain_balances TEXT,
   bond_funded INTEGER NOT NULL DEFAULT 0,
   buyer_epoch INTEGER,
   accepted_units INTEGER NOT NULL DEFAULT 0,
   receipt_sequence INTEGER NOT NULL DEFAULT 0,
   resumed_at INTEGER,
   ledger TEXT
+);
+CREATE TABLE IF NOT EXISTS commands (
+  run_id TEXT NOT NULL REFERENCES runs(run_id),
+  command_id TEXT NOT NULL,
+  kind INTEGER NOT NULL,
+  fields TEXT NOT NULL,
+  signature TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (run_id, command_id)
+);
+CREATE TABLE IF NOT EXISTS accepted_receipts (
+  run_id TEXT NOT NULL REFERENCES runs(run_id),
+  sequence INTEGER NOT NULL,
+  job_id TEXT NOT NULL,
+  fields TEXT NOT NULL,
+  signature TEXT NOT NULL,
+  posted_on_chain INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (run_id, sequence)
 );
 CREATE TABLE IF NOT EXISTS used_evidence (
   run_id TEXT NOT NULL,
@@ -87,6 +110,7 @@ CREATE TABLE IF NOT EXISTS workers (
   pool_id TEXT NOT NULL,
   resource_class TEXT NOT NULL,
   capacity INTEGER NOT NULL,
+  enrolment TEXT,
   last_seen_at TEXT,
   slot_id TEXT,
   lease_epoch INTEGER NOT NULL DEFAULT 0,
@@ -121,6 +145,18 @@ class Store:
                     "UPDATE runs SET isolated=1 "
                     "WHERE run_id IN (SELECT run_id FROM events WHERE type='isolation.confirmed')"
                 )
+            agreement_cols = {c["name"] for c in db.execute("PRAGMA table_info(agreements)")}
+            for col, ddl in (
+                ("chain_status", "TEXT NOT NULL DEFAULT 'none'"),
+                ("agreement_address", "TEXT"),
+                ("funded_at", "INTEGER"),
+                ("chain_metered_units", "INTEGER NOT NULL DEFAULT 0"),
+                ("chain_balances", "TEXT"),
+            ):
+                if col not in agreement_cols:
+                    db.execute(f"ALTER TABLE agreements ADD COLUMN {col} {ddl}")
+            if "enrolment" not in {c["name"] for c in db.execute("PRAGMA table_info(workers)")}:
+                db.execute("ALTER TABLE workers ADD COLUMN enrolment TEXT")
         finally:
             db.close()
 
@@ -298,9 +334,9 @@ class Store:
             if db.execute("SELECT 1 FROM workers WHERE worker_id=?", (worker["worker_id"],)).fetchone():
                 raise Conflict("worker already registered")
             db.execute(
-                "INSERT INTO workers (worker_id, provider_id, pool_id, resource_class, capacity) "
-                "VALUES (:worker_id, :provider_id, :pool_id, :resource_class, :capacity)",
-                worker,
+                "INSERT INTO workers (worker_id, provider_id, pool_id, resource_class, capacity, enrolment) "
+                "VALUES (:worker_id, :provider_id, :pool_id, :resource_class, :capacity, :enrolment)",
+                {"enrolment": None, **worker},
             )
 
     def heartbeat(self, worker_id: str, slot_id: str | None, lease_epoch: int, sequence: int) -> dict:
@@ -327,3 +363,52 @@ class Store:
         if not row:
             raise NotFound(worker_id)
         return dict(row)
+
+    # --- controller commands and accepted receipts -----------------------
+
+    def save_command(self, run_id: str, command_id: str, kind: int, fields: dict, signature: str) -> None:
+        with self._tx() as db:
+            row = db.execute(
+                "SELECT signature FROM commands WHERE run_id=? AND command_id=?", (run_id, command_id)
+            ).fetchone()
+            if row:
+                if row["signature"] != signature:
+                    raise Conflict(f"command {command_id} already recorded with a different signature")
+                return
+            db.execute(
+                "INSERT INTO commands (run_id, command_id, kind, fields, signature, created_at) VALUES (?,?,?,?,?,?)",
+                (run_id, command_id, kind, json.dumps(fields, sort_keys=True), signature, now_iso()),
+            )
+
+    def get_command(self, run_id: str, command_id: str) -> dict | None:
+        db = self._connect()
+        try:
+            row = db.execute(
+                "SELECT kind, fields, signature FROM commands WHERE run_id=? AND command_id=?", (run_id, command_id)
+            ).fetchone()
+        finally:
+            db.close()
+        if not row:
+            return None
+        return {"kind": row["kind"], "fields": json.loads(row["fields"]), "signature": row["signature"]}
+
+    def accepted_receipts(self, run_id: str) -> list[dict]:
+        db = self._connect()
+        try:
+            rows = db.execute(
+                "SELECT fields, signature FROM accepted_receipts WHERE run_id=? ORDER BY sequence", (run_id,)
+            ).fetchall()
+        finally:
+            db.close()
+        return [{"fields": json.loads(r["fields"]), "signature": r["signature"]} for r in rows]
+
+    def mark_receipts_posted_on_chain(self, run_id: str, upto_sequence: int) -> None:
+        with self._tx() as db:
+            db.execute(
+                "UPDATE accepted_receipts SET posted_on_chain=1 WHERE run_id=? AND sequence<=?",
+                (run_id, upto_sequence),
+            )
+            db.execute(
+                "UPDATE agreements SET chain_metered_units=MAX(chain_metered_units, ?) WHERE run_id=?",
+                (upto_sequence, run_id),
+            )

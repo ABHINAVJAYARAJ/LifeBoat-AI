@@ -12,6 +12,7 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import secrets
@@ -27,6 +28,8 @@ from lifeboat_schema import SCHEMA_VERSION, models, wire
 from lifeboat_schema.saga import TERMINAL, State
 
 from . import __version__, orchestrator
+from .chain import ChainError, adapter_from_env
+from .demo_runner import ActiveRunError, DemoRunner
 from .store import Conflict, NotFound, Store
 
 CHALLENGE_TTL_SECS = 60
@@ -83,7 +86,53 @@ bearer_scheme = HTTPBearer(
 BEARER = Depends(bearer_scheme)
 
 
-def create_app(db_path: str | Path | None = None, api_token: str | None = None, ui_token: str | None = None) -> FastAPI:
+def _is_loopback_host(host: str | None) -> bool:
+    if not host:
+        return False
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        return addr.ipv4_mapped.is_loopback
+    return addr.is_loopback
+
+
+def _is_loopback_origin(origin: str) -> bool:
+    from urllib.parse import urlparse
+
+    parsed = urlparse(origin.strip())
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return False
+    if parsed.path not in ("", "/") or parsed.params or parsed.query or parsed.fragment:
+        return False
+    return parsed.hostname.lower() == "localhost" or _is_loopback_host(parsed.hostname)
+
+
+def _require_loopback(request: Request) -> None:
+    host = request.client.host if request.client else None
+    if not _is_loopback_host(host):
+        raise HTTPException(403, "demo operator is restricted to loopback clients")
+    forwarded_for = request.headers.get("x-forwarded-for")
+    if forwarded_for:
+        hops = [part.strip() for part in forwarded_for.split(",") if part.strip()]
+        if not hops or not all(_is_loopback_host(hop) for hop in hops):
+            raise HTTPException(403, "demo operator is restricted to loopback clients")
+    if request.headers.get("forwarded"):
+        raise HTTPException(403, "demo operator does not accept Forwarded headers")
+    origin = request.headers.get("origin")
+    if origin is not None and not _is_loopback_origin(origin):
+        raise HTTPException(403, "demo operator rejects non-loopback Origin")
+
+
+def create_app(
+    db_path: str | Path | None = None,
+    api_token: str | None = None,
+    ui_token: str | None = None,
+    chain_adapter=None,
+    demo_operator: bool | None = None,
+    demo_runner_fn=None,
+) -> FastAPI:
     db_path = db_path or os.environ.get("LIFEBOAT_DB", "var/lifeboat.sqlite3")
     api_token = api_token or os.environ.get("LIFEBOAT_API_TOKEN")
     if not api_token or len(api_token) < 16:
@@ -92,8 +141,11 @@ def create_app(db_path: str | Path | None = None, api_token: str | None = None, 
     if ui_token is not None and (len(ui_token) < 16 or hmac.compare_digest(ui_token.encode(), api_token.encode())):
         raise RuntimeError("LIFEBOAT_UI_TOKEN must be at least 16 characters and differ from LIFEBOAT_API_TOKEN")
     store = Store(db_path)
+    if chain_adapter is None:
+        chain_adapter = adapter_from_env(db_path)
     app = FastAPI(title="LifeBoat control plane", version=__version__)
     app.state.store = store
+    app.state.chain_adapter = chain_adapter
 
     def _bearer(request: Request, *tokens: str | None) -> None:
         """Exactly `Bearer <token>`: the scheme's case and any extra whitespace are not forgiven."""
@@ -144,12 +196,18 @@ def create_app(db_path: str | Path | None = None, api_token: str | None = None, 
 
     @app.get("/health", response_model=models.Health)
     def health():
+        if chain_adapter is None:
+            status, mode, payer_lamports = "ok", "simulated", None
+        else:
+            ready, mode, payer_lamports = chain_adapter.probe_health()
+            status = "ok" if ready else "degraded"
         return {
-            "status": "ok",
+            "status": status,
             "schema_version": SCHEMA_VERSION,
             "service": "lifeboat-control",
             "version": __version__,
-            "settlement_mode": "simulated",
+            "settlement_mode": mode,
+            "payer_lamports": payer_lamports,
         }
 
     @app.post("/runs", status_code=202, response_model=models.RunAccepted, dependencies=[Depends(ui)])
@@ -186,6 +244,26 @@ def create_app(db_path: str | Path | None = None, api_token: str | None = None, 
             "token": _read_token(run, expires_at),
             "expires_at": datetime.fromtimestamp(expires_at, timezone.utc),
         }
+
+    demo_enabled = (os.environ.get("LIFEBOAT_DEMO_OPERATOR") == "1") if demo_operator is None else demo_operator
+    if demo_enabled:
+        demo_runner = DemoRunner(store, chain_adapter, runner_fn=demo_runner_fn)
+        app.state.demo_runner = demo_runner
+
+        @app.post("/demo/runs", status_code=201, response_model=models.ReadToken)
+        def start_demo_run(request: Request):
+            """Start one real autonomous lifecycle run (loopback-only, LIFEBOAT_DEMO_OPERATOR=1)."""
+            _require_loopback(request)
+            try:
+                run_id = demo_runner.start()
+            except ActiveRunError as exc:
+                raise HTTPException(409, str(exc)) from exc
+            expires_at = int(time.time()) + READ_TOKEN_TTL_SECS
+            return {
+                "run_id": run_id,
+                "token": _read_token(run_id, expires_at),
+                "expires_at": datetime.fromtimestamp(expires_at, timezone.utc),
+            }
 
     @app.get("/runs/{run_id}", response_model=models.RunSnapshot, dependencies=[Depends(reader)])
     def snapshot(run_id: str):
@@ -229,7 +307,7 @@ def create_app(db_path: str | Path | None = None, api_token: str | None = None, 
         """Verify one piece of evidence and append the event it supports."""
         received_at = int(time.time())
         try:
-            seq, type_ = store.advance(run_id, lambda db, run: orchestrator.decide(db, run, body, received_at))
+            seq, type_ = orchestrator.submit_evidence(store, run_id, body, received_at, chain_adapter)
         except NotFound as exc:
             raise HTTPException(404, "run not found") from exc
         except orchestrator.Refused as exc:
@@ -240,6 +318,65 @@ def create_app(db_path: str | Path | None = None, api_token: str | None = None, 
         if type_ == "receipt.rejected":
             reason = store.events_after(run_id, seq - 1)[0]["payload"]["reason"]
         return {"run_id": run_id, "seq": seq, "type": type_, "state": store.get_run(run_id)["state"], "reason": reason}
+
+    @app.post("/runs/{run_id}/commands", status_code=201, dependencies=[Depends(admin)])
+    def issue_command(run_id: str, body: dict):
+        """Issue and persist a controller-signed command (stop/revoke) bound to the run's terms."""
+        if chain_adapter is None:
+            raise HTTPException(501, "no chain adapter configured")
+        try:
+            store.get_run(run_id)
+        except NotFound as exc:
+            raise HTTPException(404, "run not found") from exc
+        rows = store.read("SELECT terms, funded_at FROM agreements WHERE run_id=?", (run_id,))
+        if not rows:
+            raise HTTPException(409, "run has no agreement terms yet")
+        kind_map = {"stop": 2, "revoke": 3}
+        raw_kind = body.get("kind")
+        kind = kind_map.get(raw_kind, raw_kind)
+        if kind not in (2, 3):
+            raise HTTPException(422, "kind must be 'stop' (2) or 'revoke' (3)")
+        try:
+            cmd = chain_adapter.issue_command(
+                json.loads(rows[0]["terms"]),
+                kind=kind,
+                command_id=body.get("command_id"),
+                respond_secs=int(body.get("respond_secs", 60)),
+                funded_at=rows[0]["funded_at"],
+            )
+        except ChainError as exc:
+            raise HTTPException(502, str(exc)) from exc
+        store.save_command(run_id, cmd["fields"]["command_id"], kind, cmd["fields"], cmd["signature"])
+        return {"run_id": run_id, "command_id": cmd["fields"]["command_id"], "kind": kind, **cmd}
+
+    @app.post("/runs/{run_id}/meter", status_code=200, dependencies=[Depends(admin)])
+    def meter_on_chain(run_id: str):
+        """Flush accepted receipts for a run to the escrow programme via `meter_to`."""
+        if chain_adapter is None:
+            raise HTTPException(501, "no chain adapter configured")
+        try:
+            store.get_run(run_id)
+        except NotFound as exc:
+            raise HTTPException(404, "run not found") from exc
+        rows = store.read("SELECT terms, chain_status FROM agreements WHERE run_id=?", (run_id,))
+        if not rows or rows[0]["chain_status"] != "confirmed":
+            raise HTTPException(409, "run is not funded on chain")
+        receipts = store.accepted_receipts(run_id)
+        try:
+            res = chain_adapter.meter_to(run_id, json.loads(rows[0]["terms"]), receipts)
+        except ChainError as exc:
+            raise HTTPException(502, str(exc)) from exc
+        store.mark_receipts_posted_on_chain(run_id, res.last_sequence)
+        return {
+            "run_id": run_id,
+            "agreement_address": res.agreement_address,
+            "accepted_units": res.accepted_units,
+            "last_sequence": res.last_sequence,
+            "meter_epoch": res.meter_epoch,
+            "tx_signatures": res.tx_signatures,
+            "chain_state": res.chain_state,
+            "verified_on_chain": True,
+        }
 
     @app.get("/runs/{run_id}/events", dependencies=[Depends(reader)])
     async def events(
@@ -357,6 +494,7 @@ def create_app(db_path: str | Path | None = None, api_token: str | None = None, 
                     "pool_id": enrolment["pool_id"],
                     "resource_class": grant.resource_class.value,
                     "capacity": grant.capacity,
+                    "enrolment": grant.model_dump_json(),
                 },
             )
         except Conflict as exc:
