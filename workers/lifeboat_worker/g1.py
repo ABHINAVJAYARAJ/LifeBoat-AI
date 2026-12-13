@@ -79,8 +79,10 @@ def main(argv: list[str] | None = None) -> dict:
     parser.add_argument("--workdir")
     parser.add_argument("--out")
     args = parser.parse_args(argv)
-    work = Path(args.workdir or tempfile.mkdtemp(prefix="lifeboat-g1-"))
+    work = Path(args.workdir or tempfile.mkdtemp(prefix="lifeboat-g1-")).resolve()
     work.mkdir(parents=True, exist_ok=True)
+    if any(work.iterdir()):
+        raise SystemExit(f"{work} is not empty; the G1 run needs a fresh work directory")
     t_start = time.time()
     terms = terms_now()
     (work / "terms.json").write_text(json.dumps(terms))
