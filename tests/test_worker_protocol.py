@@ -506,9 +506,52 @@ def test_an_ack_signed_after_the_response_window_is_flagged_late(tmp_path):
     respond_by = json.loads(open(tmp_path / stop).read())["fields"]["respond_by"]
     assert int(out["acks"][0]["fields"]["occurred_at"]) > int(respond_by)
     assert out["late_acks"] == [vectors.uid("forged")]
+    rc, again = run_cli([*base, "--stop-at", "40", "--stop-command", stop], tmp_path)
+    assert rc == 0 and again["acks"] == out["acks"] and again["late_acks"] == [vectors.uid("forged")]  # ASR19-06
     stop2 = write_command(tmp_path, "c9", "stop", terms, SLOT, 7)
     rc, out = run_cli([*base, "--stop-at", "50", "--stop-command", stop2], tmp_path)
     assert rc == 0 and out["late_acks"] == []
+
+
+@pytest.mark.parametrize(
+    "tamper",
+    ["empty ack", "no fields", "other epoch", "other slot", "other terms", "bad signature", "other signer"],
+)
+def test_a_stored_ack_is_checked_before_it_is_reemitted(tmp_path, tamper):
+    """ASR19-05/07: a malformed or foreign stored ack fails closed (exit 6) instead of being re-emitted."""
+    terms, _, base = _cmd_setup(tmp_path)
+    stop = ["--stop-command", write_command(tmp_path, "c1", "stop", terms, SLOT, 7)]
+    rc, first = run_cli([*base, "--stop-at", "40", *stop], tmp_path)
+    assert rc == 0
+    store = tmp_path / "c" / "commands.seen"
+    rec = json.loads(store.read_text())
+    a = rec["ack"]
+    if tamper == "empty ack":
+        rec["ack"] = {}
+    elif tamper == "no fields":
+        rec["ack"] = {"signature": a["signature"]}
+    elif tamper == "other epoch":
+        a["fields"]["lease_epoch"] = "8"
+    elif tamper == "other slot":
+        a["fields"]["slot_id"] = vectors.uid("other-slot")
+    elif tamper == "other terms":
+        a["fields"]["terms_hash"] = "00" * 32
+    elif tamper == "bad signature":
+        a["signature"] = "00" * 64
+    else:
+        rec["ack"] = acks.build(
+            load_or_create(tmp_path / "other.key"),
+            kind="stop",
+            role="worker",
+            terms=terms,
+            slot_id=SLOT,
+            lease_epoch=7,
+            command_id=vectors.uid("c1"),
+            subject_sha256=first["checkpoint_sha256"],
+        )
+    store.write_text(json.dumps(rec) + "\n")
+    rc, out = run_cli([*base, "--stop-at", "40", *stop], tmp_path)
+    assert rc == 6 and out["outcome"] == "command_rejected" and out["acks"] == []
 
 
 def test_an_unreadable_command_store_is_refused_with_exit_6(tmp_path):

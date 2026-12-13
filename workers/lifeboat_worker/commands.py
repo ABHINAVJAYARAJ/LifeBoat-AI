@@ -141,7 +141,10 @@ class AckStore(dict):
                 rec = json.loads(line)
                 if not isinstance(rec, dict) or not isinstance(rec.get("command_id"), str):
                     raise ValueError("bad record")
-                if not isinstance(rec.get("ack"), dict):
+                ack = rec.get("ack")
+                if not isinstance(ack, dict) or not isinstance(ack.get("fields"), dict):
+                    raise ValueError("bad record")
+                if not isinstance(ack.get("signature"), str):
                     raise ValueError("bad record")
                 super().__setitem__(rec["command_id"], rec["ack"])
         except (OSError, ValueError) as exc:

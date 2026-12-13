@@ -102,9 +102,28 @@ def cmd_train(args) -> int:
             f = commands.check_binding(doc, terms=terms, slot_id=args.slot, lease_epoch=args.epoch, kind=kind)
             stored = store.get(f["command_id"])
             if stored is not None:
-                if stored["fields"]["kind"] != f["kind"] or f["command_id"] in redelivered.values():
+                if f["command_id"] in (a["fields"]["command_id"] for a in redelivered.values()):
                     raise commands.CommandRejected("command replayed")
+                try:
+                    # Re-emit only an ack this worker signed for exactly this command, terms, slot and epoch.
+                    acks.verify(
+                        stored,
+                        terms=terms,
+                        signer_hex=ident.public_hex,
+                        kind=kind,
+                        slot_id=args.slot,
+                        lease_epoch=args.epoch,
+                        command_id=f["command_id"],
+                    )
+                except acks.AckRejected as exc:
+                    if stored["fields"].get("kind") != f["kind"]:
+                        raise commands.CommandRejected("command replayed") from None
+                    raise commands.CommandRejected(f"stored ack does not answer this command: {exc}") from None
+                except (KeyError, TypeError, ValueError):
+                    raise commands.CommandRejected("stored ack is malformed") from None
                 redelivered[kind] = stored
+                if int(stored["fields"]["occurred_at"]) > int(f["respond_by"]):
+                    late.append(f["command_id"])
                 scratch.add(f["command_id"])
                 continue
             if kind in ("checkpoint", "stop") and args.stop_at is None:
