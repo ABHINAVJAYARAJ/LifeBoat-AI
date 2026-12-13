@@ -19,7 +19,6 @@ from lifeboat_schema import vectors, wire
 
 from ..conftest import AUTH
 from ..test_control_api import PROVIDER_ID, PROVIDER_KEY, add_provider, iso
-from .conftest import finding
 
 L = 2**252 + 27742317777372353535851937790883648493  # order of the Ed25519 base point
 IDENTITY = bytes([1]) + bytes(31)  # the neutral element: a public key with no private key
@@ -70,9 +69,6 @@ def cases() -> dict[str, tuple[dict[str, str], bytes, bool]]:
 
 
 CASES = cases()
-ASR01 = finding(
-    "ASR-01", "the Python verifier accepts small-order public keys; the Rust and Node verifiers reject them"
-)
 
 
 @pytest.mark.parametrize("name", list(CASES))
@@ -130,7 +126,6 @@ def test_keyless_signature_verifies_for_no_message_in_python():
 SMALL_ORDER_B58 = wire.base58_encode(IDENTITY)
 
 
-@ASR01
 def test_a_small_order_provider_key_is_refused(client):
     """With this key on file, anyone can issue enrolment grants for the provider."""
     body = {"provider_id": PROVIDER_ID, "signer_id": SMALL_ORDER_B58}
@@ -175,7 +170,6 @@ def test_grants_cannot_be_forged_under_a_small_order_provider_key(client):
     assert (challenge.status_code, registered.status_code, heartbeat.status_code) == (403, 403, 403)
 
 
-@ASR01
 def test_a_provider_cannot_enrol_a_small_order_worker_key(client):
     """An honest provider key, but the worker identity it names is one anyone can speak for."""
     add_provider(client)

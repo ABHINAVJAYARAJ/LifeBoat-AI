@@ -1,10 +1,12 @@
 """The saga driven over the API by signed evidence only (apps/control/lifeboat_control/orchestrator.py)."""
 
+import sqlite3
 import time
 import uuid
 
 import pytest
 from lifeboat_control.orchestrator import provider_seen_at
+from lifeboat_control.store import Store
 from lifeboat_schema import receipts, vectors, wire
 from lifeboat_schema.collateral import Cause, StepEvidence, attribute
 from lifeboat_schema.receipts import MeterState
@@ -568,5 +570,88 @@ def test_only_provider_signed_evidence_makes_a_silent_provider_reachable(client,
     assert cause() is Cause.UNATTRIBUTED
     revoke = ack(f, "lease.revoked")
     ok(client, run_id, "lease.revoked", ack=revoke)  # signed by the provider's registered key
-    assert iso(provider_seen_at(events())) == revoke["occurred_at"]
+    received = events()[-1]["payload"]["observed_at"]
+    assert provider_seen_at(events()) == received  # when the controller received it, not the signed time
     assert cause() is Cause.PROVIDER_DEFAULT
+
+
+def test_a_backdated_provider_message_does_not_place_the_provider_inside_a_window(client, parties, monkeypatch):
+    f = terms_fields()
+    run_id = advance(client, f, "workload.interrupted")
+    signed_at = int(time.time())
+    monkeypatch.setattr(time, "time", lambda: float(signed_at + 150))
+    ok(client, run_id, "lease.revoked", ack=ack(f, "lease.revoked", occurred_at=str(signed_at)))
+    events = client.app.state.store.events_after(run_id, 0)
+    assert provider_seen_at(events) == signed_at + 150
+
+
+def test_settlement_records_the_handover_attribution(client, parties, monkeypatch):
+    """The attribution rule runs on the run's own evidence. Without signed commands it never finds a default."""
+    f = terms_fields(bonded=True)
+    run_id = advance(client, f, "workload.interrupted", fund={**FUND, "bond_funded": True})
+    late = int(f["handover_deadline"]) + 5
+    monkeypatch.setattr(time, "time", lambda: float(late))
+    ok(client, run_id, "lease.revoked", ack=ack(f, "lease.revoked", occurred_at=str(late - 10)))
+    ok(client, run_id, "run.recovering")
+    ok(client, run_id, "settlement.confirmed")
+    settled = client.app.state.store.events_after(run_id, 0)[-1]["payload"]
+    assert settled["attribution"] == {"handover": "CONTROLLER_FAILURE", "provider_seen_at": late}
+    on_time = advance(client, terms_fields("second"), "lease.revoked", run_key="idem-key-0002")
+    ok(client, on_time, "run.recovering")
+    ok(client, on_time, "settlement.confirmed")
+    assert client.app.state.store.events_after(on_time, 0)[-1]["payload"]["attribution"]["handover"] == "NONE"
+
+
+def test_a_revocation_stored_without_a_receipt_time_is_not_attributed(client, parties):
+    """Events written before receipt times were recorded still settle; their timing is unknown."""
+    run_id = advance(client, terms_fields(), "lease.revoked")
+    db = sqlite3.connect(client.app.state.store.path)
+    db.execute("UPDATE events SET payload=json_remove(payload, '$.observed_at') WHERE type='lease.revoked'")
+    db.commit()
+    db.close()
+    ok(client, run_id, "run.recovering")
+    ok(client, run_id, "settlement.confirmed")
+    settled = client.app.state.store.events_after(run_id, 0)[-1]["payload"]
+    assert settled["attribution"] == {"handover": None, "provider_seen_at": None}
+
+
+def test_resume_is_compared_with_the_signed_stop_time_and_judged_on_receipt(client, parties, monkeypatch):
+    """A stop report that arrives late must not block a correctly dated resumption."""
+    f = terms_fields()
+    run_id = advance(client, f, "checkpoint.verified")
+    stopped = int(time.time())
+    monkeypatch.setattr(time, "time", lambda: float(stopped + 120))  # the stop report arrives two minutes late
+    ok(client, run_id, "workload.interrupted", ack=ack(f, "workload.interrupted", occurred_at=str(stopped)))
+    ok(client, run_id, "run.recovering")
+    resumed = ack(f, "workload.resumed", occurred_at=str(stopped + 60))
+    assert ok(client, run_id, "workload.resumed", ack=resumed)["state"] == "SELLER_RESUMED"
+    events = client.app.state.store.events_after(run_id, 0)
+    assert events[-1]["payload"]["within_resume_deadline"] is True
+
+
+def test_upgrading_a_database_adds_the_isolation_flag_from_the_event_log(client, parties):
+    """A database written before the isolation guard has no `isolated` column."""
+    f, g = terms_fields(), terms_fields("second")
+    isolated = advance(client, f, "workload.started")
+    not_isolated = advance(client, g, "lease.revoked", run_key="idem-key-0002")
+    store = client.app.state.store
+
+    def flags():
+        db = sqlite3.connect(store.path)
+        try:
+            return dict(db.execute("SELECT run_id, isolated FROM runs"))
+        finally:
+            db.close()
+
+    db = sqlite3.connect(store.path)
+    db.execute("ALTER TABLE runs DROP COLUMN isolated")
+    db.commit()
+    db.close()
+    Store(store.path)
+    assert flags() == {isolated: 1, not_isolated: 0}  # only a recorded isolation.confirmed counts
+    Store(store.path)  # opening again changes nothing
+    assert flags() == {isolated: 1, not_isolated: 0}
+    ok(client, not_isolated, "run.recovering")
+    assert send(client, not_isolated, "workload.started").status_code == 409
+    ok(client, isolated, "run.recovering")
+    assert ok(client, isolated, "workload.started")["state"] == "BUYER_RUNNING"

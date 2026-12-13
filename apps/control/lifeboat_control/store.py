@@ -114,9 +114,13 @@ class Store:
         db = self._connect()
         try:
             db.executescript(SCHEMA)
-            # Databases created before the isolation guard: old runs count as not isolated.
+            # Databases created before the isolation guard: the flag is rebuilt from the event log.
             if "isolated" not in {c["name"] for c in db.execute("PRAGMA table_info(runs)")}:
                 db.execute("ALTER TABLE runs ADD COLUMN isolated INTEGER NOT NULL DEFAULT 0")
+                db.execute(
+                    "UPDATE runs SET isolated=1 "
+                    "WHERE run_id IN (SELECT run_id FROM events WHERE type='isolation.confirmed')"
+                )
         finally:
             db.close()
 

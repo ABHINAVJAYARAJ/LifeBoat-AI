@@ -32,12 +32,17 @@ def test_provider_default_needs_a_deliverable_command_a_closed_window_and_a_reac
 
 def test_acknowledgement_timing():
     assert cause(ack_occurred_at=T - 1, ack_submitted_at=T) is Cause.NONE
-    # Signed in time, landed on-chain late but inside the window: nobody defaulted.
-    assert cause(ack_occurred_at=T - 1, ack_submitted_at=T + WINDOW) is Cause.DELAYED_SUBMISSION
     delivered = {"command_signed_at": T - 60, "command_anchored_at": T - 40}
-    # Landed after the window: a default only if the command was deliverable (Assurance ASR-09).
-    assert cause(ack_occurred_at=T - 1, ack_submitted_at=T + WINDOW + 1) is Cause.CONTROLLER_FAILURE
-    assert cause(ack_occurred_at=T - 1, ack_submitted_at=T + WINDOW + 1, **delivered) is Cause.PROVIDER_DEFAULT
+    # Signed in time but received late: the signed time is the provider's own claim (Assurance ASR-14),
+    # so it neither clears the provider nor proves a default.
+    for landed in (T + 1, T + WINDOW):
+        assert cause(ack_occurred_at=T - 1, ack_submitted_at=landed) is Cause.CONTROLLER_FAILURE
+        assert cause(ack_occurred_at=T - 1, ack_submitted_at=landed, **delivered) is Cause.UNATTRIBUTED
+    # Received only after the window closed: silence through the window, whatever the signed time says.
+    late = dict(ack_occurred_at=T - 1, ack_submitted_at=T + WINDOW + 1)
+    assert cause(**late) is Cause.CONTROLLER_FAILURE  # Assurance ASR-09
+    assert cause(**late, **delivered) is Cause.UNATTRIBUTED
+    assert cause(**late, **delivered, provider_seen_at=T) is Cause.PROVIDER_DEFAULT
     assert cause(ack_occurred_at=T + 1, ack_submitted_at=T + 2, **delivered) is Cause.PROVIDER_DEFAULT
     with pytest.raises(TermsError):
         cause(ack_occurred_at=T)
@@ -122,9 +127,11 @@ def test_late_answer_to_a_late_or_missing_command_is_not_provider_default():
 
 
 def test_acknowledgement_landing_after_the_window_needs_a_deliverable_command():
-    """Assurance ASR-09: signed in time but landed after the window is a default only if the command was readable."""
+    """Assurance ASR-09 and ASR-14: an answer received after the window is silence, whatever its signed time."""
     late_landing = dict(ack_occurred_at=100, ack_submitted_at=500)
     kwargs = dict(now=1000, dispute_window_secs=300, min_response_secs=10)
     assert attribute(StepEvidence(100, **late_landing), **kwargs) is Cause.CONTROLLER_FAILURE
     assert attribute(StepEvidence(100, 50, None, **late_landing), **kwargs) is Cause.NETWORK_PARTITION
-    assert attribute(StepEvidence(100, 50, 50, **late_landing), **kwargs) is Cause.PROVIDER_DEFAULT
+    assert attribute(StepEvidence(100, 50, 50, **late_landing), **kwargs) is Cause.UNATTRIBUTED
+    reachable = StepEvidence(100, 50, 50, **late_landing, provider_seen_at=120)
+    assert attribute(reachable, **kwargs) is Cause.PROVIDER_DEFAULT

@@ -168,8 +168,9 @@ def create_app(db_path: str | Path | None = None, api_token: str | None = None, 
     )
     def evidence(run_id: str, body: models.Evidence):
         """Verify one piece of evidence and append the event it supports."""
+        received_at = int(time.time())
         try:
-            seq, type_ = store.advance(run_id, lambda db, run: orchestrator.decide(db, run, body))
+            seq, type_ = store.advance(run_id, lambda db, run: orchestrator.decide(db, run, body, received_at))
         except NotFound as exc:
             raise HTTPException(404, "run not found") from exc
         except orchestrator.Refused as exc:

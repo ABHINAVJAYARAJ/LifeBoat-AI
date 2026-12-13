@@ -35,7 +35,7 @@ A missing acknowledgement is an observation, not a verdict. For each provider-ow
 | Evidence | Cause | Bond claim |
 |---|---|---|
 | Acknowledgement signed and on-chain by `respond_by` | NONE | no |
-| Acknowledgement signed by `respond_by`, on-chain later but inside the dispute window | DELAYED_SUBMISSION | no |
+| Command readable on-chain in time, acknowledgement signed by `respond_by` but received later, inside the dispute window | UNATTRIBUTED (a slow submission and a backdated answer look the same; `DELAYED_SUBMISSION` is no longer returned) | no |
 | No signed command, or one issued less than `min_response_secs` before `respond_by` | CONTROLLER_FAILURE | no |
 | Signed command exists but was not readable on-chain at least `min_response_secs` before `respond_by` | NETWORK_PARTITION | no |
 | Command readable on-chain in time, no acknowledgement, dispute window still open | PENDING | no |
