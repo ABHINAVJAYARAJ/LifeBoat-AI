@@ -38,7 +38,7 @@ LifeBoat is running (commit <short hash>)
   Logs           var/demo/logs/
 ```
 
-Read both lines before presenting. `Chain` says what this script started. `Settlement` is read from the control plane's own `/health` after it started, and is the only statement about what settles. With the toolchain and the built programme the `Chain` line reads `LOCAL VALIDATOR running at http://127.0.0.1:8899, programme ... (throwaway ledger, not Devnet)`, and on main today it is followed by:
+Read both lines before presenting. `Chain` says what this script started. `Settlement` is read from the control plane's own `/health` after it started, and is the only statement about what settles. With the adapter (PR #37) a started validator gives `Settlement` reporting `settlement_mode=local_validator`. If it instead reads as below, the control plane is not connected and no run creates a transaction:
 
 ```
   Settlement     SIMULATED: the control plane reports settlement_mode=simulated.
@@ -47,8 +47,8 @@ Read both lines before presenting. `Chain` says what this script started. `Settl
 
 | `Chain` line | When | What it means |
 |---|---|---|
-| `LOCAL VALIDATOR running` | default when the Solana CLI, the built programme and the chain client are present | a throwaway single-node validator with the escrow programme is running on this machine (test mint, throwaway keys). Whether a run settles on it is the `Settlement` line: not on main today |
-| `DEVNET reachable` | only with `LIFEBOAT_CHAIN_MODE=devnet` and the settings in section 5 | the RPC endpoint answered healthy and the programme account exists and is executable. Nothing else is checked. Whether a run settles there is the `Settlement` line: not on main today |
+| `LOCAL VALIDATOR running` | default when the Solana CLI, the built programme and the chain client are present | a throwaway single-node validator with the escrow programme is running on this machine (test mint, throwaway keys). Whether a run settles on it is the `Settlement` line |
+| `DEVNET reachable` | only with `LIFEBOAT_CHAIN_MODE=devnet` and the settings in section 5 | the RPC endpoint answered healthy and the programme account exists and is executable. Nothing else is checked. Whether a run settles there is the `Settlement` line |
 | `OFFLINE CONTINGENCY` | `scripts/demo.sh --offline`, or automatically when the chain prerequisites are missing (the reason is printed) | no chain: see section 4 |
 
 The `Settlement` line says `SIMULATED` whenever the control plane reports `simulated`, and `MISMATCH` if it reports anything other than the mode the script started. Only a line reading `the control plane reports settlement_mode=local_validator` (or `devnet`) means runs are submitted to that chain.
@@ -57,7 +57,7 @@ Every start is fresh: a new database, a new ledger, new random tokens and a new 
 
 `scripts/demo.sh --check` starts everything, confirms each service answers (including the terminal's proxy to the control plane) and stops. Use it before a rehearsal. It exits 0 after an automatic fall-back to offline too, so for a rehearsal that needs the validator run `LIFEBOAT_CHAIN_MODE=local-validator scripts/demo.sh --check`, which refuses to start, with the reason, when a chain prerequisite is missing.
 
-Settings the script passes to the control plane: `LIFEBOAT_CHAIN_MODE` (`offline`, `local-validator` or `devnet`), `LIFEBOAT_RPC_URL`, `LIFEBOAT_PROGRAM_ID`, `LIFEBOAT_PAYER_KEYPAIR` (path to the fee-payer key file), `LIFEBOAT_NETWORK_ID` (0 for the local validator, 1 for Devnet), plus `LIFEBOAT_API_TOKEN`, `LIFEBOAT_UI_TOKEN` and `LIFEBOAT_DB`. On main the control plane does not read the five chain settings yet. The chain client on main reads the programme id as `LIFEBOAT_ESCROW_PROGRAM_ID`; the script exports that name too, with the same value, until PR #32 aligns the client to `LIFEBOAT_PROGRAM_ID`.
+Settings the script passes to the control plane: `LIFEBOAT_CHAIN_MODE` (`offline`, `local-validator` or `devnet`), `LIFEBOAT_RPC_URL`, `LIFEBOAT_PROGRAM_ID`, `LIFEBOAT_PAYER_KEYPAIR` (path to the fee-payer key file), `LIFEBOAT_NETWORK_ID` (0 for the local validator, 1 for Devnet), plus `LIFEBOAT_API_TOKEN`, `LIFEBOAT_UI_TOKEN` and `LIFEBOAT_DB`. The control plane reads the five chain settings (PR #37) and still accepts the older `LIFEBOAT_ESCROW_PROGRAM_ID`, which the script also exports.
 
 ## 2. Run the demonstration
 

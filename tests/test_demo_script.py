@@ -6,6 +6,7 @@ the built programme and port 8899. A missing prerequisite skips with the reason,
 instead when LIFEBOAT_REQUIRE_DEMO=1 (set in CI's escrow job, which runs this file on its own
 because the chain tests' validator holds port 8000 while they run)."""
 
+import json
 import os
 import shutil
 import socket
@@ -14,8 +15,6 @@ import sys
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
-from lifeboat_control.app import create_app
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -53,9 +52,8 @@ def _banner(state: Path, *args: str, mode: str | None = None, ports=(8000, 5173)
 
 
 def _reported_by_control_plane(tmp_path) -> str:
-    app = create_app(db_path=str(tmp_path / "health.sqlite3"), api_token="a" * 32, ui_token="u" * 32)
-    with TestClient(app) as client:
-        return client.get("/health").json()["settlement_mode"]
+    """The `/health` answer of the control plane the script started, as the script saved it."""
+    return json.loads((tmp_path / "demo" / "health.json").read_text())["settlement_mode"]
 
 
 def _settlement_lines(banner: str) -> str:
