@@ -1,10 +1,10 @@
 # G1 control-plane saga: evidence
 
-Run on one Linux VM (Python 3.10.12, Node 24, Rust 1.100), 2026-12-13, on the saga branch cut from main `6fd4318`.
+Run on one Linux VM (Python 3.10.12, Node 24, Rust 1.100), 2026-12-13, on the saga branch cut from main `6fd4318` and merged with main `d4f4c8d`.
 
 | Command | Result |
 |---|---|
-| `pytest -q` | 284 passed |
+| `pytest -q` | 291 passed |
 | `npm test` (packages/schema/ts) | 132 passed |
 | `cargo test --locked` (packages/schema/rust) | 3 passed |
 | `make lint` | clean |

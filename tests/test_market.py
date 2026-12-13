@@ -376,7 +376,16 @@ def test_financial_grid_with_and_without_verified_funding(book):
         (StepEvidence(handover), StepEvidence(resume), False, False),
         (StepEvidence(handover, command_signed_at=handover - 5), None, False, False),
         (StepEvidence(handover, ack_occurred_at=handover, ack_submitted_at=handover + 1), None, False, False),
-        (StepEvidence(handover, ack_occurred_at=handover + 1, ack_submitted_at=handover + 1), None, True, False),
+        # A late answer is a default only when the command was readable in time (Assurance F2).
+        (StepEvidence(handover, ack_occurred_at=handover + 1, ack_submitted_at=handover + 1), None, False, False),
+        (
+            StepEvidence(
+                handover, handover - 5, handover - 5, ack_occurred_at=handover + 1, ack_submitted_at=handover + 1
+            ),
+            None,
+            True,
+            False,
+        ),
         (None, StepEvidence(resume, resume - 5, resume - 5, provider_seen_at=resume), False, True),
     )
     for count, delay, (handover_evidence, resume_evidence, handover_default, resume_default) in product(
@@ -434,7 +443,9 @@ def test_financial_grid_pays_both_defaults_without_double_charging_replacement(
         verified_funding_terms_hash=terms_hash(t),
         replacement_rate=replacement_rate,
         handover_evidence=StepEvidence(handover, handover - 5, handover - 5, provider_seen_at=handover),
-        resume_evidence=StepEvidence(resume, ack_occurred_at=resume + late_secs, ack_submitted_at=resume + late_secs),
+        resume_evidence=StepEvidence(
+            resume, resume - 5, resume - 5, ack_occurred_at=resume + late_secs, ack_submitted_at=resume + late_secs
+        ),
         now=resume + late_secs,
     )
     assert (result.buyer_claim, result.seller_claim, result.provider_bond_return) == expected
