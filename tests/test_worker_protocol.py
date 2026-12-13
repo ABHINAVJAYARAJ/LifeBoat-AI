@@ -396,6 +396,10 @@ def test_a_redelivered_stop_reemits_its_ack_and_does_nothing_else(tmp_path):
     rc, again = run_cli([*base, "--stop-at", "50", *stop], tmp_path)
     assert rc == 0 and again["outcome"] == "redelivered" and again["acks"] == first["acks"]
     assert training.checkpoint_name(50) not in [p.name for p in (tmp_path / "c").glob("*.ckpt")]
+    # A redelivery needs no checkpoint state: a corrupt LATEST pointer does not hide the stored ack.
+    (tmp_path / "c" / "LATEST").write_text("{")
+    rc, again = run_cli([*base, "--stop-at", "40", *stop], tmp_path)
+    assert rc == 0 and again["acks"] == first["acks"]
     # The same id signed for another kind is still a replay.
     other = ["--resume-command", write_command(tmp_path, "c1", "resume", terms, SLOT, 7)]
     rc, out = run_cli([*base, *other], tmp_path)

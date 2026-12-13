@@ -121,7 +121,7 @@ def cmd_train(args) -> int:
     if stopping:
         # The stop already happened and was acknowledged; acting again could only move the stop point.
         out = [redelivered[k] for k in ("checkpoint", "stop", "resume") if k in redelivered]
-        _emit({**base, "outcome": "redelivered", "checkpoint": checkpoint.latest(args.dir), "acks": out})
+        _emit({**base, "outcome": "redelivered", "acks": out})
         return 0
     if "resume" in redelivered:
         resume_ack.append(redelivered["resume"])
