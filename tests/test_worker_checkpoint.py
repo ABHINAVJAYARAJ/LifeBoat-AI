@@ -141,3 +141,24 @@ def test_identity_key_is_private_and_stable(tmp_path):
     key.chmod(0o644)
     with pytest.raises(PermissionError):
         load_or_create(key)
+
+
+def test_stop_at_target_marks_stop_and_rejects_empty_chunks(tmp_path):
+
+    with pytest.raises(ValueError):
+        training.train(str(tmp_path / "z"), 10, FENCE, chunk_steps=0)
+    out = training.train(str(tmp_path / "c"), 10, FENCE, chunk_steps=5, stop_at_step=10)
+    assert out["step"] == 10 and out["stopped_by_command"]
+
+
+def test_retry_after_torn_line_keeps_first_retried_row(tmp_path):
+    from lifeboat_worker import risk
+
+    exposure, shocks = risk.generate_inputs()
+    out = tmp_path / "r.jsonl"
+    out.write_text('{"row": 0, "job_id": "torn')
+    agreement = "00000000-0000-0000-0000-000000000001"
+    with pytest.raises(ValueError):
+        risk.execute(agreement, exposure, shocks, [1], FENCE, out, chunk_rows=-1)
+    assert risk.execute(agreement, exposure, shocks, [1, 2], FENCE, out) == 2
+    assert [r["row"] for r in risk.read_results(out)] == [1, 2]
