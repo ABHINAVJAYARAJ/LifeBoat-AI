@@ -6,16 +6,16 @@ How to start the platform with one command, run the demonstration, recover from 
 
 Update this table in the PR that changes a row. A row that says "not on main" must not be demonstrated as working.
 
-| Step | State on main | Where it is being built |
+| Step | State at this commit | Where it is being built |
 |---|---|---|
 | One-command start of validator, control plane and terminal | Works (`make demo`) | this file's PR |
 | Escrow programme on the local validator | On main (PR #13); exercised by `tests/chain`, not by the control plane | - |
-| Control plane submits funding, metering and settlement to the chain | Not on main. The control plane ignores the chain settings, `/health` reports `settlement_mode: simulated`, and funding is recorded as declared with `verified_on_chain: false` | Compute's adapter, on PR #26 |
-| Lifecycle with real workers, verifier receipts and saga | Test only (`tests/lifecycle.py`, driven by the test, not by the control plane) | PR #26 |
+| Control plane submits funding, metering and settlement to the chain | Works in `local-validator` and `devnet` mode (PR #37); `/health` reports the mode the adapter is connected in. In `offline` mode settlement stays simulated | - |
+| Lifecycle with real workers, verifier receipts and saga | Run by the control plane on `POST /demo/runs` (loopback only, `LIFEBOAT_DEMO_OPERATOR=1`). The run is driven by a script inside the control plane on one host: it starts the workers and plays buyer, seller and provider itself | PR #37 |
 | Run-scoped read token for the terminal | Controller side on main (PR #29); the terminal does not use it yet | PR #30 (terminal) |
-| One click in the terminal runs the lifecycle | Not on main; the terminal is read-only and follows a run by id | Frontend |
-| Devnet | Not deployed; no funded deployer | Blockchain, after approval |
-| Featherless negotiation | Not live; deterministic policy decides | Market, once a key is set |
+| One click in the terminal runs the lifecycle | **Start demonstration** in the terminal (PR #36) calls `POST /demo/runs` and follows the run. Checked on Linux in offline mode: started through the terminal's proxy and reached `CLOSED` (simulated). Not clicked in a browser by the author | - |
+| Devnet | Programme `DLJakY5aPt25HH2PZorWzYVLACr7cx1VFYFfSQaQte5H` is deployed and executable. Two controller-driven 100-unit runs settled there (section 5). Needs a funded payer keypair | - |
+| Featherless negotiation | Live when `FEATHERLESS_API_KEY` is set (one Devnet run used it); without the key the deterministic fallback negotiates. Deterministic policy decides in both cases | - |
 
 ## 1. Start
 
@@ -38,7 +38,7 @@ LifeBoat is running (commit <short hash>)
   Logs           var/demo/logs/
 ```
 
-Read both lines before presenting. `Chain` says what this script started. `Settlement` is read from the control plane's own `/health` after it started, and is the only statement about what settles. With the toolchain and the built programme the `Chain` line reads `LOCAL VALIDATOR running at http://127.0.0.1:8899, programme ... (throwaway ledger, not Devnet)`, and on main today it is followed by:
+Read both lines before presenting. `Chain` says what this script started. `Settlement` is read from the control plane's own `/health` after it started, and is the only statement about what settles. With the adapter (PR #37) a started validator gives `Settlement` reporting `settlement_mode=local_validator`. If it instead reads as below, the control plane is not connected and no run creates a transaction:
 
 ```
   Settlement     SIMULATED: the control plane reports settlement_mode=simulated.
@@ -47,8 +47,8 @@ Read both lines before presenting. `Chain` says what this script started. `Settl
 
 | `Chain` line | When | What it means |
 |---|---|---|
-| `LOCAL VALIDATOR running` | default when the Solana CLI, the built programme and the chain client are present | a throwaway single-node validator with the escrow programme is running on this machine (test mint, throwaway keys). Whether a run settles on it is the `Settlement` line: not on main today |
-| `DEVNET reachable` | only with `LIFEBOAT_CHAIN_MODE=devnet` and the settings in section 5 | the RPC endpoint answered healthy and the programme account exists and is executable. Nothing else is checked. Whether a run settles there is the `Settlement` line: not on main today |
+| `LOCAL VALIDATOR running` | default when the Solana CLI, the built programme and the chain client are present | a throwaway single-node validator with the escrow programme is running on this machine (test mint, throwaway keys). Whether a run settles on it is the `Settlement` line |
+| `DEVNET reachable` | only with `LIFEBOAT_CHAIN_MODE=devnet` and the settings in section 5 | the RPC endpoint answered healthy and the programme account exists and is executable. Nothing else is checked. Whether a run settles there is the `Settlement` line |
 | `OFFLINE CONTINGENCY` | `scripts/demo.sh --offline`, or automatically when the chain prerequisites are missing (the reason is printed) | no chain: see section 4 |
 
 The `Settlement` line says `SIMULATED` whenever the control plane reports `simulated`, and `MISMATCH` if it reports anything other than the mode the script started. Only a line reading `the control plane reports settlement_mode=local_validator` (or `devnet`) means runs are submitted to that chain.
@@ -57,23 +57,21 @@ Every start is fresh: a new database, a new ledger, new random tokens and a new 
 
 `scripts/demo.sh --check` starts everything, confirms each service answers (including the terminal's proxy to the control plane) and stops. Use it before a rehearsal. It exits 0 after an automatic fall-back to offline too, so for a rehearsal that needs the validator run `LIFEBOAT_CHAIN_MODE=local-validator scripts/demo.sh --check`, which refuses to start, with the reason, when a chain prerequisite is missing.
 
-Settings the script passes to the control plane: `LIFEBOAT_CHAIN_MODE` (`offline`, `local-validator` or `devnet`), `LIFEBOAT_RPC_URL`, `LIFEBOAT_PROGRAM_ID`, `LIFEBOAT_PAYER_KEYPAIR` (path to the fee-payer key file), `LIFEBOAT_NETWORK_ID` (0 for the local validator, 1 for Devnet), plus `LIFEBOAT_API_TOKEN`, `LIFEBOAT_UI_TOKEN` and `LIFEBOAT_DB`. On main the control plane does not read the five chain settings yet. The chain client on main reads the programme id as `LIFEBOAT_ESCROW_PROGRAM_ID`; the script exports that name too, with the same value, until PR #32 aligns the client to `LIFEBOAT_PROGRAM_ID`.
+Settings the script passes to the control plane: `LIFEBOAT_CHAIN_MODE` (`offline`, `local-validator` or `devnet`), `LIFEBOAT_RPC_URL`, `LIFEBOAT_PROGRAM_ID`, `LIFEBOAT_PAYER_KEYPAIR` (path to the fee-payer key file), `LIFEBOAT_NETWORK_ID` (0 for the local validator, 1 for Devnet), plus `LIFEBOAT_API_TOKEN`, `LIFEBOAT_UI_TOKEN` and `LIFEBOAT_DB`. The control plane reads the five chain settings (PR #37) and still accepts the older `LIFEBOAT_ESCROW_PROGRAM_ID`, which the script also exports.
 
 ## 2. Run the demonstration
 
 Target flow (definition of done): open the terminal, press the one primary action, and the lifecycle runs by itself: consent, future-slot lock, escrow funding, checkpoint at step 40, lease handover, 1,000 risk rows computed and independently verified with one corrupted row rejected, seller resumed to step 100 with exact reference weights, settlement 50 = 12 + 15 + 3 + 20.
 
-Until the rows above marked "not on main" land, the terminal can only follow a run that an operator starts:
+Start the platform with the demo runner enabled, in any chain mode:
 
 ```sh
-TOKEN=$(cat var/demo/ui-token)   # the terminal token is enough to start a run
-RUN=$(curl -fsS -X POST http://127.0.0.1:8000/runs -H "Authorization: Bearer $TOKEN" \
-  -H 'content-type: application/json' \
-  -d '{"scenario_id":"flex-swap-v1","idempotency_key":"demo-0001"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["run_id"])')
-echo "$RUN"
+LIFEBOAT_DEMO_OPERATOR=1 make demo
 ```
 
-In the terminal choose **Development replay**, enter the run id and the terminal token from `var/demo/ui-token`, and choose **Follow run**. Never paste the operator token (`api-token`) into a browser. The run stays in its first state (`OBSERVE`, `ledger: null`, no workers) because nothing on main drives it; the full lifecycle on main exists only as the integrated test in PR #26. Do not present the terminal's default view as live: it is a fixture and is labelled REPLAY.
+In the terminal press **Start demonstration**. It starts one run through the control plane's loopback-only `POST /demo/runs` and follows it with a five-minute read token; no token is typed. Fallback if the button fails: `curl -X POST http://127.0.0.1:8000/demo/runs`, then **Follow existing run** with the returned `run_id` and `token`. A second start while a run is active is refused (409). Never paste the operator token (`api-token`) into a browser.
+
+The run is script-driven on one host: the demo runner starts the workers and signs for buyer, seller and provider itself. Settlement is whatever the banner's `Settlement` line and `/health` report; in offline mode it is simulated.
 
 What to say about provenance, whatever the mode: one host, CPU only; throwaway keys; a test mint, not USDC; amounts are configured illustrative values.
 
@@ -106,18 +104,64 @@ Say "simulated ledger, no chain" out loud when using it. It is a fallback for a 
 
 Separately, the terminal's built-in fixture (header: **Development replay**, every panel labelled REPLAY) needs no backend at all. It is a recorded illustration, not an execution, and is the last resort if the control plane cannot start.
 
-## 5. Devnet and Featherless (configuration only, not yet available)
+## 5. Devnet and Featherless
 
-Neither is switched on in this repository today. When Blockchain has deployed the Devnet build and Abhinav has approved it:
+Devnet is Solana's public test network: the transactions are real Devnet transactions in a valueless test token (`LBT test token`), not mainnet and not production settlement.
+
+### What was observed (2026-12-13)
+
+Two runs driven by the control plane (`POST /demo/runs`, 100 units) reached `CLOSED` on Devnet against programme `DLJakY5aPt25HH2PZorWzYVLACr7cx1VFYFfSQaQte5H`, as reported by Compute on PR #37 at 017ed9e. This file's author checked only that the programme account is executable and that both settlement signatures are finalized without error on `https://api.devnet.solana.com`:
+
+| Negotiation | Time to `CLOSED` | Settlement signature |
+|---|---|---|
+| Featherless, `google/gemma-4-E4B-it` | 69 s | `2EdhpWL3bpJF1naTadFK1LKMSmUBe6DRm1K5LVPs7DE61rmyAsYJPDrop63cewZdzkq5fJpiL7jQqBScxAqZfFwk` |
+| Deterministic fallback | 64 s | `2ENUR6nN6QVjuXgvftYBjaybhUx5WU3TAHWHdvifxA8c7zNyBbpdjE6p98jrSiGr9LXSE16nySCj2SZh2ZzSiwwY` |
+
+Split of the Featherless run, of 50 locked: provider 1.2 (100 units at 0.012), seller 15, fee 0.3, refund 33.5. `50 = 1.2 + 15 + 0.3 + 33.5`. The amounts are illustrative configured values.
+
+Caveats to say out loud:
+
+- The run is script-driven on one host. The control plane's demo runner starts the workers and signs for buyer, seller and provider itself; these are not independent parties or independent compute hosts.
+- 100 units, not the 1,000 of the full contract, to keep the number of Devnet transactions small (`LIFEBOAT_DEMO_UNITS`, 4 to 1000).
+- `/health` reports `status: degraded` instead of `ok` when the RPC does not answer healthy, the programme account is not executable, the payer holds less than 0.05 SOL, or the programme has no fee wallet configured. Do not start a run while it says `degraded`.
+
+### Start on Linux or macOS
 
 ```sh
 LIFEBOAT_CHAIN_MODE=devnet LIFEBOAT_RPC_URL=https://api.devnet.solana.com \
-LIFEBOAT_PROGRAM_ID=<deployed id> LIFEBOAT_PAYER_KEYPAIR=<path outside the repository> make demo
+LIFEBOAT_PROGRAM_ID=DLJakY5aPt25HH2PZorWzYVLACr7cx1VFYFfSQaQte5H LIFEBOAT_NETWORK_ID=1 \
+LIFEBOAT_PAYER_KEYPAIR=<path outside the repository> \
+LIFEBOAT_DEMO_UNITS=100 LIFEBOAT_DEMO_OPERATOR=1 FEATHERLESS_API_KEY=<key> make demo
 ```
 
-`LIFEBOAT_NETWORK_ID` defaults to 1 in this mode. The script refuses to start unless the endpoint answers healthy and the programme account exists and is executable. This path has not been run: nothing is deployed.
+The script refuses to start unless the endpoint answers healthy and the programme account is executable. Then press **Start demonstration** in the terminal (section 2).
 
-The key file stays outside the repository and is never given to the terminal. The Featherless key is likewise an environment setting of the control plane; without it the deterministic policy decides and the terminal must say that negotiation is not live.
+### Start on Windows (PowerShell): one script
+
+`scripts\demo.ps1` installs on first run, starts the control plane (port 8000) and the terminal (port 5173), checks `/health` and stops both on Ctrl-C. Run under PowerShell 7 on Linux by the author (offline start, wallet creation, refusal of an unfunded wallet); **not yet run on Windows, and not yet run to a successful Devnet start with a wallet created this way.**
+
+Prerequisites: Git, Python 3.10+ (64-bit), Node.js 22.18+. No Solana CLI.
+
+```powershell
+git clone https://github.com/ABHINAVJAYARAJ/LifeBoat-AI.git
+cd LifeBoat-AI
+git checkout devin/1797159306-devnet-windows-runbook      # main, once merged
+powershell -ExecutionPolicy Bypass -File scripts\demo.ps1 -NewWallet   # once: creates the payer wallet, prints its address
+# fund the printed address (below), then:
+$env:FEATHERLESS_API_KEY = "<key>"                        # optional; this window only
+powershell -ExecutionPolicy Bypass -File scripts\demo.ps1
+```
+
+The banner must say `settlement_mode=devnet, status=ok`. If it says `NOT READY`, do not start a run. Then open http://127.0.0.1:5173 and press **Start demonstration** (fallback: `curl.exe -X POST http://127.0.0.1:8000/demo/runs`, then **Follow existing run**). Without a wallet, or with `-Offline`, the script starts the labelled offline contingency mode (simulated settlement).
+
+### Devnet payer wallet: create and fund without exposing the key
+
+1. `scripts\demo.ps1 -NewWallet` creates a new keypair at `%USERPROFILE%\.lifeboat\devnet-payer.json`, outside the repository, readable only by your Windows account. It never replaces an existing file. It prints the file path and the **address**; the key itself is never printed.
+2. Fund the address with at least 0.05 SOL (ask for 1): open https://faucet.solana.com, choose **Devnet**, paste the address. Only the address goes to the faucet. The RPC airdrop (`solana airdrop`) is closed on Devnet (observed 2026-12-13).
+3. Run `scripts\demo.ps1`. It reads the balance from Devnet and refuses to start below 0.05 SOL.
+
+Rules: never paste, e-mail, screenshot or commit the `.json` file; share only the address. Use this wallet for Devnet only, never one that holds real funds. It pays transaction fees in test SOL and creates a valueless `LBT test token` mint per start. To use a wallet stored elsewhere, set `$env:LIFEBOAT_PAYER_KEYPAIR` to its path. This wallet is separate from the programme's deployer; the programme's fee wallet is read from its on-chain configuration.
+
 
 ## Five-minute script
 
