@@ -26,7 +26,8 @@ from lifeboat_control.verification.receipts import to_api as receipt_to_api
 from lifeboat_control.verification.risk import RiskInputs
 from lifeboat_control.verification.verifier import Verifier
 from lifeboat_schema import vectors, wire
-from lifeboat_worker import acks, commands as worker_commands, risk, telemetry, training
+from lifeboat_worker import acks, risk, telemetry, training
+from lifeboat_worker import commands as worker_commands
 from lifeboat_worker.client import ControlPlaneClient
 from lifeboat_worker.fence import write_lease_file
 from lifeboat_worker.identity import load_or_create
@@ -102,6 +103,7 @@ def run_swap(
         path = work / f"cmd-{name}.json"
         path.write_text(json.dumps(signed))
         return str(path)
+
     work.mkdir(exist_ok=True)
     seller_key, buyer_key = work / "seller-worker.key", work / "buyer-worker.key"
     seller_worker, buyer_worker = load_or_create(seller_key), load_or_create(buyer_key)

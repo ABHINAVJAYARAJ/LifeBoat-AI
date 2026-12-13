@@ -666,7 +666,7 @@ def _submit_evidence_locked(
             if rows and rows[0]["chain_status"] == "confirmed":
                 raise Refused(
                     409,
-                    "run was funded on chain; restart controller with matching chain adapter before advancing or settling",
+                    "run was funded on chain; restart controller with matching chain adapter before settling",
                 )
         return store.advance(run_id, lambda db, run: decide(db, run, ev, received_at))
 
