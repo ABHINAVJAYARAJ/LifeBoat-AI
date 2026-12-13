@@ -57,6 +57,15 @@ pub mod lifeboat_escrow {
             ctx.accounts.controller.key().to_bytes() == t.controller_id,
             EscrowError::UnauthorizedSigner
         );
+        // The ledger cannot refund itself, and lamports sent to the agreement
+        // or its vault could never be withdrawn.
+        let rent_recipient = ctx.accounts.rent_recipient.key();
+        require!(
+            rent_recipient != ctx.accounts.jobs.key()
+                && rent_recipient != ctx.accounts.agreement.key()
+                && rent_recipient != ctx.accounts.vault.key(),
+            EscrowError::WrongRecipient
+        );
         let economics = settlement::Economics {
             escrow: t.escrow,
             rate: t.rate,

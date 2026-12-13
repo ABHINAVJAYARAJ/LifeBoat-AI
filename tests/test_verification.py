@@ -347,7 +347,9 @@ def test_worker_killed_mid_run_failover_keeps_accepted_ids(tmp_path, inputs):
     assert len(accepted_before) == len(partial) == v.posted_cumulative()
 
     # Failover: the lease moves to worker B at epoch 9; only unaccepted rows are re-purchased.
+    # ASR14-05: advance settlement's lease BEFORE reading settled_sequence for the verifier.
     write_lease_file(lease, slot, 9, b.public_hex, 60)
+    val.advance_lease(slot, 9)
     v.set_lease(slot, 9, settled_sequence=val.sequence)
     code, out = run_cli([*common, "--key", "a.key", "--epoch", "8", "--out", "stale.jsonl"], tmp_path)
     assert code == 3  # the old worker is fenced if it comes back
@@ -361,8 +363,6 @@ def test_worker_killed_mid_run_failover_keeps_accepted_ids(tmp_path, inputs):
     assert code == 0 and out["rows_written"] == len(remaining)
     assert all(d.accepted for d in submit(v, terms, risk.read_results(tmp_path / "b.jsonl"), epoch=9))
     assert v.cumulative() == 1000 and v.accepted_rows() == set(range(1000))
-    # The validator follows the epoch change; the newest receipt carries the full count.
-    val.advance_lease(slot, 9)
     for r in v.receipts()[len(partial) :]:
         val.validate(r)
         v.mark_posted(r)
@@ -380,8 +380,8 @@ def test_failover_voids_unposted_receipt_and_resigns_it_once(tmp_path, inputs, h
     unposted = first[2].receipt  # signed at epoch 8, never posted
     assert (v.cumulative(), v.posted_cumulative()) == (3, 2)
 
-    v.set_lease(slot, 9, settled_sequence=val.sequence)
     val.advance_lease(slot, 9)
+    v.set_lease(slot, 9, settled_sequence=val.sequence)
     assert (v.cumulative(), v.posted_cumulative()) == (2, 2)
     assert results[2]["row"] not in v.accepted_rows()
     with pytest.raises(ReceiptRejected, match="stale_epoch"):
@@ -416,8 +416,8 @@ def test_failover_racing_mark_posted_keeps_settled_work(tmp_path, inputs, honest
         v.mark_posted(d.receipt)
     val.validate(first[2].receipt)  # accepted by settlement; mark_posted lost the race
 
-    v.set_lease(slot, 9, settled_sequence=val.sequence)
     val.advance_lease(slot, 9)
+    v.set_lease(slot, 9, settled_sequence=val.sequence)
     assert val.cumulative == v.posted_cumulative() == v.cumulative() == 3
     v.mark_posted(first[2].receipt)  # a late mark_posted is a no-op, not a rejection
 
@@ -472,3 +472,33 @@ def test_ledger_without_receipt_status_is_refused(tmp_path, inputs):
     db.close()
     with pytest.raises(ValueError, match="fresh ledger"):
         Verifier(tmp_path / "old.sqlite3", VERIFIER_KEY, terms, vrisk.RiskInputs(*inputs))
+
+
+def test_asr14_05_advance_lease_before_reading_settled_sequence(tmp_path, inputs, honest):
+    """ASR14-05: advance settlement lease before reading settled_sequence to block in-flight old-epoch receipts."""
+    terms, results = honest
+    slot = terms["current_slot_id"]
+    v, val = make_verifier(tmp_path, terms, inputs), validator(terms)
+    first = submit(v, terms, results[:3])
+    for d in first[:2]:
+        val.validate(d.receipt)
+        v.mark_posted(d.receipt)
+    in_flight = first[2].receipt  # signed at epoch 8, still in flight toward settlement
+
+    # Step 1: advance settlement's lease first so no old-epoch receipt can land after the snapshot.
+    val.advance_lease(slot, 9)
+    with pytest.raises(ReceiptRejected, match="stale_epoch"):
+        val.validate(in_flight)
+
+    # Step 2: snapshot settled_sequence and move the verifier to epoch 9.
+    settled = val.sequence
+    assert settled == 2
+    v.set_lease(slot, 9, settled_sequence=settled)
+    assert (v.cumulative(), v.posted_cumulative()) == (2, 2)
+
+    # Step 3: re-compute row 2 under epoch 9; sequence 3 lands cleanly without duplicate/gap.
+    resigned = submit(v, terms, [results[2]], epoch=9)
+    assert resigned[0].accepted
+    assert val.validate(resigned[0].receipt) == 3
+    v.mark_posted(resigned[0].receipt)
+    assert val.cumulative == v.posted_cumulative() == 3

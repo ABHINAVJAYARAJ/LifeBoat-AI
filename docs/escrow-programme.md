@@ -45,7 +45,7 @@ A receipt is accepted only when all of these hold:
 
 The provider is paid `accepted × rate` once, at settlement.
 
-Accepted job ids are kept in a per-agreement ledger account (`["jobs", agreement]`): a sorted array that grows by 16 bytes per receipt, searched before each insert. Whoever submits the receipt pays that rent (about 0.00011 SOL per job; about 0.11 SOL for 1,000). An account cannot exceed 10 MiB, which is why `open` refuses terms with `max_units` above 600,000. Once the agreement is Closed, anyone can call `close_jobs`: it deletes the ledger and sends all of its rent to the wallet named at `open` (`rent_recipient` on the agreement), not to the individual receipt submitters. Because `open` needs the controller's transaction signature, a stranger cannot open the terms first and name itself (ASR13-D1). The controller should name the wallet that will relay the receipts; if several wallets relay, they settle the rent between themselves off chain. The agreement account itself stays, so the same terms can never be opened again.
+Accepted job ids are kept in a per-agreement ledger account (`["jobs", agreement]`): a sorted array that grows by 16 bytes per receipt, searched before each insert. Whoever submits the receipt pays that rent (about 0.00011 SOL per job; about 0.11 SOL for 1,000). An account cannot exceed 10 MiB, which is why `open` refuses terms with `max_units` above 600,000. Once the agreement is Closed, anyone can call `close_jobs`: it deletes the ledger and sends all of its rent to the wallet named at `open` (`rent_recipient` on the agreement), not to the individual receipt submitters. Because `open` needs the controller's transaction signature, a stranger cannot open the terms first and name itself (ASR13-D1). The programme's own accounts (the ledger, the agreement, its vault) are refused as recipient. The controller should name the wallet that will relay the receipts; if several wallets relay, they settle the rent between themselves off chain. The agreement account itself stays, so the same terms can never be opened again.
 
 Cost of rule 5 and 6: every unit is its own receipt on chain. Two receipts fit in one transaction, so 1,000 units take about 500 transactions. The measured local run is in `docs/evidence/escrow-programme.md`.
 
@@ -93,6 +93,8 @@ The split is the one in `docs/settlement-terms.md`, computed with checked intege
 The programme is also safe by itself against repeats: every instruction is either idempotent-by-rejection (a second `payout`, `settle`, `fund` or replayed receipt fails) or changes nothing.
 
 ## Integration steps for the controller
+
+`lifeboat_chain.AgreementClient(client, terms, mint, payer)` wraps the steps below for one agreement (`open`, `bind_parties`, `confirm_party`, `fund_bond`, `fund`, `accept_release`, `meter_to`, `confirm_resume`, `settle`, `payout`, `return_bond`, `close_jobs`, `state`). It takes evidence already signed, as `(public key, signature, canonical bytes)`, never signs a wire message, and journals each step under `<agreement address>:<step>` so a repeated call reconciles the first transaction instead of sending another. `meter_to(units, receipt)` takes a callable returning receipt `n` already signed.
 
 1. `make setup-chain build-chain`, then start a validator with the programme loaded as upgradeable (see `lifeboat_chain.localnet.local_validator`) and call `configure` once with the fee wallet.
 2. At `CONSENTED`: build the terms with `lifeboat_schema.wire.encode("terms", …)`; `program_id` is `lifeboat_chain.PROGRAM_ID`, `mint` the test mint.
