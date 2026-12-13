@@ -2,7 +2,7 @@ SHELL := /bin/bash
 VENV ?= .venv
 PY := $(VENV)/bin/python
 
-.PHONY: setup setup-chain build-chain build-chain-devnet test-chain test-program lint-chain test test-python test-ts test-rust lint generate check run
+.PHONY: setup setup-chain build-chain build-chain-devnet test-chain test-program lint-chain test test-python test-ts test-rust lint generate check run demo
 
 setup:
 	python3 -m venv $(VENV)
@@ -59,3 +59,7 @@ check:
 
 run:
 	$(PY) -m lifeboat_control
+
+# Start the whole platform (local validator when available, control plane, terminal). See DEMO.md.
+demo:
+	scripts/demo.sh
