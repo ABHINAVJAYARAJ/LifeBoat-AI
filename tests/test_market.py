@@ -414,12 +414,12 @@ def test_financial_grid_with_and_without_verified_funding(book):
         assert claims + result.provider_bond_return + result.provider_bond_held + result.provider_bond_pending == (
             25_000_000
         )
-        # A step with no evidence yet is pending; only a closed window without established fault
-        # (an authentic command whose publication is unverifiable) holds the rest.
-        pending = handover_evidence is None or resume_evidence is None
-        held = not pending and (
+        # Only a closed window without established fault (an authentic command whose publication is
+        # unverifiable) holds the rest, even while the other step is pending; a step with no evidence is pending.
+        held = handover_evidence is not None and (
             handover_evidence.command_signed_at is not None and handover_evidence.command_anchored_at is None
         )
+        pending = not held and (handover_evidence is None or resume_evidence is None)
         assert (result.provider_bond_return, result.provider_bond_held, result.provider_bond_pending) == (
             (0, 0, rest) if pending else (0, rest, 0) if held else (rest, 0, 0)
         )
@@ -549,6 +549,32 @@ def test_undetermined_fault_is_pending_until_the_evidence_window_closes(book, ha
         )
         assert (result.buyer_claim, result.seller_claim) == (0, 0)
         assert (result.provider_bond_return, result.provider_bond_held, result.provider_bond_pending) == expected
+
+
+def test_handover_closed_as_disputed_is_held_while_resume_is_still_open(book):
+    _, current, future, *_ = book
+    t = draft(126, current, future, bonded=True)[0].terms
+    handover, resume = (int(seconds(deadline)) for deadline in (t.handover_deadline, t.resume_deadline))
+    now = handover + t.dispute_window_secs + 1
+    assert now <= resume + t.dispute_window_secs
+    for resume_evidence in (None, StepEvidence(resume, resume - 5, resume - 5)):
+        result = project_settlement(
+            t,
+            accepted=1000,
+            interrupted=True,
+            verified_resumed_at=t.resume_deadline,
+            funded_bond=25_000_000,
+            verified_funding_terms_hash=terms_hash(t),
+            handover_evidence=StepEvidence(handover, command_signed_at=handover - 5),
+            resume_evidence=resume_evidence,
+            now=now,
+        )
+        assert (result.buyer_claim, result.seller_claim) == (0, 0)
+        assert (result.provider_bond_return, result.provider_bond_held, result.provider_bond_pending) == (
+            0,
+            25_000_000,
+            0,
+        )
 
 
 def negotiation_tiers(book, **limits):

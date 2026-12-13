@@ -128,7 +128,7 @@ def project_settlement(
         undelivered_units=funds.max_units - accepted,
         late_secs=delay.days * 86400 + delay.seconds + bool(delay.microseconds),
     )
-    if pending:
-        rest = bond.returned + bond.held
-        return FinancialGrid(split, funded_bond, bond.buyer, bond.seller, 0, 0, rest)
+    if pending and not bond.held:
+        # A step already closed as DISPUTED keeps the bond held even while the other step is open.
+        return FinancialGrid(split, funded_bond, bond.buyer, bond.seller, 0, 0, bond.returned)
     return FinancialGrid(split, funded_bond, bond.buyer, bond.seller, bond.returned, bond.held)
