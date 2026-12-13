@@ -2,13 +2,33 @@ SHELL := /bin/bash
 VENV ?= .venv
 PY := $(VENV)/bin/python
 
-.PHONY: setup test test-python test-ts test-rust lint generate check run
+.PHONY: setup setup-chain build-chain test-chain test-program lint-chain test test-python test-ts test-rust lint generate check run
 
 setup:
 	python3 -m venv $(VENV)
 	$(VENV)/bin/pip install -q -U pip
 	$(VENV)/bin/pip install -q -e ".[dev]"
 	cd packages/schema/ts && npm ci
+
+# --- Escrow programme (needs the Solana CLI; see docs/escrow-programme.md) ---
+SOLANA_BIN ?= $(HOME)/.local/share/solana/install/active_release/bin
+
+setup-chain:
+	$(VENV)/bin/pip install -q -e ".[dev,chain]"
+
+build-chain:
+	PATH="$(SOLANA_BIN):$$PATH" cargo build-sbf --manifest-path programs/lifeboat_escrow/Cargo.toml -- --locked
+
+test-program:
+	cargo test -p lifeboat_escrow --locked
+
+# Real solana-test-validator on loopback; fails instead of skipping when the toolchain is missing.
+test-chain: build-chain
+	PATH="$(SOLANA_BIN):$$PATH" LIFEBOAT_REQUIRE_CHAIN=1 $(PY) -m pytest -q tests/chain
+
+lint-chain:
+	cargo fmt -p lifeboat_escrow --check
+	cargo clippy -p lifeboat_escrow --locked --all-targets -- -D warnings
 
 test: test-python test-ts test-rust
 
