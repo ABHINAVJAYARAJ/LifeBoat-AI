@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -808,6 +809,27 @@ def _submit_evidence_locked(
                 chain_result = chain_adapter.accept_release(
                     run_id, terms, command=cmd, ack={"fields": fields, "signature": sig_hex}
                 )
+            elif on_chain and ev.type == "receipt.accepted":
+                # Continuous bounded-batch on-chain metering before receipt expiry.
+                batch_size = max(1, int(os.environ.get("LIFEBOAT_METER_BATCH_SIZE", "32")))
+                receipts = store.accepted_receipts(run_id)
+                posted = int(agreement["chain_metered_units"])
+                pending_count = len(receipts) - posted
+                expiring_soon = False
+                if pending_count > 0:
+                    oldest_pending = receipts[posted]["fields"]
+                    exp = int(oldest_pending.get("expires_at", 0))
+                    expiring_soon = exp > 0 and (exp - received_at) <= 60
+                if pending_count >= batch_size or (pending_count > 0 and expiring_soon):
+                    unexpired = [
+                        r
+                        for r in receipts
+                        if int(r["fields"].get("expires_at", 0)) == 0
+                        or int(r["fields"].get("expires_at", 0)) > received_at
+                    ]
+                    if len(unexpired) > posted:
+                        chain_result = chain_adapter.meter_to(run_id, terms, unexpired)
+                        store.mark_receipts_posted_on_chain(run_id, chain_result.last_sequence)
             elif on_chain and ev.type in ("delivery.accepted", "run.recovering"):
                 receipts = store.accepted_receipts(run_id)
                 if receipts:
