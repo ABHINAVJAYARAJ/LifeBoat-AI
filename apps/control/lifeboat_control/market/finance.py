@@ -48,6 +48,7 @@ class FinancialGrid:
     seller_claim: int
     provider_bond_return: int
     provider_bond_held: int = 0  # locked while a step's fault is undetermined
+    bond_pending: bool = False  # a dispute window is still open: no claim exists yet and the bond stays locked
 
     @property
     def collateral_status(self) -> str:
@@ -108,11 +109,18 @@ def project_settlement(
         funds, accepted=accepted, interrupted=interrupted, resumed=resumed_at is not None and resumed_at <= deadline
     )
     delay = max(timedelta(), resumed_at - deadline) if resumed_at is not None else timedelta()
+    causes = (
+        _step_cause(handover_evidence, t.handover_deadline, t, now),
+        _step_cause(resume_evidence, deadline, t, now),
+    )
+    if funded_bond and Cause.PENDING in causes:
+        # Nothing is established while a dispute window is open; settlement itself is refused until it closes.
+        return FinancialGrid(split, funded_bond, 0, 0, 0, funded_bond, bond_pending=True)
     bond = settle_bond(
         bond_terms,
         funded=bool(funded_bond),
-        handover=_step_cause(handover_evidence, t.handover_deadline, t, now),
-        resume=_step_cause(resume_evidence, deadline, t, now),
+        handover=Cause.UNATTRIBUTED if Cause.PENDING in causes else causes[0],
+        resume=Cause.UNATTRIBUTED if Cause.PENDING in causes else causes[1],
         seller_comp_paid=split.seller,
         rate=funds.rate,
         replacement_rate=replacement_rate if replacement_rate is not None else funds.rate,
