@@ -30,8 +30,9 @@ From the repository root with development dependencies installed:
   of length two or three, breaking equal-welfare candidate ties by greater matched count
   then stable IDs; exact cycles optimize over all such cycles. Both exact methods
   maximize welfare first, matched reservations second. Stable ID tie-breaks are not counted
-  as wins. The greedy heuristic uses the same scoring priorities but cannot guarantee either
-  global optimum. No free slots or chains were included; adding them would confound the
+  as wins. Greedy is a weak comparator: locally attractive cycles can block a better
+  combination, so outperforming it says little about stronger cycle matchers.
+  No free slots or chains were included; adding them would confound the
   comparison against bilateral swaps.
 - p50 is the median and p95 is the nearest-rank percentile within each group.
   Wall time includes graph validation, exchange enumeration and selection, not inventory
@@ -70,3 +71,11 @@ all possible directed edges between distinct slots. A reciprocal edge must have 
 | One-way | 12.40% / 1.63% | 39.24% / 15.30% | 74.89% / 56.00% |
 | Mutual | 11.59% / 11.59% | 39.71% / 39.71% | 75.99% / 75.99% |
 | Mixed | 10.78% / 1.33% | 18.39% / 3.44% | 27.62% / 5.80% |
+
+Treat the mixed model's +99 net matches versus exact bilateral as near the optimistic end
+of plausible outcomes, not a forecast or an upper bound: the result depends on the assumed
+density and how readily workloads can change region or start time.
+
+The fully mutual model lost 10 net matches under the welfare-first objective. Whether
+that trade-off is acceptable, or whether matching more reservations should take priority,
+is a product decision the benchmark does not settle.
