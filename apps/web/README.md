@@ -1,6 +1,8 @@
 # LifeBoat G1 terminal
 
-One-screen React/TypeScript market terminal. **The default experience is disconnected operator mode.** Start demonstration requests the approved server-side lifecycle; the browser itself does not execute workers, verify computation, sign transactions or move funds. Explicit offline contingency replay remains labelled REPLAY. CPU stays CPU; unavailable measurements stay UNKNOWN.
+React/TypeScript product experience and operator terminal. **The default public page is a six-stage interactive demonstration:** scarcity, negotiation, checkpoint/exchange, verification, restoration and settlement. Experience LifeBoat starts a roughly 35-second guided progression; pause, continue, restart or choose any stage. Reduced-motion preferences disable automatic playback until the visitor explicitly continues. The labelled illustrative tour is immediately usable even when the controller is unavailable; it never starts workers, calls a model, signs or pays. Recorded Devnet links are historical evidence supplied by the Principal Engineer, not evidence of the current tour; illustrative LBT test-token savings are separate from actual transaction amounts.
+
+**Live operator mode remains at `?mode=operator`**, accessible from the header and footer. Start demonstration requests the approved server-side lifecycle; the browser itself does not execute workers, verify computation, sign transactions or move funds. Explicit offline contingency replay remains labelled REPLAY. CPU stays CPU; unavailable measurements stay UNKNOWN. Product story returns to the public page. A static Vercel deployment needs only the existing Vite build and `dist` output from `apps/web`; no server credentials belong in its environment or bundle.
 
 ## Start
 
