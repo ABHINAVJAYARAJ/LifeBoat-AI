@@ -128,8 +128,15 @@ class AckStore(dict):
         if not self.path.exists():
             return
         try:
-            text = self.path.read_bytes().decode("utf-8")
+            raw = self.path.read_bytes()
+            text = raw.decode("utf-8")
             lines = text.split("\n")[:-1]  # drop the unterminated tail
+            if not raw.endswith(b"\n") and raw:
+                # Cut the torn tail so the next record starts on its own line.
+                with open(self.path, "r+b") as fh:
+                    fh.truncate(raw.rfind(b"\n") + 1)
+                    fh.flush()
+                    os.fsync(fh.fileno())
             for line in lines:
                 rec = json.loads(line)
                 if not isinstance(rec, dict) or not isinstance(rec.get("command_id"), str):

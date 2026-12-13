@@ -87,3 +87,5 @@ def test_ack_store_keeps_acks_and_ignores_a_torn_tail(tmp_path):
         fh.write('{"command_id":"b","ack":{')  # crash mid-write
     again = AckStore(path)
     assert again == {"a": {"fields": {"kind": "2"}, "signature": "s"}}
+    again.add("c", {"fields": {"kind": "3"}, "signature": "u"})
+    assert set(AckStore(path)) == {"a", "c"}  # a record after a torn tail is readable
