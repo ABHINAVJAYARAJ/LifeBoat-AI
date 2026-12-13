@@ -13,6 +13,8 @@ from datetime import datetime, timezone
 
 from lifeboat_schema import wire
 
+CLOCK_SKEW_SECS = 30
+
 
 class ReceiptRejected(ValueError):
     def __init__(self, reason: str):
@@ -62,10 +64,11 @@ class ReceiptValidator:
         if int(f["lease_epoch"]) != self.lease_epoch:
             raise ReceiptRejected("stale_epoch")
         now = int(self.clock())
-        if now >= int(f["expires_at"]) or int(f["expires_at"]) > int(t["expires_at"]):
-            raise ReceiptRejected("expired")
-        if int(f["issued_at"]) > now + 60:
+        issued, expires = int(f["issued_at"]), int(f["expires_at"])
+        if issued > now + CLOCK_SKEW_SECS or expires <= issued:
             raise ReceiptRejected("issued_in_future")
+        if now >= expires or expires > int(t["expires_at"]):
+            raise ReceiptRejected("expired")
         if f["job_id"] in self.job_ids:
             raise ReceiptRejected("duplicate_job")
         cum, seq = int(f["cumulative_accepted_units"]), int(f["sequence"])

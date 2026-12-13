@@ -30,8 +30,9 @@ n = 5 is too small for a p95. Process times include Python start-up and imports.
 
 ## Tests
 
-`tests/test_worker_checkpoint.py`, `tests/test_worker_protocol.py`, `tests/test_verification.py`
-(53 tests), including: SIGKILL of a training process mid-run then exact resume;
+`tests/test_worker_checkpoint.py`, `tests/test_worker_protocol.py`, `tests/test_verification.py`,
+`tests/test_receipt_attacks.py` (82 tests), including: Assurance's 25 receipt attacks, failover case and
+4,000-step adversarial stream from PR #7 run against the real `ReceiptValidator` (ASR-10); SIGKILL of a training process mid-run then exact resume;
 SIGKILL of a risk worker mid-run, failover to a second worker key at epoch 9
 re-computing only unaccepted rows, stale-epoch rejection, 1,000 unique accepted;
 four concurrent verifier connections accepting each job exactly once; a Hypothesis
