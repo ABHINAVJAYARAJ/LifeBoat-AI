@@ -41,9 +41,17 @@ def _validate_base_url(url: str) -> str:
     raise MarketError("FEATHERLESS_BASE_URL must use https (or http on localhost)")
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, "redirects are disallowed for Featherless API", headers, fp)
+
+
+_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+
+
 def _default_transport(url: str, headers: Mapping[str, str], body: bytes, timeout_secs: float) -> bytes:
     req = urllib.request.Request(url, data=body, headers=dict(headers), method="POST")
-    with urllib.request.urlopen(req, timeout=timeout_secs) as resp:  # noqa: S310 - URL scheme validated above
+    with _NO_REDIRECT_OPENER.open(req, timeout=timeout_secs) as resp:  # noqa: S310 - URL scheme validated above
         return resp.read(MAX_RESPONSE_BYTES + 1)
 
 

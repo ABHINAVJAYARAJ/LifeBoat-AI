@@ -297,6 +297,79 @@ def test_featherless_unreachable_falls_back_cleanly_without_leaking_key(market_f
     assert secret not in json.dumps(result.evidence.detail)
 
 
+def test_featherless_default_transport_refuses_redirects(market_fixture):
+    import http.server
+    import threading
+
+    now, market, current, future, buyer, seller = market_fixture
+    run_id = UUID(int=70021)
+    tiers = [
+        _draft_tier(now, run_id, 71011, current, future, seller_comp=price)
+        for price in (10_000_000, 15_000_000, 20_000_000)
+    ]
+    leaked_headers: list[str | None] = []
+
+    class TargetHandler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            leaked_headers.append(self.headers.get("Authorization"))
+            self.send_response(200)
+            self.end_headers()
+
+        def do_GET(self):
+            leaked_headers.append(self.headers.get("Authorization"))
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, format, *args):
+            pass
+
+    target = http.server.HTTPServer(("127.0.0.1", 0), TargetHandler)
+    target_port = target.server_address[1]
+
+    class RedirectHandler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.send_response(307)
+            self.send_header("Location", f"http://127.0.0.1:{target_port}/steal")
+            self.end_headers()
+
+        def log_message(self, format, *args):
+            pass
+
+    redirector = http.server.HTTPServer(("127.0.0.1", 0), RedirectHandler)
+    redir_port = redirector.server_address[1]
+    t1 = threading.Thread(target=target.serve_forever, daemon=True)
+    t2 = threading.Thread(target=redirector.serve_forever, daemon=True)
+    t1.start()
+    t2.start()
+    try:
+        cfg = FeatherlessConfig.from_env(
+            {
+                "FEATHERLESS_API_KEY": "fl_secret_redirect_test",
+                "FEATHERLESS_BASE_URL": f"http://127.0.0.1:{redir_port}/v1",
+                "FEATHERLESS_TIMEOUT_SECS": "2.0",
+            }
+        )
+        result = quote_and_negotiate(
+            market,
+            tiers,
+            buyer=buyer,
+            seller=seller,
+            current_offer_id=current.offer.offer_id,
+            future_offer_id=future.offer.offer_id,
+            clock=lambda: now,
+            featherless_config=cfg,
+        )
+    finally:
+        redirector.shutdown()
+        target.shutdown()
+        redirector.server_close()
+        target.server_close()
+
+    assert leaked_headers == []
+    assert result.accepted and not result.live
+    assert result.negotiation.mode == "NOT LIVE / deterministic fallback (featherless unreachable)"
+
+
 @pytest.mark.parametrize(
     ("bad_content", "expected_reason"),
     [
