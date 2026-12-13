@@ -30,7 +30,7 @@ from solders.keypair import Keypair  # noqa: E402
 from solders.pubkey import Pubkey  # noqa: E402
 from solders.system_program import TransferParams, transfer  # noqa: E402
 
-os.environ.setdefault("LIFEBOAT_ESCROW_PROGRAM_ID", ix.DEVNET_PROGRAM_ID)
+os.environ.setdefault("LIFEBOAT_PROGRAM_ID", ix.DEVNET_PROGRAM_ID)
 if str(ix.PROGRAM_ID) != ix.DEVNET_PROGRAM_ID:
     # `instructions` read the variable at import; re-point it for this process.
     ix.PROGRAM_ID = Pubkey.from_string(ix.DEVNET_PROGRAM_ID)

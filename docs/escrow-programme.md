@@ -139,9 +139,12 @@ python scripts/devnet_lifecycle.py DEPLOYER.json docs/evidence/escrow-devnet.jso
 
 Configuration for a process that talks to the Devnet deployment (nothing else changes):
 
-- `LIFEBOAT_ESCROW_PROGRAM_ID=DLJakY5aPt25HH2PZorWzYVLACr7cx1VFYFfSQaQte5H`
-- `LIFEBOAT_NETWORK_ID=1` (terms and signed messages must carry network 1)
-- RPC URL `https://api.devnet.solana.com`, the free public endpoint, passed to `lifeboat_chain.Rpc`
-- a fee-paying wallet holding Devnet SOL: about 0.11 SOL of job-ledger rent per 1,000 units, returned at `close_jobs`, plus 5,000 lamports per transaction
+- `LIFEBOAT_PROGRAM_ID=DLJakY5aPt25HH2PZorWzYVLACr7cx1VFYFfSQaQte5H`: read by `lifeboat_chain` at import (`LIFEBOAT_ESCROW_PROGRAM_ID`, the earlier name, is still read)
+- `LIFEBOAT_NETWORK_ID=1`: required; terms and signed messages must carry network 1, and the Devnet build refuses network 0
+- `LIFEBOAT_RPC_URL=https://api.devnet.solana.com`: the free public endpoint
+- `LIFEBOAT_PAYER_KEYPAIR`: path to the fee-paying wallet's keypair file, outside the repository. It needs Devnet SOL: about 0.11 SOL of job-ledger rent per 1,000 units, returned at `close_jobs`, plus 5,000 lamports per transaction
+- `LIFEBOAT_CHAIN_MODE`: selects Devnet in the controller
+
+`LIFEBOAT_CHAIN_MODE`, `LIFEBOAT_RPC_URL` and `LIFEBOAT_PAYER_KEYPAIR` are read by the controller's chain adapter, not by `lifeboat_chain`, which takes the RPC URL and the payer as arguments.
 
 Devnet USDC: Circle's documentation lists mint `4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU` for Solana Devnet, and that mint exists on Devnet under the legacy token programme with 6 decimals. Balances of it come only from Circle's web faucet, so the script uses its own `LBT test token` mint and labels it as such.
