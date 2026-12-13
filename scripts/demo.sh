@@ -100,7 +100,14 @@ if [ ! -d apps/web/node_modules ]; then
   (cd apps/web && npm ci --no-audit --no-fund >/dev/null)
 fi
 
+# Each start wipes its state directory's database, logs, ledger and key, so only a directory this
+# script created (it leaves a marker) or an empty one is accepted: never a directory holding other data.
+MARKER="$STATE/.lifeboat-demo-state"
+if [ "$STATE" != "$ROOT/var/demo" ] && [ -d "$STATE" ] && [ ! -e "$MARKER" ] && [ -n "$(ls -A "$STATE")" ]; then
+  die "LIFEBOAT_DEMO_STATE=$STATE is not empty and was not created by this script; refusing to delete from it"
+fi
 mkdir -p "$LOGS"
+: >"$MARKER"
 chmod 700 "$STATE"
 rm -f "$STATE/lifeboat.sqlite3"* "$LOGS"/*.log
 
