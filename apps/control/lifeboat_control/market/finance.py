@@ -11,6 +11,7 @@ from lifeboat_schema.collateral import (
     StepEvidence,
     Verdict,
     attribute,
+    claim_id,
     open_claim,
     settle_bond,
     step_evidence,
@@ -62,6 +63,7 @@ class FinancialGrid:
     provider_bond_return: int
     provider_bond_held: int = 0  # locked while a step is pending or its fault is undetermined
     bond_pending: bool = False  # a step has no evidence yet or its window is open: no claim exists yet
+    claimed: frozenset[str] = frozenset()  # claim IDs opened after this projection (unchanged while pending)
 
     @property
     def collateral_status(self) -> str:
@@ -190,12 +192,10 @@ def project_settlement(
     r_ev, r_cmd = _unpack_step(resume_evidence)
     handover = _step_cause(h_ev, t.handover_deadline, t, now)
     resume = _step_cause(r_ev, deadline, t, now)
-    if funded_bond and Cause.PENDING in (handover, resume):
-        # Nothing is established while a step is pending; settlement itself is refused until it closes.
-        return FinancialGrid(split, funded_bond, 0, 0, 0, funded_bond, bond_pending=True)
+    prior_claims = claimed if claimed is not None else frozenset()
+    seen_claims = prior_claims
     if funded_bond:
-        seen_claims = claimed if claimed is not None else frozenset()
-        for cause, cmd in ((handover, h_cmd), (resume, r_cmd)):
+        for step_name, cause, cmd in (("handover", handover, h_cmd), ("resume", resume, r_cmd)):
             if cause is Cause.PROVIDER_DEFAULT:
                 if cmd is None:
                     if claimed is not None:
@@ -203,10 +203,19 @@ def project_settlement(
                             "claim deduplication requires verified step evidence with an authenticated command"
                         )
                     continue
+                step_cids = {
+                    claim_id(h, cmd["slot_id"], int(cmd["lease_epoch"]), step_kind)
+                    for step_kind in STEP_KINDS[step_name]
+                }
+                if seen_claims & step_cids:
+                    raise MarketError("duplicate bond claim")
                 try:
                     seen_claims = open_claim(seen_claims, h, cmd)
                 except TermsError as exc:
                     raise MarketError("duplicate bond claim") from exc
+    if funded_bond and Cause.PENDING in (handover, resume):
+        # Nothing is established while a step is pending; settlement itself is refused until it closes.
+        return FinancialGrid(split, funded_bond, 0, 0, 0, funded_bond, bond_pending=True, claimed=prior_claims)
     bond = settle_bond(
         bond_terms,
         funded=bool(funded_bond),
@@ -218,4 +227,4 @@ def project_settlement(
         undelivered_units=funds.max_units - accepted,
         late_secs=delay.days * 86400 + delay.seconds + bool(delay.microseconds),
     )
-    return FinancialGrid(split, funded_bond, bond.buyer, bond.seller, bond.returned, bond.held)
+    return FinancialGrid(split, funded_bond, bond.buyer, bond.seller, bond.returned, bond.held, claimed=seen_claims)

@@ -850,6 +850,7 @@ def test_signed_option_a_commands_slashing_disputed_and_duplicate_claims(book):
         0,
     )
     step_claim = claim_id(h, str(t.current_slot_id), t.current_slot_epoch, "3")
+    assert slashed.claimed == frozenset({step_claim})
     h_cmd_retry, h_sig_retry = _signed_command(
         t, step="handover", kind="3", command_id=UUID(int=5003), issued_at=handover - 5, respond_by=handover
     )
@@ -863,19 +864,53 @@ def test_signed_option_a_commands_slashing_disputed_and_duplicate_claims(book):
         provider_key=KEY,
         provider_messages=(reachable_ack,),
     )
-    for ev in (h_silent_reachable, h_retry):
-        with pytest.raises(MarketError, match="duplicate"):
-            project_settlement(
-                t,
-                accepted=0,
-                interrupted=True,
-                verified_resumed_at=t.resume_deadline,
-                handover_evidence=ev,
-                resume_evidence=r_ok,
-                now=closes + 1,
-                claimed=frozenset({step_claim}),
-                **funded,
-            )
+    # ASR20-01: handover claim deduplication must hold across both handover kinds (3 = revoke, 4 = isolate).
+    h_cmd_iso, h_sig_iso = _signed_command(
+        t, step="handover", kind="4", command_id=UUID(int=5004), issued_at=handover - 5, respond_by=handover
+    )
+    h_iso = verified_step_evidence(
+        t,
+        step="handover",
+        kind="4",
+        command=h_cmd_iso,
+        command_signature_hex=h_sig_iso,
+        published_at=handover - 5,
+        provider_key=KEY,
+        provider_messages=(reachable_ack,),
+    )
+    iso_claim = claim_id(h, str(t.current_slot_id), t.current_slot_epoch, "4")
+    for ev, prior in (
+        (h_silent_reachable, slashed.claimed),
+        (h_retry, slashed.claimed),
+        (h_iso, slashed.claimed),
+        (h_silent_reachable, frozenset({iso_claim})),
+    ):
+        for resume_ev in (r_ok, None):
+            # ASR20-02: duplicate claims are refused even while the other step is still pending.
+            with pytest.raises(MarketError, match="duplicate"):
+                project_settlement(
+                    t,
+                    accepted=0,
+                    interrupted=True,
+                    verified_resumed_at=t.resume_deadline,
+                    handover_evidence=ev,
+                    resume_evidence=resume_ev,
+                    now=closes + 1,
+                    claimed=prior,
+                    **funded,
+                )
+    # While a step is pending and not yet claimed, no claim is opened or added to grid.claimed.
+    pending_grid = project_settlement(
+        t,
+        accepted=0,
+        interrupted=True,
+        handover_evidence=h_silent_reachable,
+        resume_evidence=None,
+        now=closes + 1,
+        claimed=frozenset(),
+        **funded,
+    )
+    assert pending_grid.bond_pending and pending_grid.buyer_claim == 0 and pending_grid.claimed == frozenset()
     with pytest.raises(MarketError, match="authenticated command"):
         project_settlement(
             t,
