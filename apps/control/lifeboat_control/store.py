@@ -1,0 +1,235 @@
+"""Durable state on SQLite WAL: append-only events, run state, idempotency, workers.
+
+All SQL lives here so the PostgreSQL migration (docs/adr/0001) touches one module.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from lifeboat_schema.saga import RunState, State, TransitionError, reduce
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS runs (
+  run_id TEXT PRIMARY KEY,
+  scenario_id TEXT NOT NULL,
+  state TEXT NOT NULL,
+  interrupted INTEGER NOT NULL DEFAULT 0,
+  resumed INTEGER NOT NULL DEFAULT 0,
+  checkpointed INTEGER NOT NULL DEFAULT 0,
+  latest_seq INTEGER NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS events (
+  run_id TEXT NOT NULL REFERENCES runs(run_id),
+  seq INTEGER NOT NULL,
+  type TEXT NOT NULL,
+  occurred_at TEXT NOT NULL,
+  source TEXT NOT NULL,
+  provenance TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  PRIMARY KEY (run_id, seq)
+);
+CREATE TABLE IF NOT EXISTS idempotency (
+  key TEXT PRIMARY KEY,
+  request_sha256 TEXT NOT NULL,
+  run_id TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS challenges (
+  challenge TEXT PRIMARY KEY,
+  expires_at INTEGER NOT NULL,
+  used INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS workers (
+  worker_id TEXT PRIMARY KEY,
+  provider_id TEXT NOT NULL,
+  pool_id TEXT NOT NULL,
+  resource_class TEXT NOT NULL,
+  capacity INTEGER NOT NULL,
+  last_seen_at TEXT,
+  slot_id TEXT,
+  lease_epoch INTEGER NOT NULL DEFAULT 0,
+  heartbeat_sequence INTEGER NOT NULL DEFAULT 0
+);
+"""
+
+
+class Conflict(Exception):
+    """State conflict (HTTP 409)."""
+
+
+class NotFound(Exception):
+    pass
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class Store:
+    def __init__(self, path: str | Path):
+        self.path = str(path)
+        Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        db = self._connect()
+        try:
+            db.executescript(SCHEMA)
+        finally:
+            db.close()
+
+    def _connect(self) -> sqlite3.Connection:
+        db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA synchronous=FULL")
+        db.execute("PRAGMA foreign_keys=ON")
+        return db
+
+    @contextmanager
+    def _tx(self) -> Iterator[sqlite3.Connection]:
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+            db.execute("COMMIT")
+        except BaseException:
+            db.execute("ROLLBACK")
+            raise
+        finally:
+            db.close()
+
+    # --- runs and events -------------------------------------------------
+
+    @staticmethod
+    def _insert_event(db, run_id, seq, type_, source, provenance, payload) -> None:
+        db.execute(
+            "INSERT INTO events VALUES (?,?,?,?,?,?,?)",
+            (run_id, seq, type_, now_iso(), source, provenance, json.dumps(payload, sort_keys=True)),
+        )
+
+    def create_run(self, scenario_id: str, idempotency_key: str, request: dict) -> tuple[str, bool]:
+        """Create a run with its run.created event. Returns (run_id, created)."""
+        digest = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
+        with self._tx() as db:
+            row = db.execute("SELECT * FROM idempotency WHERE key=?", (idempotency_key,)).fetchone()
+            if row:
+                if row["request_sha256"] != digest:
+                    raise Conflict("idempotency key reused with a different payload")
+                return row["run_id"], False
+            run_id = str(uuid.uuid4())
+            state = reduce(RunState(), "run.created")
+            db.execute(
+                "INSERT INTO runs (run_id, scenario_id, state, latest_seq, created_at) VALUES (?,?,?,?,?)",
+                (run_id, scenario_id, state.state.value, state.seq, now_iso()),
+            )
+            self._insert_event(
+                db, run_id, state.seq, "run.created", "control", "CONFIGURED", {"scenario_id": scenario_id}
+            )
+            db.execute("INSERT INTO idempotency VALUES (?,?,?)", (idempotency_key, digest, run_id))
+            return run_id, True
+
+    def append_event(self, run_id: str, type_: str, source: str, provenance: str, payload: dict[str, Any]) -> int:
+        """Append one event if the saga allows it. Returns its sequence number."""
+        with self._tx() as db:
+            row = db.execute("SELECT * FROM runs WHERE run_id=?", (run_id,)).fetchone()
+            if not row:
+                raise NotFound(run_id)
+            current = RunState(
+                State(row["state"]),
+                row["latest_seq"],
+                bool(row["interrupted"]),
+                bool(row["resumed"]),
+                bool(row["checkpointed"]),
+            )
+            try:
+                nxt = reduce(current, type_)
+            except TransitionError as exc:
+                raise Conflict(str(exc)) from exc
+            self._insert_event(db, run_id, nxt.seq, type_, source, provenance, payload)
+            db.execute(
+                "UPDATE runs SET state=?, interrupted=?, resumed=?, checkpointed=?, latest_seq=? WHERE run_id=?",
+                (nxt.state.value, int(nxt.interrupted), int(nxt.resumed), int(nxt.checkpointed), nxt.seq, run_id),
+            )
+            return nxt.seq
+
+    def get_run(self, run_id: str) -> dict:
+        db = self._connect()
+        try:
+            row = db.execute("SELECT * FROM runs WHERE run_id=?", (run_id,)).fetchone()
+        finally:
+            db.close()
+        if not row:
+            raise NotFound(run_id)
+        return dict(row)
+
+    def events_after(self, run_id: str, seq: int) -> list[dict]:
+        db = self._connect()
+        try:
+            rows = db.execute("SELECT * FROM events WHERE run_id=? AND seq>? ORDER BY seq", (run_id, seq)).fetchall()
+        finally:
+            db.close()
+        return [
+            {
+                "schema_version": 1,
+                "run_id": r["run_id"],
+                "seq": r["seq"],
+                "type": r["type"],
+                "occurred_at": r["occurred_at"],
+                "source": r["source"],
+                "provenance": r["provenance"],
+                "payload": json.loads(r["payload"]),
+            }
+            for r in rows
+        ]
+
+    # --- workers ---------------------------------------------------------
+
+    def add_challenge(self, challenge: str, expires_at: int) -> None:
+        with self._tx() as db:
+            db.execute("INSERT INTO challenges VALUES (?,?,0)", (challenge, expires_at))
+
+    def register_worker(self, challenge: str, now: int, worker: dict) -> None:
+        with self._tx() as db:
+            row = db.execute("SELECT * FROM challenges WHERE challenge=?", (challenge,)).fetchone()
+            if not row or row["used"] or row["expires_at"] < now:
+                raise Conflict("challenge unknown, used or expired")
+            db.execute("UPDATE challenges SET used=1 WHERE challenge=?", (challenge,))
+            if db.execute("SELECT 1 FROM workers WHERE worker_id=?", (worker["worker_id"],)).fetchone():
+                raise Conflict("worker already registered")
+            db.execute(
+                "INSERT INTO workers (worker_id, provider_id, pool_id, resource_class, capacity) "
+                "VALUES (:worker_id, :provider_id, :pool_id, :resource_class, :capacity)",
+                worker,
+            )
+
+    def heartbeat(self, worker_id: str, slot_id: str | None, lease_epoch: int, sequence: int) -> dict:
+        """Record a verified heartbeat. `fenced` is true when the worker's epoch is stale."""
+        with self._tx() as db:
+            row = db.execute("SELECT * FROM workers WHERE worker_id=?", (worker_id,)).fetchone()
+            if not row:
+                raise NotFound(worker_id)
+            if sequence <= row["heartbeat_sequence"]:
+                raise Conflict("heartbeat sequence not increasing")
+            fenced = lease_epoch != row["lease_epoch"] or slot_id != row["slot_id"]
+            db.execute(
+                "UPDATE workers SET heartbeat_sequence=?, last_seen_at=? WHERE worker_id=?",
+                (sequence, now_iso(), worker_id),
+            )
+            return {"lease_epoch": row["lease_epoch"], "fenced": fenced}
+
+    def get_worker(self, worker_id: str) -> dict:
+        db = self._connect()
+        try:
+            row = db.execute("SELECT * FROM workers WHERE worker_id=?", (worker_id,)).fetchone()
+        finally:
+            db.close()
+        if not row:
+            raise NotFound(worker_id)
+        return dict(row)

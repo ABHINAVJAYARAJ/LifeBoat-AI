@@ -1,0 +1,56 @@
+{
+  "additionalProperties": false,
+  "description": "Mandate (buyer), consent (seller) or authorisation (provider) over one terms_hash.",
+  "properties": {
+    "agreement_id": {
+      "format": "uuid",
+      "title": "Agreement Id",
+      "type": "string"
+    },
+    "expires_at": {
+      "format": "date-time",
+      "title": "Expires At",
+      "type": "string"
+    },
+    "party_id": {
+      "format": "uuid",
+      "title": "Party Id",
+      "type": "string"
+    },
+    "role": {
+      "enum": [
+        "buyer",
+        "seller",
+        "provider"
+      ],
+      "title": "Role",
+      "type": "string"
+    },
+    "signature": {
+      "pattern": "^[A-Za-z0-9+/]{86}==$",
+      "title": "Signature",
+      "type": "string"
+    },
+    "signer_id": {
+      "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$",
+      "title": "Signer Id",
+      "type": "string"
+    },
+    "terms_hash": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Terms Hash",
+      "type": "string"
+    }
+  },
+  "required": [
+    "role",
+    "party_id",
+    "agreement_id",
+    "terms_hash",
+    "expires_at",
+    "signer_id",
+    "signature"
+  ],
+  "title": "Consent",
+  "type": "object"
+}

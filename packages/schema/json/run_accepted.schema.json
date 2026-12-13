@@ -1,0 +1,55 @@
+{
+  "$defs": {
+    "State": {
+      "enum": [
+        "OBSERVE",
+        "QUOTED",
+        "CONSENTED",
+        "FUTURE_LOCKED",
+        "FUNDED",
+        "CHECKPOINT_VERIFIED",
+        "LEASE_REVOKED",
+        "ISOLATION_CONFIRMED",
+        "SWAP_COMMITTED",
+        "BUYER_RUNNING",
+        "DELIVERY_ACCEPTED",
+        "SELLER_RESUMED",
+        "SETTLED",
+        "CLOSED",
+        "REJECTED",
+        "ABORTING",
+        "RECOVERING",
+        "DISPUTED"
+      ],
+      "title": "State",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "events_url": {
+      "title": "Events Url",
+      "type": "string"
+    },
+    "run_id": {
+      "format": "uuid",
+      "title": "Run Id",
+      "type": "string"
+    },
+    "snapshot_url": {
+      "title": "Snapshot Url",
+      "type": "string"
+    },
+    "state": {
+      "$ref": "#/$defs/State"
+    }
+  },
+  "required": [
+    "run_id",
+    "state",
+    "snapshot_url",
+    "events_url"
+  ],
+  "title": "RunAccepted",
+  "type": "object"
+}

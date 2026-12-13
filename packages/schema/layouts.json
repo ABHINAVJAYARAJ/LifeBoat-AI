@@ -1,0 +1,127 @@
+{
+  "layout_version": 1,
+  "notes": "Canonical signed-byte layouts. A message is its ASCII domain tag followed by the fields in order, with no padding, length prefixes or separators. Integers are little-endian. uuid = 16 RFC 4122 bytes; bytes32 and pubkey = 32 raw bytes. Proposed until Abhinav freezes them.",
+  "messages": {
+    "terms": {
+      "domain_tag": "LIFEBOAT_TERMS_V1",
+      "signed": false,
+      "fields": [
+        ["version", "u16", {"allowed": [1]}],
+        ["network_id", "u8", {"allowed": [0, 1]}],
+        ["program_id", "pubkey"],
+        ["agreement_id", "uuid"],
+        ["buyer_id", "uuid"],
+        ["seller_id", "uuid"],
+        ["provider_id", "uuid"],
+        ["current_slot_id", "uuid"],
+        ["current_slot_epoch", "u64"],
+        ["future_slot_id", "uuid"],
+        ["future_slot_epoch", "u64"],
+        ["mint", "pubkey"],
+        ["verifier_id", "pubkey"],
+        ["buyer_workload_sha256", "bytes32"],
+        ["seller_workload_sha256", "bytes32"],
+        ["escrow_base_units", "u64"],
+        ["rate_base_units", "u64"],
+        ["max_units", "u64"],
+        ["seller_comp_base_units", "u64"],
+        ["fee_rate_base_units", "u64"],
+        ["fee_cap_base_units", "u64"],
+        ["bond_base_units", "u64"],
+        ["buyer_claim_cap_base_units", "u64"],
+        ["seller_claim_cap_base_units", "u64"],
+        ["funding_deadline", "i64"],
+        ["handover_deadline", "i64"],
+        ["resume_deadline", "i64"],
+        ["expires_at", "i64"],
+        ["dispute_window_secs", "u32"]
+      ]
+    },
+    "receipt": {
+      "domain_tag": "LIFEBOAT_RECEIPT_V1",
+      "signed": true,
+      "signer_field": "verifier_id",
+      "fields": [
+        ["version", "u16", {"allowed": [1]}],
+        ["network_id", "u8", {"allowed": [0, 1]}],
+        ["program_id", "pubkey"],
+        ["agreement_id", "uuid"],
+        ["terms_hash", "bytes32"],
+        ["provider_id", "uuid"],
+        ["buyer_id", "uuid"],
+        ["slot_id", "uuid"],
+        ["lease_epoch", "u64"],
+        ["job_id", "uuid"],
+        ["input_sha256", "bytes32"],
+        ["output_sha256", "bytes32"],
+        ["cumulative_accepted_units", "u64"],
+        ["sequence", "u64"],
+        ["issued_at", "i64"],
+        ["expires_at", "i64"],
+        ["verifier_id", "pubkey"]
+      ]
+    },
+    "consent": {
+      "domain_tag": "LIFEBOAT_CONSENT_V1",
+      "signed": true,
+      "signer_field": "signer_id",
+      "fields": [
+        ["version", "u16", {"allowed": [1]}],
+        ["network_id", "u8", {"allowed": [0, 1]}],
+        ["role", "u8", {"allowed": [1, 2, 3]}],
+        ["party_id", "uuid"],
+        ["agreement_id", "uuid"],
+        ["terms_hash", "bytes32"],
+        ["expires_at", "i64"],
+        ["signer_id", "pubkey"]
+      ]
+    },
+    "ack": {
+      "domain_tag": "LIFEBOAT_ACK_V1",
+      "signed": true,
+      "signer_field": "signer_id",
+      "fields": [
+        ["version", "u16", {"allowed": [1]}],
+        ["network_id", "u8", {"allowed": [0, 1]}],
+        ["kind", "u8", {"allowed": [1, 2, 3, 4, 5]}],
+        ["role", "u8", {"allowed": [1, 2]}],
+        ["agreement_id", "uuid"],
+        ["terms_hash", "bytes32"],
+        ["slot_id", "uuid"],
+        ["lease_epoch", "u64"],
+        ["command_id", "uuid"],
+        ["subject_sha256", "bytes32"],
+        ["occurred_at", "i64"],
+        ["signer_id", "pubkey"]
+      ]
+    },
+    "registration": {
+      "domain_tag": "LIFEBOAT_WORKER_REG_V1",
+      "signed": true,
+      "signer_field": "signer_id",
+      "fields": [
+        ["version", "u16", {"allowed": [1]}],
+        ["provider_id", "uuid"],
+        ["pool_id", "uuid"],
+        ["resource_class", "u8", {"allowed": [1, 2]}],
+        ["challenge", "bytes32"],
+        ["issued_at", "i64"],
+        ["signer_id", "pubkey"]
+      ]
+    },
+    "heartbeat": {
+      "domain_tag": "LIFEBOAT_HEARTBEAT_V1",
+      "signed": true,
+      "signer_field": "signer_id",
+      "fields": [
+        ["version", "u16", {"allowed": [1]}],
+        ["slot_id", "uuid"],
+        ["lease_epoch", "u64"],
+        ["sequence", "u64"],
+        ["sent_at", "i64"],
+        ["telemetry_sha256", "bytes32"],
+        ["signer_id", "pubkey"]
+      ]
+    }
+  }
+}

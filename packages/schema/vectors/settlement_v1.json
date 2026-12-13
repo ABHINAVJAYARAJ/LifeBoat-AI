@@ -1,0 +1,266 @@
+{
+  "warning": "TEST-ONLY keys derived from published seeds. Proposed layouts; not frozen until Abhinav approves.",
+  "generator": "python -m lifeboat_schema.vectors",
+  "cases": [
+    {
+      "name": "demo/abort_before_interruption",
+      "terms": {
+        "escrow": "50000000",
+        "rate": "12000",
+        "max_units": "1000",
+        "seller_comp": "15000000",
+        "fee_rate": "3000",
+        "fee_cap": "3000000"
+      },
+      "accepted": "0",
+      "interrupted": false,
+      "resumed": false,
+      "expect": {
+        "provider": "0",
+        "seller": "0",
+        "fee": "0",
+        "refund": "50000000"
+      }
+    },
+    {
+      "name": "demo/interrupted_handover_failed_seller_resumed",
+      "terms": {
+        "escrow": "50000000",
+        "rate": "12000",
+        "max_units": "1000",
+        "seller_comp": "15000000",
+        "fee_rate": "3000",
+        "fee_cap": "3000000"
+      },
+      "accepted": "0",
+      "interrupted": true,
+      "resumed": true,
+      "expect": {
+        "provider": "0",
+        "seller": "15000000",
+        "fee": "0",
+        "refund": "35000000"
+      }
+    },
+    {
+      "name": "demo/interrupted_handover_failed_seller_not_resumed",
+      "terms": {
+        "escrow": "50000000",
+        "rate": "12000",
+        "max_units": "1000",
+        "seller_comp": "15000000",
+        "fee_rate": "3000",
+        "fee_cap": "3000000"
+      },
+      "accepted": "0",
+      "interrupted": true,
+      "resumed": false,
+      "expect": {
+        "provider": "0",
+        "seller": "15000000",
+        "fee": "0",
+        "refund": "35000000"
+      }
+    },
+    {
+      "name": "demo/one_unit_resumed",
+      "terms": {
+        "escrow": "50000000",
+        "rate": "12000",
+        "max_units": "1000",
+        "seller_comp": "15000000",
+        "fee_rate": "3000",
+        "fee_cap": "3000000"
+      },
+      "accepted": "1",
+      "interrupted": true,
+      "resumed": true,
+      "expect": {
+        "provider": "12000",
+        "seller": "15000000",
+        "fee": "3000",
+        "refund": "34985000"
+      }
+    },
+    {
+      "name": "demo/700_resumed",
+      "terms": {
+        "escrow": "50000000",
+        "rate": "12000",
+        "max_units": "1000",
+        "seller_comp": "15000000",
+        "fee_rate": "3000",
+        "fee_cap": "3000000"
+      },
+      "accepted": "700",
+      "interrupted": true,
+      "resumed": true,
+      "expect": {
+        "provider": "8400000",
+        "seller": "15000000",
+        "fee": "2100000",
+        "refund": "24500000"
+      }
+    },
+    {
+      "name": "demo/700_not_resumed",
+      "terms": {
+        "escrow": "50000000",
+        "rate": "12000",
+        "max_units": "1000",
+        "seller_comp": "15000000",
+        "fee_rate": "3000",
+        "fee_cap": "3000000"
+      },
+      "accepted": "700",
+      "interrupted": true,
+      "resumed": false,
+      "expect": {
+        "provider": "8400000",
+        "seller": "15000000",
+        "fee": "0",
+        "refund": "26600000"
+      }
+    },
+    {
+      "name": "demo/1000_resumed",
+      "terms": {
+        "escrow": "50000000",
+        "rate": "12000",
+        "max_units": "1000",
+        "seller_comp": "15000000",
+        "fee_rate": "3000",
+        "fee_cap": "3000000"
+      },
+      "accepted": "1000",
+      "interrupted": true,
+      "resumed": true,
+      "expect": {
+        "provider": "12000000",
+        "seller": "15000000",
+        "fee": "3000000",
+        "refund": "20000000"
+      }
+    },
+    {
+      "name": "demo/1000_not_resumed",
+      "terms": {
+        "escrow": "50000000",
+        "rate": "12000",
+        "max_units": "1000",
+        "seller_comp": "15000000",
+        "fee_rate": "3000",
+        "fee_cap": "3000000"
+      },
+      "accepted": "1000",
+      "interrupted": true,
+      "resumed": false,
+      "expect": {
+        "provider": "12000000",
+        "seller": "15000000",
+        "fee": "0",
+        "refund": "23000000"
+      }
+    },
+    {
+      "name": "demo/over_cap_rejected",
+      "terms": {
+        "escrow": "50000000",
+        "rate": "12000",
+        "max_units": "1000",
+        "seller_comp": "15000000",
+        "fee_rate": "3000",
+        "fee_cap": "3000000"
+      },
+      "accepted": "1001",
+      "interrupted": true,
+      "resumed": true,
+      "expect": "error"
+    },
+    {
+      "name": "demo/units_without_interruption_rejected",
+      "terms": {
+        "escrow": "50000000",
+        "rate": "12000",
+        "max_units": "1000",
+        "seller_comp": "15000000",
+        "fee_rate": "3000",
+        "fee_cap": "3000000"
+      },
+      "accepted": "5",
+      "interrupted": false,
+      "resumed": false,
+      "expect": "error"
+    },
+    {
+      "name": "demo/resume_without_interruption_rejected",
+      "terms": {
+        "escrow": "50000000",
+        "rate": "12000",
+        "max_units": "1000",
+        "seller_comp": "15000000",
+        "fee_rate": "3000",
+        "fee_cap": "3000000"
+      },
+      "accepted": "0",
+      "interrupted": false,
+      "resumed": true,
+      "expect": "error"
+    },
+    {
+      "name": "fee_cap/700_resumed_fee_capped",
+      "terms": {
+        "escrow": "50000000",
+        "rate": "12000",
+        "max_units": "1000",
+        "seller_comp": "15000000",
+        "fee_rate": "5000",
+        "fee_cap": "3000000"
+      },
+      "accepted": "700",
+      "interrupted": true,
+      "resumed": true,
+      "expect": {
+        "provider": "8400000",
+        "seller": "15000000",
+        "fee": "3000000",
+        "refund": "23600000"
+      }
+    },
+    {
+      "name": "fee_cap/500_resumed_below_cap",
+      "terms": {
+        "escrow": "50000000",
+        "rate": "12000",
+        "max_units": "1000",
+        "seller_comp": "15000000",
+        "fee_rate": "5000",
+        "fee_cap": "3000000"
+      },
+      "accepted": "500",
+      "interrupted": true,
+      "resumed": true,
+      "expect": {
+        "provider": "6000000",
+        "seller": "15000000",
+        "fee": "2500000",
+        "refund": "26500000"
+      }
+    },
+    {
+      "name": "underfunded/escrow_below_obligations_rejected",
+      "terms": {
+        "escrow": "29999999",
+        "rate": "12000",
+        "max_units": "1000",
+        "seller_comp": "15000000",
+        "fee_rate": "3000",
+        "fee_cap": "3000000"
+      },
+      "accepted": "0",
+      "interrupted": false,
+      "resumed": false,
+      "expect": "error"
+    }
+  ]
+}

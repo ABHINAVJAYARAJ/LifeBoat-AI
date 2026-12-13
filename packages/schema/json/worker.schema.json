@@ -1,0 +1,114 @@
+{
+  "$defs": {
+    "Provenance": {
+      "enum": [
+        "MEASURED",
+        "PUBLIC_QUOTE",
+        "CONFIGURED",
+        "REPLAY",
+        "UNKNOWN"
+      ],
+      "title": "Provenance",
+      "type": "string"
+    },
+    "ResourceClass": {
+      "enum": [
+        "cpu",
+        "gpu"
+      ],
+      "title": "ResourceClass",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "capacity": {
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "title": "Capacity",
+      "type": "integer"
+    },
+    "heartbeat_sequence": {
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "title": "Heartbeat Sequence",
+      "type": "integer"
+    },
+    "last_seen_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Last Seen At"
+    },
+    "lease_epoch": {
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "title": "Lease Epoch",
+      "type": "integer"
+    },
+    "pool_id": {
+      "format": "uuid",
+      "title": "Pool Id",
+      "type": "string"
+    },
+    "provenance": {
+      "$ref": "#/$defs/Provenance"
+    },
+    "provider_id": {
+      "format": "uuid",
+      "title": "Provider Id",
+      "type": "string"
+    },
+    "resource_class": {
+      "$ref": "#/$defs/ResourceClass"
+    },
+    "slot_id": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Slot Id"
+    },
+    "status": {
+      "enum": [
+        "registered",
+        "healthy",
+        "stale",
+        "fenced"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "worker_id": {
+      "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$",
+      "title": "Worker Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "worker_id",
+    "provider_id",
+    "pool_id",
+    "resource_class",
+    "capacity",
+    "last_seen_at",
+    "status",
+    "slot_id",
+    "lease_epoch",
+    "heartbeat_sequence",
+    "provenance"
+  ],
+  "title": "Worker",
+  "type": "object"
+}

@@ -1,0 +1,21 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "challenge": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Challenge",
+      "type": "string"
+    },
+    "expires_at": {
+      "format": "date-time",
+      "title": "Expires At",
+      "type": "string"
+    }
+  },
+  "required": [
+    "challenge",
+    "expires_at"
+  ],
+  "title": "Challenge",
+  "type": "object"
+}
