@@ -131,6 +131,28 @@ def _unpack_step(step: StepEvidence | VerifiedStep | None) -> tuple[StepEvidence
     return step, None
 
 
+def _validate_step_position(
+    step_name: Literal["handover", "resume"],
+    cmd: Mapping[str, str] | None,
+    t: Terms,
+    terms_h: str,
+) -> None:
+    if cmd is None:
+        return
+    slot_id, lease_epoch = (
+        (str(t.current_slot_id), t.current_slot_epoch)
+        if step_name == "handover"
+        else (str(t.future_slot_id), t.future_slot_epoch)
+    )
+    if (
+        cmd.get("kind") not in STEP_KINDS[step_name]
+        or cmd.get("slot_id") != slot_id
+        or cmd.get("lease_epoch") != str(lease_epoch)
+        or cmd.get("terms_hash") != terms_h
+    ):
+        raise MarketError(f"{step_name} evidence command does not match signed {step_name} step")
+
+
 def _step_cause(evidence: StepEvidence | None, deadline: datetime, t: Terms, now: int | None) -> Cause:
     if evidence is None:
         return Cause.PENDING
@@ -190,6 +212,8 @@ def project_settlement(
     delay = max(timedelta(), resumed_at - deadline) if resumed_at is not None else timedelta()
     h_ev, h_cmd = _unpack_step(handover_evidence)
     r_ev, r_cmd = _unpack_step(resume_evidence)
+    _validate_step_position("handover", h_cmd, t, h)
+    _validate_step_position("resume", r_cmd, t, h)
     handover = _step_cause(h_ev, t.handover_deadline, t, now)
     resume = _step_cause(r_ev, deadline, t, now)
     prior_claims = claimed if claimed is not None else frozenset()
