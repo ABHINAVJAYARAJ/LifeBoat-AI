@@ -45,3 +45,47 @@ export function receiptEpochs(snapshot: Snapshot | null, events: RunEvent[]) {
     lease, receipt: accepted, rejection,
     rejectionIsLatest: rejection !== null && (accepted === null || rejection.seq > accepted.seq) };
 }
+
+/** Historical, controller-accepted evidence; never infer progress from saga position. */
+export function executionEvidence(snapshot: Snapshot | null, events: RunEvent[]) {
+  const agreement = snapshot?.agreement;
+  const relevant = events.filter(event => event.run_id === snapshot?.run_id && event.seq <= snapshot.latest_seq && event.provenance === 'MEASURED');
+  const accepted = receiptEpochs(snapshot, relevant).receipt;
+  const receipt = accepted?.source === 'verifier' ? object(accepted.payload.receipt) : null;
+  const count = epoch(receipt?.cumulative_accepted_units);
+  const limit = epoch(agreement?.terms.max_units);
+  const acceptedUnits = count !== null && accepted?.payload.cumulative_accepted_units === count &&
+    (limit === null || count <= limit) ? count : null;
+  const checkpointEvent = relevant.filter(event => {
+    if (event.source !== 'worker' || !['checkpoint.verified', 'workload.resumed'].includes(event.type) || !agreement) return false;
+    const ack = object(event.payload.ack);
+    return ack?.agreement_id === agreement.agreement_id && ack.terms_hash === agreement.terms_hash &&
+      typeof ack.subject_sha256 === 'string' && /^[0-9a-f]{64}$/.test(ack.subject_sha256);
+  }).at(-1);
+  return { acceptedUnits, limit, receipt: acceptedUnits === null ? null : accepted,
+    checkpoint: checkpointEvent ? { digest: String(object(checkpointEvent.payload.ack)!.subject_sha256), event: checkpointEvent } : null };
+}
+
+const baseUnits = (value: unknown): string | null => typeof value === 'string' && /^(0|[1-9][0-9]{0,19})$/.test(value) &&
+  BigInt(value) <= 18_446_744_073_709_551_615n ? value : null;
+const offerId = (value: unknown): string | null => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value) ? value : null;
+
+/** Market lane's allowlisted offer.quoted.payload.market summary; no model calls in the browser. */
+export function negotiationEvidence(snapshot: Snapshot | null, events: RunEvent[]) {
+  const agreement = snapshot?.agreement;
+  const event = events.filter(event => agreement && event.run_id === snapshot?.run_id && event.seq <= snapshot.latest_seq &&
+    event.type === 'offer.quoted' && event.source === 'control' && event.provenance === 'CONFIGURED' &&
+    event.payload.agreement_id === agreement.agreement_id && event.payload.terms_hash === agreement.terms_hash && object(event.payload.market)).at(-1);
+  if (!event || !agreement) return null;
+  const market = object(event.payload.market)!;
+  const mode = typeof market.negotiation_mode === 'string' && market.negotiation_mode.length <= 128 ? market.negotiation_mode : null;
+  const live = market.negotiation_live === true && mode?.startsWith('LIVE /') === true;
+  const fallback = market.negotiation_live === false && mode?.startsWith('NOT LIVE') === true;
+  const compensation = baseUnits(market.seller_comp_base_units);
+  return { event, mode: live || fallback ? mode : null, live, fallback,
+    currentOfferId: offerId(market.current_offer_id), futureOfferId: offerId(market.future_offer_id),
+    cash: baseUnits(market.cash_base_units), economic: baseUnits(market.economic_base_units),
+    sellerNet: baseUnits(market.seller_net_base_units),
+    sellerCompensation: compensation === agreement.terms.seller_comp_base_units ? compensation : null,
+    tiers: epoch(market.tiers_considered), rejected: epoch(market.tiers_rejected) };
+}
