@@ -27,6 +27,8 @@ DEFAULT_TIMEOUT_SECS = 10.0
 MIN_TIMEOUT_SECS = 0.1
 MAX_TIMEOUT_SECS = 30.0
 MAX_RESPONSE_BYTES = 65_536
+# A 64-hex terms_hash alone can tokenize to ~64 tokens; leave room for the JSON envelope.
+MAX_COMPLETION_TOKENS = 192
 
 Transport = Callable[[str, Mapping[str, str], bytes, float], bytes]
 
@@ -174,12 +176,13 @@ class FeatherlessNegotiator:
             "You are a bounded compute-market negotiation assistant. "
             "Respond with strict JSON only: either "
             '{"action":"select","terms_hash":"<one of approved_choices>"} '
-            'or {"action":"decline"}. Never invent prices or hashes.'
+            'or {"action":"decline"}. Never invent prices or hashes. '
+            "At stage buyer_reply, select previous_terms_hash to accept the counter, or decline."
         )
         body = {
             "model": self.config.model,
             "temperature": 0,
-            "max_tokens": 64,
+            "max_tokens": MAX_COMPLETION_TOKENS,
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": json.dumps(user_msg, separators=(",", ":"))},
