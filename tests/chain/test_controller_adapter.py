@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import uuid
 
 import pytest
@@ -129,7 +130,9 @@ def test_controller_drives_full_escrow_lifecycle_with_failover_on_local_validato
     (work / "terms.json").write_text(json.dumps(f))
 
     # Reference training run 0 -> 100 for bitwise weight verification at resume.
-    code, ref = run_cli(["train", "--key", str(seller_key), "--no-lease", "--dir", "reference", "--target", "100"], work)
+    code, ref = run_cli(
+        ["train", "--key", str(seller_key), "--no-lease", "--dir", "reference", "--target", "100"], work
+    )
     assert code == 0 and ref["step"] == 100
 
     before = world.balances()
@@ -177,7 +180,14 @@ def test_controller_drives_full_escrow_lifecycle_with_failover_on_local_validato
         assert funded_ev["payload"]["on_chain_balances"]["vault"] == 50 * TOKEN
         assert funded_ev["payload"]["on_chain_balances"]["buyer"] == before["buyer"] - 50 * TOKEN
         chain_sigs = dict(funded_ev["payload"]["chain_signatures"])
-        assert set(chain_sigs) >= {"open", "bind_parties", "confirm_seller", "confirm_provider", "confirm_enrolment", "fund"}
+        assert set(chain_sigs) >= {
+            "open",
+            "bind_parties",
+            "confirm_seller",
+            "confirm_provider",
+            "confirm_enrolment",
+            "fund",
+        }
 
         # 2. Controller issues and persists canonical stop command; seller checkpoints & stops at step 40.
         cmd_resp = client.post(
@@ -186,9 +196,44 @@ def test_controller_drives_full_escrow_lifecycle_with_failover_on_local_validato
             headers=AUTH,
         )
         assert cmd_resp.status_code == 201, cmd_resp.text
-        stop_command_id = cmd_resp.json()["command_id"]
-        ckpt_command_id = str(uuid.uuid4())
-        resume_command_id = str(uuid.uuid4())
+        stop_cmd = cmd_resp.json()
+        (work / "stop-cmd.json").write_text(
+            json.dumps({"fields": stop_cmd["fields"], "signature": stop_cmd["signature"]})
+        )
+        controller_ed = adapter.config.controller
+        now_cmd = int(time.time())
+        ckpt_fields = {
+            "version": "1",
+            "network_id": f["network_id"],
+            "kind": "1",
+            "agreement_id": f["agreement_id"],
+            "terms_hash": wire.digest("terms", f),
+            "slot_id": f["current_slot_id"],
+            "lease_epoch": f["current_slot_epoch"],
+            "command_id": str(uuid.uuid4()),
+            "issued_at": str(now_cmd),
+            "respond_by": str(now_cmd + 120),
+            "signer_id": wire.public_key_hex(controller_ed),
+        }
+        (work / "ckpt-cmd.json").write_text(
+            json.dumps({"fields": ckpt_fields, "signature": wire.sign("command", ckpt_fields, controller_ed)})
+        )
+        resume_fields = {
+            "version": "1",
+            "network_id": f["network_id"],
+            "kind": "5",
+            "agreement_id": f["agreement_id"],
+            "terms_hash": wire.digest("terms", f),
+            "slot_id": f["future_slot_id"],
+            "lease_epoch": str(resume_epoch),
+            "command_id": str(uuid.uuid4()),
+            "issued_at": str(now_cmd),
+            "respond_by": f["resume_deadline"],
+            "signer_id": wire.public_key_hex(controller_ed),
+        }
+        (work / "resume-cmd.json").write_text(
+            json.dumps({"fields": resume_fields, "signature": wire.sign("command", resume_fields, controller_ed)})
+        )
 
         seller_lease = ["--key", str(seller_key), "--lease-file", str(lease), "--slot", slot, "--epoch", str(epoch)]
         code, stopped = run_cli(
@@ -202,9 +247,9 @@ def test_controller_drives_full_escrow_lifecycle_with_failover_on_local_validato
                 "--terms",
                 "terms.json",
                 "--checkpoint-command",
-                ckpt_command_id,
+                "ckpt-cmd.json",
                 "--stop-command",
-                stop_command_id,
+                "stop-cmd.json",
             ],
             work,
         )
@@ -286,7 +331,9 @@ def test_controller_drives_full_escrow_lifecycle_with_failover_on_local_validato
         rec_res = ok(client, run_id, "run.recovering", detail={"reason": "buyer_worker_a_failed"})
         assert rec_res["state"] == "RECOVERING"
         mid_state = deal.state()
-        assert mid_state.accepted_units == 398 and mid_state.last_sequence == 398 and mid_state.meter_epoch == buyer_epoch
+        assert (
+            mid_state.accepted_units == 398 and mid_state.last_sequence == 398 and mid_state.meter_epoch == buyer_epoch
+        )
 
         # Advance lease to worker B at failover_epoch (ASR14-05: advance buyer_epoch BEFORE reading settled_sequence).
         write_lease_file(lease, slot, failover_epoch, wire.public_key_hex(buyer_b), LEASE_TTL)
@@ -361,7 +408,7 @@ def test_controller_drives_full_escrow_lifecycle_with_failover_on_local_validato
                 "--terms",
                 "terms.json",
                 "--resume-command",
-                resume_command_id,
+                "resume-cmd.json",
             ],
             work,
         )
@@ -492,6 +539,19 @@ def test_create_app_selects_chain_adapter_from_env(tmp_path, monkeypatch):
     with TestClient(app_local) as c:
         assert c.get("/health").json()["settlement_mode"] == "local_validator"
     app_local.state.chain_adapter.close()
+
+    monkeypatch.setenv("LIFEBOAT_CHAIN_MODE", "devnet")
+    monkeypatch.setenv("LIFEBOAT_RPC_URL", "https://api.devnet.solana.com")
+    monkeypatch.setenv("LIFEBOAT_PROGRAM_ID", "DLJakY5aPt25HH2PZorWzYVLACr7cx1VFYFfSQaQte5H")
+    monkeypatch.setenv("LIFEBOAT_NETWORK_ID", "1")
+    monkeypatch.setenv("LIFEBOAT_PAYER_KEYPAIR", str(kp_path))
+    app_devnet = create_app(tmp_path / "devnet.sqlite3", API_TOKEN)
+    assert app_devnet.state.chain_adapter is not None
+    assert app_devnet.state.chain_adapter.network_id == 1
+    assert app_devnet.state.chain_adapter.config.program_id == "DLJakY5aPt25HH2PZorWzYVLACr7cx1VFYFfSQaQte5H"
+    with TestClient(app_devnet) as c:
+        assert c.get("/health").json()["settlement_mode"] == "devnet"
+    app_devnet.state.chain_adapter.close()
 
     monkeypatch.setenv("LIFEBOAT_CHAIN_MODE", "bogus")
     with pytest.raises(RuntimeError, match="LIFEBOAT_CHAIN_MODE"):

@@ -15,12 +15,12 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-import threading
 from typing import Any
 
 from lifeboat_schema import wire
@@ -100,6 +100,7 @@ class ChainConfig:
     wait_secs: float = 30.0
     seller: Any | None = None  # optional solders.keypair.Keypair for early expire_refund
     program_id: str | None = None
+    network_id: int | None = None
 
 
 def _triple(message: str, signed: dict[str, Any]) -> tuple[bytes, bytes, bytes]:
@@ -140,16 +141,27 @@ def adapter_from_env(db_path: str | Path) -> EscrowChainAdapter | None:
     """
     raw_mode = os.environ.get("LIFEBOAT_CHAIN_MODE", "offline").strip().lower()
     if raw_mode not in MODE_TO_SETTLEMENT:
-        raise RuntimeError(
-            f"LIFEBOAT_CHAIN_MODE must be one of offline, local-validator, devnet (got {raw_mode!r})"
-        )
+        raise RuntimeError(f"LIFEBOAT_CHAIN_MODE must be one of offline, local-validator, devnet (got {raw_mode!r})")
     settlement_mode = MODE_TO_SETTLEMENT[raw_mode]
     if settlement_mode is None:
         return None
 
     program_id = os.environ.get("LIFEBOAT_PROGRAM_ID") or os.environ.get("LIFEBOAT_ESCROW_PROGRAM_ID")
     if program_id:
+        os.environ["LIFEBOAT_PROGRAM_ID"] = program_id
         os.environ["LIFEBOAT_ESCROW_PROGRAM_ID"] = program_id
+
+    default_network = 0 if settlement_mode == "local_validator" else 1
+    raw_net = os.environ.get("LIFEBOAT_NETWORK_ID")
+    if raw_net is not None and raw_net.strip() != "":
+        try:
+            network_id = int(raw_net.strip())
+        except ValueError as exc:
+            raise RuntimeError(f"LIFEBOAT_NETWORK_ID must be 0 or 1 (got {raw_net!r})") from exc
+        if network_id not in (0, 1):
+            raise RuntimeError(f"LIFEBOAT_NETWORK_ID must be 0 or 1 (got {network_id})")
+    else:
+        network_id = default_network
 
     rpc_url = os.environ.get("LIFEBOAT_RPC_URL")
     if not rpc_url:
@@ -171,9 +183,7 @@ def adapter_from_env(db_path: str | Path) -> EscrowChainAdapter | None:
         else payer
     )
     buyer_kp = (
-        load_solana_keypair(os.environ["LIFEBOAT_BUYER_KEYPAIR"])
-        if os.environ.get("LIFEBOAT_BUYER_KEYPAIR")
-        else payer
+        load_solana_keypair(os.environ["LIFEBOAT_BUYER_KEYPAIR"]) if os.environ.get("LIFEBOAT_BUYER_KEYPAIR") else payer
     )
     provider_kp = (
         load_solana_keypair(os.environ["LIFEBOAT_PROVIDER_KEYPAIR"])
@@ -197,6 +207,7 @@ def adapter_from_env(db_path: str | Path) -> EscrowChainAdapter | None:
         tokens=tokens,
         settlement_mode=settlement_mode,
         program_id=program_id,
+        network_id=network_id,
     )
     return EscrowChainAdapter(config)
 
@@ -206,12 +217,18 @@ class EscrowChainAdapter:
 
     def __init__(self, config: ChainConfig, *, rpc: Any | None = None, client: Any | None = None):
         if config.program_id:
+            os.environ["LIFEBOAT_PROGRAM_ID"] = config.program_id
             os.environ["LIFEBOAT_ESCROW_PROGRAM_ID"] = config.program_id
         from lifeboat_chain import Rpc
         from solders.keypair import Keypair
 
         self.config = config
         self.settlement_mode = config.settlement_mode
+        self.network_id = (
+            config.network_id
+            if config.network_id is not None
+            else (0 if config.settlement_mode == "local_validator" else 1)
+        )
         self._injected_client = client
         self._lock = threading.Lock()
         self.rpc = rpc or Rpc(config.rpc_url, commitment=config.commitment)
@@ -363,9 +380,7 @@ class EscrowChainAdapter:
             balances_before = self.balances()
             signatures: dict[str, str] = {}
 
-            signatures["open"] = self._require_confirmed(
-                f"{run_id}:open", ag.open(self._controller_keypair)
-            ).signature
+            signatures["open"] = self._require_confirmed(f"{run_id}:open", ag.open(self._controller_keypair)).signature
 
             parties = Parties(
                 buyer_wallet=Pubkey.from_bytes(bytes.fromhex(buyer_wallet)),

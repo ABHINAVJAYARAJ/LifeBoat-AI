@@ -12,6 +12,7 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import secrets
@@ -28,6 +29,7 @@ from lifeboat_schema.saga import TERMINAL, State
 
 from . import __version__, orchestrator
 from .chain import ChainError, adapter_from_env
+from .demo_runner import ActiveRunError, DemoRunner
 from .store import Conflict, NotFound, Store
 
 CHALLENGE_TTL_SECS = 60
@@ -84,11 +86,38 @@ bearer_scheme = HTTPBearer(
 BEARER = Depends(bearer_scheme)
 
 
+def _is_loopback_host(host: str | None) -> bool:
+    if not host:
+        return False
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        return addr.ipv4_mapped.is_loopback
+    return addr.is_loopback
+
+
+def _require_loopback(request: Request) -> None:
+    host = request.client.host if request.client else None
+    if not _is_loopback_host(host):
+        raise HTTPException(403, "demo operator is restricted to loopback clients")
+    forwarded_for = request.headers.get("x-forwarded-for")
+    if forwarded_for:
+        hops = [part.strip() for part in forwarded_for.split(",") if part.strip()]
+        if not hops or not all(_is_loopback_host(hop) for hop in hops):
+            raise HTTPException(403, "demo operator is restricted to loopback clients")
+    if request.headers.get("forwarded"):
+        raise HTTPException(403, "demo operator does not accept Forwarded headers")
+
+
 def create_app(
     db_path: str | Path | None = None,
     api_token: str | None = None,
     ui_token: str | None = None,
     chain_adapter=None,
+    demo_operator: bool | None = None,
+    demo_runner_fn=None,
 ) -> FastAPI:
     db_path = db_path or os.environ.get("LIFEBOAT_DB", "var/lifeboat.sqlite3")
     api_token = api_token or os.environ.get("LIFEBOAT_API_TOKEN")
@@ -195,6 +224,26 @@ def create_app(
             "token": _read_token(run, expires_at),
             "expires_at": datetime.fromtimestamp(expires_at, timezone.utc),
         }
+
+    demo_enabled = (os.environ.get("LIFEBOAT_DEMO_OPERATOR") == "1") if demo_operator is None else demo_operator
+    if demo_enabled:
+        demo_runner = DemoRunner(store, chain_adapter, runner_fn=demo_runner_fn)
+        app.state.demo_runner = demo_runner
+
+        @app.post("/demo/runs", status_code=201, response_model=models.ReadToken)
+        def start_demo_run(request: Request):
+            """Start one real autonomous lifecycle run (loopback-only, LIFEBOAT_DEMO_OPERATOR=1)."""
+            _require_loopback(request)
+            try:
+                run_id = demo_runner.start()
+            except ActiveRunError as exc:
+                raise HTTPException(409, str(exc)) from exc
+            expires_at = int(time.time()) + READ_TOKEN_TTL_SECS
+            return {
+                "run_id": run_id,
+                "token": _read_token(run_id, expires_at),
+                "expires_at": datetime.fromtimestamp(expires_at, timezone.utc),
+            }
 
     @app.get("/runs/{run_id}", response_model=models.RunSnapshot, dependencies=[Depends(reader)])
     def snapshot(run_id: str):
