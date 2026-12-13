@@ -177,9 +177,18 @@ def _consent(db, run, ev: models.Evidence):
     return "consent.accepted", "control", "CONFIGURED", {"terms_hash": agreement["terms_hash"]}
 
 
+NETWORK_OF_MODE = {"local_validator": "0", "devnet": "1"}
+
+
 def _funded(db, run, ev: models.Evidence):
-    _, terms = _agreement(db, run["run_id"])
+    agreement, terms = _agreement(db, run["run_id"])
     d = ev.detail
+    now = int(time.time())
+    if any(
+        _unix(datetime.fromisoformat(c["expires_at"].replace("Z", "+00:00"))) <= now
+        for c in json.loads(agreement["consents"])
+    ):
+        raise Refused(409, "a consent has expired since it was accepted")
     mode = d.get("settlement_mode")
     if mode not in [m.value for m in models.SettlementMode]:
         raise Refused(422, "detail.settlement_mode must be simulated, local_validator or devnet")
@@ -188,7 +197,9 @@ def _funded(db, run, ev: models.Evidence):
     tx = d.get("tx_signature")
     if (mode == "simulated") != (tx is None):
         raise Refused(422, "a transaction signature is required on a chain and forbidden when simulated")
-    if int(time.time()) > int(terms["funding_deadline"]):
+    if mode != "simulated" and NETWORK_OF_MODE[mode] != terms["network_id"]:
+        raise Refused(409, "settlement mode names a different network from the signed terms")
+    if now > int(terms["funding_deadline"]):
         raise Refused(409, "funding deadline has passed")
     bond_funded = bool(d.get("bond_funded"))
     if bond_funded and not int(terms["bond_base_units"]):
@@ -255,6 +266,12 @@ def _ack(db, run, ev: models.Evidence):
     _once(db, run["run_id"], "command", str(a.command_id))
     payload = {"ack": a.model_dump(mode="json")}
     if resume:
+        row = db.execute(
+            "SELECT payload FROM events WHERE run_id=? AND type='checkpoint.verified' ORDER BY seq DESC LIMIT 1",
+            (run["run_id"],),
+        ).fetchone()
+        if not row or json.loads(row["payload"])["ack"]["subject_sha256"] != a.subject_sha256:
+            raise Refused(409, "resume acknowledgement does not name the verified checkpoint")
         payload["within_resume_deadline"] = occurred <= int(terms["resume_deadline"])
         db.execute("UPDATE agreements SET resumed_at=? WHERE run_id=?", (occurred, run["run_id"]))
     elif kind in ("revoke", "isolation"):
@@ -264,6 +281,8 @@ def _ack(db, run, ev: models.Evidence):
 
 def _swap(db, run, ev: models.Evidence):
     _, terms = _agreement(db, run["run_id"])
+    if int(time.time()) > int(terms["handover_deadline"]):
+        raise Refused(409, "handover deadline has passed; the buyer gets no lease")
     epoch = int(terms["current_slot_epoch"]) + 1
     db.execute("UPDATE agreements SET buyer_epoch=? WHERE run_id=?", (epoch, run["run_id"]))
     payload = {**ev.detail, "slot_id": terms["current_slot_id"], "lease_epoch": epoch}
