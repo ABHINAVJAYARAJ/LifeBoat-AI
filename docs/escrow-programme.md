@@ -1,6 +1,6 @@
 # Escrow programme (`lifeboat_escrow`)
 
-An Anchor programme that holds a buyer's escrow in a programme-owned SPL token vault and pays the provider, the seller, the platform and the buyer according to `docs/settlement-terms.md`, on evidence it verifies itself. Tested on a local `solana-test-validator` only. It has not been deployed to Devnet or any public network, and has not been audited. Assurance reviewed it at `a19d337` (NO-MERGE, findings ASR13-01 to 06), confirmed those fixed at `d3390d0`, and raised ASR13-D1 at `82af4c3`; the ASR13-D1 fix and `AgreementClient` have not been re-reviewed.
+An Anchor programme that holds a buyer's escrow in a programme-owned SPL token vault and pays the provider, the seller, the platform and the buyer according to `docs/settlement-terms.md`, on evidence it verifies itself. Tested on a local `solana-test-validator`, and deployed to Solana Devnet on 2026-12-13 with two settled lifecycle runs there (see "Devnet" below). It is not on mainnet and has not been audited. Assurance reviewed it at `a19d337` (NO-MERGE, findings ASR13-01 to 06), confirmed those fixed at `d3390d0`, raised ASR13-D1 at `82af4c3`, and cleared the fix at `d55a9d6`; the programme source is unchanged since.
 
 - Programme: `programs/lifeboat_escrow` (Rust, Anchor 1.2.2, legacy SPL Token only).
 - Python adapter: `packages/chain/python/lifeboat_chain` (instruction builders, account decoding, journalled submission).
@@ -119,17 +119,36 @@ The programme is also safe by itself against repeats: every instruction is eithe
 6. **Ed25519 strictness** is the validator's native programme's. The tests show it rejects a non-reduced `S` and a small-order key on Solana CLI 4.4.2; this is not a full cryptographic review.
 7. **Legacy SPL Token only.** Token-2022 mints are rejected. The mint used in tests has no freeze authority; the programme does not check that, so a mint with one could freeze a vault.
 8. **Rent is not reclaimed.** Agreement, vault and job ledger accounts stay open after Closed.
-9. **Programme id and network.** The local id has no deployable keypair in the repository; tests load the binary at that address through the validator's `--upgradeable-program` flag. `make build-chain-devnet` builds the same source with the `devnet` feature: id `DLJakY5aPt25HH2PZorWzYVLACr7cx1VFYFfSQaQte5H` (keypair held outside the repository) and `network_id` 1. Each build refuses terms written for the other network, and the two have different `terms_hash` values. The Devnet build has not been deployed: see "Devnet" below.
+9. **Programme id and network.** The local id has no deployable keypair in the repository; tests load the binary at that address through the validator's `--upgradeable-program` flag. `make build-chain-devnet` builds the same source with the `devnet` feature: id `DLJakY5aPt25HH2PZorWzYVLACr7cx1VFYFfSQaQte5H` (keypair held outside the repository) and `network_id` 1. Each build refuses terms written for the other network, and the two have different `terms_hash` values. The Devnet build is deployed: see "Devnet" below.
 10. **Upgrade authority** can replace the programme and set the fee wallet. On a local validator it is a throwaway test key.
 11. **Not wired into the saga.** The control plane does not call this adapter yet.
 
 ## Devnet
 
-Not deployed. Nothing in this repository has run on Devnet, and there are no Devnet signatures.
+Deployed on 2026-12-13 after Abhinav funded the deployer and approved it. No mainnet, no paid RPC.
 
-Prepared: the `devnet` build above, and `scripts/devnet_lifecycle.py`, which runs the same bonded and unbonded lifecycle as `tests/chain/test_evidence.py` against the Devnet deployment with an `LBT test token` mint and writes the signatures and balances the cluster reports. It refuses any cluster whose genesis hash is not Devnet's.
+- Programme: [`DLJakY5aPt25HH2PZorWzYVLACr7cx1VFYFfSQaQte5H`](https://explorer.solana.com/address/DLJakY5aPt25HH2PZorWzYVLACr7cx1VFYFfSQaQte5H?cluster=devnet), 418,040 bytes, built by `make build-chain-devnet` from the programme source reviewed at `d55a9d6`.
+- Deploy transaction: [`34TY9aZs…h2LD4`](https://explorer.solana.com/tx/34TY9aZsDCrhPBRpBsEWWFpa8eGmeAMeEn9R9LfPQX4dfNLXJFSeFfAXoE3pcFZKuAM4ATjZrbBH89hYGyMh2LD4?cluster=devnet).
+- Deployer and upgrade authority: `AEoZm1c3T9SkbejXhgXSHy37Bthc1uDjwqoyitnFDWH7` (keypair held outside the repository).
+- Fee wallet: the lifecycle runs below set it to a key generated for those runs. After them it was set to the controller's Devnet payer `8bwhBeSRzi3vXTZKDAQgzcRq2L1ZCW4s3ZZkbNc9oAxw` ([`configure`](https://explorer.solana.com/tx/4FogqrV8Gywu5LRcwbDRDUAwiXbtdTUHURZKau3iKp5r8MEGDKkKUrv9NFGNAtHBH76uFE8HqEZ4zzTB4UcgiPzN?cluster=devnet)), which the deployer also sent 0.5 Devnet SOL for fees and rent. Running `scripts/devnet_lifecycle.py` again would change the fee wallet again.
 
-Deployment is on hold until Abhinav approves it and funds the deployer. Blocked on test SOL: fund the deployer with 2 Devnet SOL (`solana rent` reports 1.077 SOL for the 418,040-byte programme; the rest covers fees, account rent and the lifecycle run). On 2026-12-13 the Devnet RPC faucet answered `410 The RPC faucet is closed on this cluster`, and the only funded `devnet-pow` proof-of-work faucet paid 0.0000001 SOL per solution. The web faucet at faucet.solana.com asks automated agents not to use it. A person can fund the deployer address `AEoZm1c3T9SkbejXhgXSHy37Bthc1uDjwqoyitnFDWH7` there for free; then:
+`scripts/devnet_lifecycle.py` then ran the same unbonded and bonded lifecycle as `tests/chain/test_evidence.py` against that deployment. It refuses any cluster whose genesis hash is not Devnet's. Every lifecycle step's signature, status (all `finalized` and successful), Explorer link and the token balances the cluster reported are in `docs/evidence/escrow-devnet.json`.
+
+| Run | Agreement | Settle transaction | Provider | Seller | Fee | Buyer | Vaults after |
+|---|---|---|---|---|---|---|---|
+| Without bond | `AwPz7CyuVeN7jMcS5sPYo8uyrw3T1KvWnVRADukPACvB` | [`5j6VYMdT…2fog2`](https://explorer.solana.com/tx/5j6VYMdTk4Y1mai4DsdvznaddEBzBnRcTRm9NEC7vWnZGLc32UCfD6KH4WP8dPa6wZYGyom5sDhAaYu1qKK2fog2?cluster=devnet) | +12.000000 | +15.000000 | +3.000000 | −30.000000 | 0 |
+| With 25.000000 bond | `94DyWnY2XWShjnQ2BXnk8qWRd4CzU9tcVDth6QiSrLQ8` | [`5c4vtC9P…e4dgQ`](https://explorer.solana.com/tx/5c4vtC9P6WY5XBMws4rnYr1G5teXBthKwrGd3bN2wFiRKp3GZeSn3MWE2aGpW6PNhdjXhafEYXMVjyjXTR3e4dgQ?cluster=devnet) | +12.000000 (bond returned in full) | +15.000000 | +3.000000 | −30.000000 | 0 |
+
+What these runs are and are not:
+
+- The token is an `LBT test token` mint created for the run (`BY3NtpDbqcBQPQPH9k7iX9fCA1UjrVu94XzxsVfzUZNd`), not USDC, and has no value.
+- The script signs with its own test keys for every party. The runs were not driven by the control-plane saga and metered no real workload.
+- Each run had 1,000 receipts accepted. 1,154 metering transactions were sent in total (590 and 564); 500 per run succeeded, and 154 (90 and 64) were refused by the programme as out of order (`SequenceGap`, 153) or already accepted (`ReplayedReceipt`, 1), after which `meter_to` sent those receipts again. The refusals had no financial effect, but `meter_batch_transactions` in the JSON lists every transaction sent, so about 13% of those signatures open a failed transaction on Explorer. Counts are from `getSignatureStatuses` after the run (found by Assurance, ASR38-01).
+- Each run took about 6.3 minutes by block time (378 s and 377 s from `open` to the last payout) on the free public RPC; both runs together, from the deploy, about 13 minutes.
+- Setup sent ten transactions: the three in `setup` and seven for the token (the mint, four token accounts, two `mintTo`). The script did not record those seven; they were read back from the deployer's transaction history and are in `setup_token_transactions`.
+- The two runs cost the deployer 0.170796075 SOL in fees and account rent. The script does not call `close_jobs`, so the job-ledger rent of both agreements is still held there.
+
+To repeat on a fresh deployment:
 
 ```
 make build-chain-devnet
