@@ -92,8 +92,9 @@ pub struct Agreement {
     pub provider_ack_key: Pubkey,
     pub verifier: Pubkey,
     pub controller: Pubkey,
-    /// Paid the rent at `open`; receives the job ledger's rent at `close_jobs`.
-    pub rent_payer: Pubkey,
+    /// Named at `open` in a transaction the controller signed; receives the
+    /// job ledger's rent at `close_jobs`.
+    pub rent_recipient: Pubkey,
     pub mint: Pubkey,
 
     pub escrow: u64,

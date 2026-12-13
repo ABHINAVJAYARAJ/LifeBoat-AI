@@ -91,7 +91,7 @@ class Agreement:
     parties_bound: bool
     slot_returned: bool
     controller: Pubkey
-    rent_payer: Pubkey
+    rent_recipient: Pubkey
     funded_at: int
     interrupted_at: int
     agreement_id: bytes
@@ -146,7 +146,7 @@ def decode_agreement(data: bytes) -> Agreement:
         seller_ack_key=keys[4],
         verifier=keys[6],
         mint=keys[9],
-        rent_payer=keys[8],
+        rent_recipient=keys[8],
         escrow=numbers[0],
         bond=numbers[6],
         deposited=numbers[12],
