@@ -22,7 +22,6 @@ from lifeboat_control.market.policy import (
 from lifeboat_control.market.routing import best_route, candidates
 from lifeboat_schema.collateral import StepEvidence
 from lifeboat_schema.models import Agreement, Consent, Offer, Terms, Workload
-from lifeboat_schema.settlement import TermsError
 from lifeboat_schema.wire import base58_encode, private_key_from_seed, public_key_hex, sign
 
 NOW = datetime(2030, 1, 1, tzinfo=timezone.utc)
@@ -579,6 +578,9 @@ def test_a_late_answer_projects_no_claim_before_the_dispute_window_expires(book)
         )
 
     for now in (handover + 1, handover + t.dispute_window_secs):
-        with pytest.raises(TermsError, match="dispute window"):
-            project(now)
-    assert project(handover + t.dispute_window_secs + 1).buyer_claim > 0
+        grid = project(now)
+        assert grid.bond_pending
+        assert (grid.buyer_claim, grid.seller_claim, grid.provider_bond_return) == (0, 0, 0)
+        assert grid.provider_bond_held == 25_000_000
+    after = project(handover + t.dispute_window_secs + 1)
+    assert after.buyer_claim > 0 and not after.bond_pending
