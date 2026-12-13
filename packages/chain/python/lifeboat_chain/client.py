@@ -119,19 +119,38 @@ class EscrowClient:
             if known.outcome is not Outcome.EXPIRED:
                 return known
 
-        blockhash, last_valid = self.rpc.latest_blockhash()
-        message = Message.new_with_blockhash(list(instructions), payer.pubkey(), Hash.from_string(blockhash))
-        transaction = Transaction([payer, *signers], message, Hash.from_string(blockhash))
-        signature = str(transaction.signatures[0])
-        # Durable before the first byte leaves the process.
-        self._db.execute(
-            "INSERT INTO chain_intents (key, payload_sha256, signature, raw, last_valid_block_height, outcome, error,"
-            " attempts) VALUES (?, ?, ?, ?, ?, 'pending', NULL, 1)"
-            " ON CONFLICT(key) DO UPDATE SET signature = excluded.signature, raw = excluded.raw,"
-            " last_valid_block_height = excluded.last_valid_block_height, outcome = 'pending', error = NULL,"
-            " attempts = attempts + 1",
-            (key, payload, signature, bytes(transaction), last_valid),
-        )
+        deadline = self._clock() + wait_secs
+        while True:
+            blockhash, last_valid = self.rpc.latest_blockhash()
+            message = Message.new_with_blockhash(list(instructions), payer.pubkey(), Hash.from_string(blockhash))
+            transaction = Transaction([payer, *signers], message, Hash.from_string(blockhash))
+            signature = str(transaction.signatures[0])
+            # Identical instructions under another key sign to the same transaction while the
+            # blockhash is unchanged; the cluster would run it once for both intents.
+            shared = self._db.execute(
+                "SELECT 1 FROM chain_intents WHERE signature = ? AND key != ?", (signature, key)
+            ).fetchone()
+            if shared is None:
+                break
+            if self._clock() >= deadline:
+                raise IntentConflict(f"intent {key!r} would share a transaction with another intent; retry")
+            time.sleep(0.4)
+        # Durable before the first byte leaves the process. Only one writer may claim a new key or
+        # replace an expired transaction; a writer that loses the race adopts the journalled one.
+        if row is None:
+            claimed = self._db.execute(
+                "INSERT INTO chain_intents (key, payload_sha256, signature, raw, last_valid_block_height, outcome,"
+                " error, attempts) VALUES (?, ?, ?, ?, ?, 'pending', NULL, 1) ON CONFLICT(key) DO NOTHING",
+                (key, payload, signature, bytes(transaction), last_valid),
+            )
+        else:
+            claimed = self._db.execute(
+                "UPDATE chain_intents SET signature = ?, raw = ?, last_valid_block_height = ?, outcome = 'pending',"
+                " error = NULL, attempts = attempts + 1 WHERE key = ? AND outcome = 'expired' AND signature = ?",
+                (signature, bytes(transaction), last_valid, key, known.signature),
+            )
+        if claimed.rowcount != 1:
+            return self.submit(key, instructions, payer, signers, wait_secs=wait_secs)
         self._send(key, bytes(transaction))
         return self.reconcile(key, wait_secs=wait_secs)
 

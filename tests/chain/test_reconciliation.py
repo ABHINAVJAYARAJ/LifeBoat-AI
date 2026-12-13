@@ -125,3 +125,29 @@ def test_idempotency_key_cannot_be_reused_for_a_different_payment(world, faulty)
     client.submit("pay-6", transfer(world), world.payer, [world.buyer])
     with pytest.raises(IntentConflict):
         client.submit("pay-6", transfer(world, 2 * TOKEN), world.payer, [world.buyer])
+
+
+def test_identical_payments_under_two_keys_are_two_transactions(world, faulty):
+    _, client, _ = faulty
+    before = world.balances()
+    first = client.submit("pay-7a", transfer(world), world.payer, [world.buyer])
+    second = client.submit("pay-7b", transfer(world), world.payer, [world.buyer])
+    assert first.outcome is Outcome.CONFIRMED and second.outcome is Outcome.CONFIRMED
+    assert first.signature != second.signature
+    assert world.balances()["seller"] == before["seller"] + 2 * TOKEN
+
+
+def test_second_client_on_the_same_journal_cannot_replace_a_claimed_intent(world, faulty):
+    node, client, journal = faulty
+    before = world.balances()
+    node.drop_sends = True
+    first = client.submit("pay-8", transfer(world), world.payer, [world.buyer], wait_secs=0)
+    assert first.outcome is Outcome.PENDING
+    node.drop_sends = False
+    other = EscrowClient(Rpc(node.url), journal)
+    try:
+        landed = other.submit("pay-8", transfer(world), world.payer, [world.buyer])
+    finally:
+        other.close()
+    assert landed.outcome is Outcome.CONFIRMED and landed.signature == first.signature
+    assert world.balances()["seller"] == before["seller"] + TOKEN
