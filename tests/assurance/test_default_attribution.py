@@ -51,7 +51,8 @@ CASES = list(grid())
 
 def test_grid_is_large_and_covers_every_cause():
     assert len(CASES) > 20_000
-    assert {cause(e, now) for e, now in CASES} == set(Cause)
+    # DELAYED_SUBMISSION is no longer returned: a signed time alone clears nobody (ASR-14).
+    assert {cause(e, now) for e, now in CASES} == set(Cause) - {Cause.DELAYED_SUBMISSION}
 
 
 def test_a_missing_acknowledgement_is_never_enough():
@@ -73,9 +74,6 @@ def test_an_acknowledgement_signed_and_landed_in_time_always_clears_the_provider
             assert cause(e, now) is Cause.NONE, e
 
 
-@finding(
-    "ASR-09", "a late acknowledgement is PROVIDER_DEFAULT even when the command was late, absent or never anchored"
-)
 def test_a_provider_is_never_in_default_for_a_command_it_could_not_act_on():
     """Controller failure and partition must be ruled out before the provider's own timing is judged."""
     wrong = [(e, now) for e, now in CASES if not deliverable(e) and cause(e, now) is Cause.PROVIDER_DEFAULT]

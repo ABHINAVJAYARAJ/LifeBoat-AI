@@ -16,7 +16,7 @@ import time
 from datetime import datetime
 
 from lifeboat_schema import models, wire
-from lifeboat_schema.collateral import BondTerms
+from lifeboat_schema.collateral import BondTerms, StepEvidence, attribute
 from lifeboat_schema.receipts import MeterState, fail_over, reject_reason
 from lifeboat_schema.saga import State
 from lifeboat_schema.settlement import SettlementTerms, TermsError, settle
@@ -219,7 +219,7 @@ def _funded(db, run, ev: models.Evidence):
     return "escrow.funded", "settlement", "CONFIGURED", payload
 
 
-def _ack(db, run, ev: models.Evidence):
+def _ack(db, run, ev: models.Evidence, received_at: int | None = None):
     agreement, terms = _agreement(db, run["run_id"])
     kind, role = ACK_EVENTS[ev.type]
     a = ev.ack
@@ -261,7 +261,8 @@ def _ack(db, run, ev: models.Evidence):
     }
     if not wire.verify("ack", fields, _sig(a.signature)):
         raise Refused(403, "acknowledgement signature invalid")
-    observed = int(time.time())
+    # Received before the write lock was taken, so waiting for it never makes evidence late.
+    observed = int(time.time()) if received_at is None else received_at
     if occurred > observed + CLOCK_SKEW_SECS:
         raise Refused(409, "acknowledgement is dated in the future")
     # Deadlines are judged on when the controller received the acknowledgement, never on the
@@ -281,7 +282,11 @@ def _ack(db, run, ev: models.Evidence):
             "ORDER BY seq LIMIT 1",
             (run["run_id"],),
         ).fetchone()
-        if not stopped or occurred + CLOCK_SKEW_SECS < json.loads(stopped["payload"])["observed_at"]:
+        # The stop's own signed time: it is never after the time it was received.
+        interrupted_at = stopped and _unix(
+            datetime.fromisoformat(json.loads(stopped["payload"])["ack"]["occurred_at"].replace("Z", "+00:00"))
+        )
+        if not stopped or occurred + CLOCK_SKEW_SECS < interrupted_at:
             raise Refused(409, "resume acknowledgement is dated before the interruption")
         payload["within_resume_deadline"] = effective <= int(terms["resume_deadline"])
         db.execute("UPDATE agreements SET resumed_at=? WHERE run_id=?", (effective, run["run_id"]))
@@ -291,17 +296,40 @@ def _ack(db, run, ev: models.Evidence):
 
 
 def provider_seen_at(events: list[dict]) -> int | None:
-    """Latest time the provider itself signed for in this run, for `StepEvidence.provider_seen_at`.
+    """Latest time the controller received a provider-signed message in this run.
 
     Only acknowledgements recorded with the provider role count: `_ack` verified them against the
     provider's registered key. Worker acknowledgements and heartbeats prove nothing about the provider.
+    The provider's own signed time is not used: it could be written to fall inside any window.
     """
     times = [
-        _unix(datetime.fromisoformat(e["payload"]["ack"]["occurred_at"].replace("Z", "+00:00")))
+        e["payload"]["observed_at"]
         for e in events
         if e["source"] == "provider" and "ack" in e["payload"] and e["payload"]["ack"]["role"] == "provider"
     ]
     return max(times, default=None)
+
+
+def handover_attribution(events: list[dict], terms: dict, now: int) -> dict:
+    """Attribute the provider's handover step (lease revocation) from the run's recorded evidence.
+
+    The controller does not issue signed, chain-anchored commands yet, so the command times are
+    absent and a missed handover can only come out as CONTROLLER_FAILURE, never PROVIDER_DEFAULT.
+    """
+    revoked = next((e["payload"] for e in events if e["type"] == "lease.revoked"), None)
+    evidence = StepEvidence(
+        int(terms["handover_deadline"]),
+        ack_occurred_at=revoked and _unix(datetime.fromisoformat(revoked["ack"]["occurred_at"].replace("Z", "+00:00"))),
+        ack_submitted_at=revoked and revoked["observed_at"],
+        provider_seen_at=provider_seen_at(events),
+    )
+    cause = attribute(
+        evidence,
+        now=now,
+        dispute_window_secs=int(terms["dispute_window_secs"]),
+        min_response_secs=int(terms["min_response_secs"]),
+    )
+    return {"handover": cause.value, "provider_seen_at": evidence.provider_seen_at}
 
 
 def _swap(db, run, ev: models.Evidence):
@@ -389,8 +417,13 @@ def _settle(db, run, ev: models.Evidence):
         "remaining_locked_base_units": "0",
     }
     db.execute("UPDATE agreements SET ledger=? WHERE run_id=?", (json.dumps(ledger), run["run_id"]))
+    events = [
+        {"type": r["type"], "source": r["source"], "payload": json.loads(r["payload"])}
+        for r in db.execute("SELECT type, source, payload FROM events WHERE run_id=? ORDER BY seq", (run["run_id"],))
+    ]
     payload = {
         **ledger,
+        "attribution": handover_attribution(events, terms, int(time.time())),
         "accepted_units": agreement["accepted_units"],
         "seller_interrupted": interrupted,
         "seller_resumed_within_deadline": interrupted and resumed,
@@ -400,7 +433,9 @@ def _settle(db, run, ev: models.Evidence):
     return "settlement.confirmed", "settlement", "CONFIGURED", payload
 
 
-def decide(db: sqlite3.Connection, run: dict, ev: models.Evidence) -> tuple[str, str, str, dict]:
+def decide(
+    db: sqlite3.Connection, run: dict, ev: models.Evidence, received_at: int | None = None
+) -> tuple[str, str, str, dict]:
     """Check one piece of evidence and return the event to append. Raises Refused."""
     if ev.type == "offer.quoted":
         return _quote(db, run, ev)
@@ -409,7 +444,7 @@ def decide(db: sqlite3.Connection, run: dict, ev: models.Evidence) -> tuple[str,
     if ev.type == "escrow.funded":
         return _funded(db, run, ev)
     if ev.type in ACK_EVENTS:
-        return _ack(db, run, ev)
+        return _ack(db, run, ev, received_at)
     if ev.type == "swap.committed":
         return _swap(db, run, ev)
     if ev.type == "workload.started":
