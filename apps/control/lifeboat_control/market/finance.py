@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from lifeboat_schema.collateral import BondTerms, Cause, StepEvidence, attribute, settle_bond
+from lifeboat_schema.collateral import VERDICT, BondTerms, Cause, StepEvidence, Verdict, attribute, settle_bond
 from lifeboat_schema.models import Terms
 from lifeboat_schema.settlement import MAX_BASE_UNITS, MAX_RATE, Settlement, SettlementTerms, TermsError, settle
 
@@ -47,7 +47,8 @@ class FinancialGrid:
     buyer_claim: int
     seller_claim: int
     provider_bond_return: int
-    provider_bond_held: int = 0  # locked while a step's fault is undetermined
+    provider_bond_held: int = 0  # a step's evidence window closed without establishing fault
+    provider_bond_pending: int = 0  # a step has no evidence yet or its evidence window is still open
 
     @property
     def collateral_status(self) -> str:
@@ -59,15 +60,19 @@ DEFAULT_COLLATERAL = CollateralPolicy()
 
 def _step_cause(evidence: StepEvidence | None, deadline: datetime, t: Terms, now: int | None) -> Cause:
     if evidence is None:
-        return Cause.UNATTRIBUTED
+        return Cause.PENDING
     if type(now) is not int or evidence.respond_by > int(seconds(deadline)):
         raise MarketError("step evidence requires chain time and a response deadline within the signed terms")
-    return attribute(
+    cause = attribute(
         evidence,
         now=now,
         dispute_window_secs=t.dispute_window_secs,
         min_response_secs=t.min_response_secs,
     )
+    # Undetermined fault holds the bond only once the step's evidence window has closed.
+    if VERDICT[cause] is Verdict.DISPUTED and now <= evidence.respond_by + t.dispute_window_secs:
+        return Cause.PENDING
+    return cause
 
 
 def project_settlement(
@@ -108,15 +113,22 @@ def project_settlement(
         funds, accepted=accepted, interrupted=interrupted, resumed=resumed_at is not None and resumed_at <= deadline
     )
     delay = max(timedelta(), resumed_at - deadline) if resumed_at is not None else timedelta()
+    handover = _step_cause(handover_evidence, t.handover_deadline, t, now)
+    resume = _step_cause(resume_evidence, deadline, t, now)
+    pending = Cause.PENDING in (handover, resume)
+    # A pending step cannot be settled yet: project only claims already established on the other step.
     bond = settle_bond(
         bond_terms,
         funded=bool(funded_bond),
-        handover=_step_cause(handover_evidence, t.handover_deadline, t, now),
-        resume=_step_cause(resume_evidence, deadline, t, now),
+        handover=Cause.NONE if handover is Cause.PENDING else handover,
+        resume=Cause.NONE if resume is Cause.PENDING else resume,
         seller_comp_paid=split.seller,
         rate=funds.rate,
         replacement_rate=replacement_rate if replacement_rate is not None else funds.rate,
         undelivered_units=funds.max_units - accepted,
         late_secs=delay.days * 86400 + delay.seconds + bool(delay.microseconds),
     )
+    if pending:
+        rest = bond.returned + bond.held
+        return FinancialGrid(split, funded_bond, bond.buyer, bond.seller, 0, 0, rest)
     return FinancialGrid(split, funded_bond, bond.buyer, bond.seller, bond.returned, bond.held)
