@@ -38,6 +38,15 @@ Open http://127.0.0.1:5173. `npm run build` produces `dist/`; `npm run preview` 
 - Optional self-described `metrics` display requires `{name, value: finite number, unit, occurred_at: ISO datetime, source, provenance}`. This is a display convention, **not** a shared-schema change. Other metric shapes are available in the inspector and shown as UNKNOWN in the overview until a typed contract is approved.
 - Replay controls affect fixtures only; there is no pause/reset endpoint or destructive failure injection. Reduced motion respects the OS preference and can also be selected in the footer. The inspector uses native modal focus containment, Escape dismissal and focus restoration.
 
+## Product clarity and accessibility
+
+- The live five-phase lifecycle highlights only the phase of the reported state; it never checks off earlier phases or infers missing events. Disputes, recovery, aborts and rejections have no active normal phase. Plain-language state guidance explains what is known and what still needs evidence. Replay retains its separate frame controls rather than duplicating the live rail.
+- Live workload summaries use only reported interruption/resumption flags and observed buyer lease evidence. Completion counts stay unknown without measured progress. Allocated payables are explicitly distinct from confirmed payments; the exact waterfall is also a definition list with units.
+- Keyboard skip links focus the terminal, continuity, settlement or evidence region. Dialogs have names and descriptions, start at the connection field or evidence heading, contain keyboard focus, dismiss with Escape and restore the invoking control.
+- One polite live region announces connection/state changes, not the per-second age clock, sequence cursor or every event. The complete evidence history stays available on demand. Snapshot age is clamped at zero during updates.
+
 ## Integration handoff
+
+Buyer lease absence is never inferred from the bounded event tape. With no observed lease, the card says **Buyer lease unknown** until retained events form a contiguous history from sequence 1 through the snapshot watermark. This covers loading snapshots and running/closed runs whose lease event has left the 200-event window. Positive retained lease evidence remains visible even when other history is partial.
 
 No backend or shared-contract files are changed. Merge/reconcile the Principal's read-token work separately. CI for this module is isolated in `.github/workflows/web.yml`; it installs the lockfile, checks types, runs Node tests and builds the production bundle. Full real-worker / on-chain acceptance remains a cross-specialist integration gate, not something fixtures establish.

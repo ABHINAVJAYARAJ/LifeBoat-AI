@@ -50,6 +50,32 @@ test('epoch display never invents a buyer lease or accepts unsafe and cross-agre
   assert.equal(result.matches, null);
 });
 
+test('buyer lease absence is unknown while history loads or after a 261-event run truncates', () => {
+  const running = { ...snapshot, state: 'BUYER_RUNNING' as const, latest_seq: 261 };
+  const history = Array.from({ length: 261 }, (_, index) => event(index + 1,
+    index === 3 ? 'workload.started' : 'run.observed', index === 3 ? { lease_epoch: 8 } : {}));
+  const full = receiptEpochs(running, history);
+  assert.equal(full.historyComplete, true);
+  assert.equal(full.buyerObservation, 'Buyer lease observed');
+  const truncated = receiptEpochs(running, history.slice(-200));
+  assert.equal(truncated.buyer, null);
+  assert.equal(truncated.historyComplete, false);
+  assert.equal(truncated.buyerObservation, 'Buyer lease unknown');
+  for (const state of ['BUYER_RUNNING', 'CLOSED'] as const) {
+    const current = { ...running, state };
+    for (const pending of [[], history.slice(0, 3)]) {
+      const loading = receiptEpochs(current, pending);
+      assert.equal(loading.historyComplete, false);
+      assert.equal(loading.buyerObservation, 'Buyer lease unknown');
+    }
+  }
+  const noLease = [event(1, 'run.created', {}), event(2, 'run.observed', {})];
+  assert.equal(receiptEpochs({ ...snapshot, latest_seq: 2 }, noLease).buyerObservation, 'No buyer lease observed');
+  // Starting at 1 alone is not enough: gaps, duplicates and other-run events cannot fill history.
+  for (const incomplete of [[noLease[0]], [noLease[0], noLease[0]], [noLease[0], { ...noLease[1], run_id: 'another-run' }]])
+    assert.equal(receiptEpochs({ ...snapshot, latest_seq: 2 }, incomplete).buyerObservation, 'Buyer lease unknown');
+});
+
 test('a later failover does not retroactively invalidate an earlier accepted epoch', () => {
   const events = [event(1, 'swap.committed', { lease_epoch: 8 }), event(2, 'receipt.accepted', receipt(8)),
     event(3, 'workload.started', { lease_epoch: 9 }), event(4, 'receipt.rejected', { reason: 'wrong lease epoch' })];

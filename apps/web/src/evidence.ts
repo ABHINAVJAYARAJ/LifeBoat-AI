@@ -21,6 +21,10 @@ export function receiptEpochs(snapshot: Snapshot | null, events: RunEvent[]) {
   const agreement = snapshot?.agreement;
   const terms = agreement?.terms;
   const relevant = events.filter(event => event.run_id === snapshot?.run_id && event.seq <= snapshot.latest_seq);
+  // A snapshot can arrive before its events, and the retained tape is bounded.
+  // Only a contiguous sequence from creation through its watermark can support absence.
+  const historyComplete = relevant[0]?.seq === 1 && relevant.length === snapshot?.latest_seq &&
+    relevant.every((event, index) => event.seq === index + 1);
   const leases = relevant.filter(event => ['swap.committed', 'workload.started'].includes(event.type) &&
     epoch(event.payload.lease_epoch) !== null);
   const lease = leases.at(-1) ?? null;
@@ -36,6 +40,7 @@ export function receiptEpochs(snapshot: Snapshot | null, events: RunEvent[]) {
   const receiptLease = leaseAtReceipt ? epoch(leaseAtReceipt.payload.lease_epoch) : null;
   const rejection = relevant.filter(event => event.type === 'receipt.rejected').at(-1) ?? null;
   return { seller: epoch(terms?.current_slot_epoch), buyer: lease ? epoch(lease.payload.lease_epoch) : null,
+    historyComplete, buyerObservation: lease ? 'Buyer lease observed' : historyComplete ? 'No buyer lease observed' : 'Buyer lease unknown',
     accepted: acceptedEpoch, matches: acceptedEpoch === null || receiptLease === null ? null : acceptedEpoch === receiptLease,
     lease, receipt: accepted, rejection,
     rejectionIsLatest: rejection !== null && (accepted === null || rejection.seq > accepted.seq) };
