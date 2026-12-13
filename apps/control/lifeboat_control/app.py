@@ -60,6 +60,14 @@ def _hex_sig(b64: str) -> str:
     return base64.b64decode(b64).hex()
 
 
+def _signing_key(b58: str) -> str:
+    """A key to put on file. One of small order would let anyone sign for its holder."""
+    key = _hex_key(b58)
+    if not wire.usable_public_key(key):
+        raise HTTPException(403, "not a usable Ed25519 public key")
+    return key
+
+
 def _unix(moment: datetime) -> int:
     if moment.tzinfo is None or moment.microsecond:
         raise HTTPException(422, "timestamps must be whole seconds with a UTC offset")
@@ -147,7 +155,7 @@ def create_app(db_path: str | Path | None = None, api_token: str | None = None, 
     @app.post("/parties", status_code=201, response_model=models.PartyRegister, dependencies=[Depends(admin)])
     def register_party(body: models.PartyRegister):
         try:
-            store.add_party(body.role, str(body.party_id), _hex_key(body.signer_id))
+            store.add_party(body.role, str(body.party_id), _signing_key(body.signer_id))
         except Conflict as exc:
             raise HTTPException(409, str(exc)) from exc
         return body
@@ -214,7 +222,7 @@ def create_app(db_path: str | Path | None = None, api_token: str | None = None, 
     @app.post("/providers", status_code=201, response_model=models.Provider, dependencies=[Depends(admin)])
     def register_provider(body: models.ProviderRegister):
         try:
-            store.add_provider(str(body.provider_id), _hex_key(body.signer_id))
+            store.add_provider(str(body.provider_id), _signing_key(body.signer_id))
         except Conflict as exc:
             raise HTTPException(409, str(exc)) from exc
         return {"provider_id": body.provider_id, "signer_id": body.signer_id, "provenance": "CONFIGURED"}
@@ -225,7 +233,7 @@ def create_app(db_path: str | Path | None = None, api_token: str | None = None, 
             "version": "1",
             "provider_id": str(grant.provider_id),
             "pool_id": str(grant.pool_id),
-            "worker_id": _hex_key(grant.worker_id),
+            "worker_id": _signing_key(grant.worker_id),
             "resource_class": RESOURCE_CLASS_CODE[grant.resource_class.value],
             "capacity": str(grant.capacity),
             "not_before": str(_unix(grant.not_before)),

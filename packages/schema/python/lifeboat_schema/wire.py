@@ -161,6 +161,14 @@ def _small_order(raw: bytes) -> bool:
     return point is None or _double(_double(_double(point))) == (0, 1)
 
 
+def usable_public_key(key_hex: str) -> bool:
+    """False for a key no honest party can hold: non-canonical or of small order."""
+    try:
+        return not _small_order(bytes.fromhex(key_hex))
+    except ValueError:
+        return False
+
+
 def verify(message: str, fields: Mapping[str, object], signature_hex: str) -> bool:
     """True only if the fields encode and the signature verifies under the signer field.
 

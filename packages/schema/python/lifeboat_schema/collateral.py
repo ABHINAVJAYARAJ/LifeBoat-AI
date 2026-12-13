@@ -62,7 +62,9 @@ def attribute(evidence: StepEvidence, *, now: int, dispute_window_secs: int, min
     if e.ack_occurred_at is not None and e.ack_occurred_at <= e.respond_by:
         if e.ack_submitted_at <= e.respond_by:
             return Cause.NONE
-        return Cause.DELAYED_SUBMISSION if e.ack_submitted_at <= closes else Cause.PROVIDER_DEFAULT
+        if e.ack_submitted_at <= closes:
+            return Cause.DELAYED_SUBMISSION
+        # Landed after the window: judged like a late answer, so the command must still have been deliverable.
     if e.command_signed_at is None or e.command_signed_at > e.respond_by - min_response_secs:
         return Cause.CONTROLLER_FAILURE  # no command, or one that left the provider too little time
     if e.command_anchored_at is None or e.command_anchored_at > e.respond_by - min_response_secs:

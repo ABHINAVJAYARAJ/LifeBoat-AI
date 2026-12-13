@@ -444,3 +444,48 @@ def test_reference_rule_accepts_the_golden_receipt_against_the_golden_terms():
         receipts.fail_over(moved, active + 1)
     other = {**TERMS, "verifier_id": pub(SELLER)}
     assert receipts.reject_reason(r, sig, terms=other, meter=MeterState(active), used_job_ids=(), now=now)
+
+
+def test_funding_needs_live_consent_and_the_signed_network(client, parties, monkeypatch):
+    f = terms_fields()
+    run_id = new_run(client).json()["run_id"]
+    ok(client, run_id, "offer.quoted", terms=terms_body(f))
+    soon = str(int(time.time()) + 50)
+    short = [
+        consent(f, role, key, party, expires_at=soon)
+        for role, key, party in (("buyer", BUYER, BUYER_ID), ("seller", SELLER, SELLER_ID))
+    ]
+    ok(client, run_id, "consent.accepted", consents=[*short, consents(f)[2]])
+    ok(client, run_id, "slot.future_locked")
+    chain = {"amount_base_units": "50000000", "tx_signature": "declared-not-verified"}
+    wrong = "devnet" if f["network_id"] == "0" else "local_validator"
+    assert send(client, run_id, "escrow.funded", detail={**chain, "settlement_mode": wrong}).status_code == 409
+    monkeypatch.setattr(time, "time", lambda: float(soon))  # still before the funding deadline
+    assert send(client, run_id, "escrow.funded", detail=FUND).status_code == 409
+
+
+def test_no_buyer_lease_after_the_handover_deadline(client, parties, monkeypatch):
+    f = terms_fields()
+    run_id = advance(client, f, "isolation.confirmed")
+    monkeypatch.setattr(time, "time", lambda: float(int(f["handover_deadline"]) + 1))
+    assert send(client, run_id, "swap.committed").status_code == 409
+    assert client.get(f"/runs/{run_id}", headers=AUTH).json()["state"] == "ISOLATION_CONFIRMED"
+
+
+def test_resume_must_name_the_verified_checkpoint(client, parties):
+    f = terms_fields()
+    run_id = advance(client, f, "workload.started")
+    ok(client, run_id, "delivery.accepted")
+    other = ack(f, "workload.resumed", subject_sha256="33" * 32)
+    assert send(client, run_id, "workload.resumed", ack=other).status_code == 409
+    ok(client, run_id, "workload.resumed", ack=ack(f, "workload.resumed"))
+
+
+def test_small_order_keys_cannot_be_put_on_file(client):
+    identity = b58((bytes([1]) + bytes(31)).hex())
+    body = {"role": "buyer", "party_id": BUYER_ID, "signer_id": identity}
+    assert client.post("/parties", headers=AUTH, json=body).status_code == 403
+    assert (
+        client.post("/providers", headers=AUTH, json={"provider_id": PROVIDER_ID, "signer_id": identity}).status_code
+        == 403
+    )

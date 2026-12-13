@@ -34,8 +34,10 @@ def test_acknowledgement_timing():
     assert cause(ack_occurred_at=T - 1, ack_submitted_at=T) is Cause.NONE
     # Signed in time, landed on-chain late but inside the window: nobody defaulted.
     assert cause(ack_occurred_at=T - 1, ack_submitted_at=T + WINDOW) is Cause.DELAYED_SUBMISSION
-    assert cause(ack_occurred_at=T - 1, ack_submitted_at=T + WINDOW + 1) is Cause.PROVIDER_DEFAULT
     delivered = {"command_signed_at": T - 60, "command_anchored_at": T - 40}
+    # Landed after the window: a default only if the command was deliverable (Assurance ASR-09).
+    assert cause(ack_occurred_at=T - 1, ack_submitted_at=T + WINDOW + 1) is Cause.CONTROLLER_FAILURE
+    assert cause(ack_occurred_at=T - 1, ack_submitted_at=T + WINDOW + 1, **delivered) is Cause.PROVIDER_DEFAULT
     assert cause(ack_occurred_at=T + 1, ack_submitted_at=T + 2, **delivered) is Cause.PROVIDER_DEFAULT
     with pytest.raises(TermsError):
         cause(ack_occurred_at=T)
@@ -117,3 +119,12 @@ def test_late_answer_to_a_late_or_missing_command_is_not_provider_default():
     assert cause(**late, command_signed_at=T - 60) is Cause.NETWORK_PARTITION
     assert cause(**late, command_signed_at=T - 60, command_anchored_at=T - MIN + 1) is Cause.NETWORK_PARTITION
     assert cause(**late, command_signed_at=T - 60, command_anchored_at=T - 40) is Cause.PROVIDER_DEFAULT
+
+
+def test_acknowledgement_landing_after_the_window_needs_a_deliverable_command():
+    """Assurance ASR-09: signed in time but landed after the window is a default only if the command was readable."""
+    late_landing = dict(ack_occurred_at=100, ack_submitted_at=500)
+    kwargs = dict(now=1000, dispute_window_secs=300, min_response_secs=10)
+    assert attribute(StepEvidence(100, **late_landing), **kwargs) is Cause.CONTROLLER_FAILURE
+    assert attribute(StepEvidence(100, 50, None, **late_landing), **kwargs) is Cause.NETWORK_PARTITION
+    assert attribute(StepEvidence(100, 50, 50, **late_landing), **kwargs) is Cause.PROVIDER_DEFAULT
