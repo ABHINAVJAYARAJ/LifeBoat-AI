@@ -130,6 +130,7 @@ Deployed on 2026-12-13 after Abhinav funded the deployer and approved it. No mai
 - Programme: [`DLJakY5aPt25HH2PZorWzYVLACr7cx1VFYFfSQaQte5H`](https://explorer.solana.com/address/DLJakY5aPt25HH2PZorWzYVLACr7cx1VFYFfSQaQte5H?cluster=devnet), 418,040 bytes, built by `make build-chain-devnet` from the programme source reviewed at `d55a9d6`.
 - Deploy transaction: [`34TY9aZs…h2LD4`](https://explorer.solana.com/tx/34TY9aZsDCrhPBRpBsEWWFpa8eGmeAMeEn9R9LfPQX4dfNLXJFSeFfAXoE3pcFZKuAM4ATjZrbBH89hYGyMh2LD4?cluster=devnet).
 - Deployer and upgrade authority: `AEoZm1c3T9SkbejXhgXSHy37Bthc1uDjwqoyitnFDWH7` (keypair held outside the repository).
+- Fee wallet: the lifecycle runs below set it to a key generated for those runs. After them it was set to the controller's Devnet payer `8bwhBeSRzi3vXTZKDAQgzcRq2L1ZCW4s3ZZkbNc9oAxw` ([`configure`](https://explorer.solana.com/tx/4FogqrV8Gywu5LRcwbDRDUAwiXbtdTUHURZKau3iKp5r8MEGDKkKUrv9NFGNAtHBH76uFE8HqEZ4zzTB4UcgiPzN?cluster=devnet)), which the deployer also sent 0.5 Devnet SOL for fees and rent. Running `scripts/devnet_lifecycle.py` again would change the fee wallet again.
 
 `scripts/devnet_lifecycle.py` then ran the same unbonded and bonded lifecycle as `tests/chain/test_evidence.py` against that deployment. It refuses any cluster whose genesis hash is not Devnet's. Every lifecycle step's signature, status (all `finalized` and successful), Explorer link and the token balances the cluster reported are in `docs/evidence/escrow-devnet.json`.
 
