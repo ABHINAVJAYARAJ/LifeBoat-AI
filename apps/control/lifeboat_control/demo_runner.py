@@ -235,12 +235,13 @@ def _negotiate_demo_quote(
         end=2400,
         opportunity=8_000_000,
     )
+    spot_rate = max(60_000, 60_000_000 // int(terms["max_units"]))
     spot_q = _signed_quote(
         Route.SPOT,
         owner=provider_uuid,
         slot_id=uuid4(),
         lease_epoch=1,
-        rate=60_000,
+        rate=spot_rate,
         start=0,
         end=2400,
     )
