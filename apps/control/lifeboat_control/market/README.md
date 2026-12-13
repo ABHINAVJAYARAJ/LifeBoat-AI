@@ -10,7 +10,8 @@ transfer funds, attest hardware, infer provider fault, or claim that configured/
    Publish only quotes for provisioned slots; no external quote adapter is wired. Feed `Market.inventory(now)`
    to `routing.candidates` and `best_route`. The exact search ranks total incremental economic cost, then cash,
    earliest start and stable offer IDs. Expected accepted units are conservatively the authorised cap for a
-   hold. Prepaid capacity is represented by a zero incremental rate; opportunity costs are separate from cash.
+   hold. The buyer's spending cap constrains cash only; a feasible direct alternative, when present, bounds
+   the flex route's economic score. Prepaid capacity has a zero incremental rate, not zero opportunity cost.
 3. Draft shared `Terms` with the selected slot IDs and epochs and `policy.workload_hash` for each workload.
    Derive the shared `terms_hash` and collect buyer, seller and provider shared `Consent` signatures; additionally
    collect the buyer and seller market-only `Policy` signatures over their limits and that same hash. Use
@@ -20,11 +21,13 @@ transfer funds, attest hardware, infer provider fault, or claim that configured/
    safe to recycle without reconciliation.
 4. After verified interruption, delivery and optional resumption, use `finance.project_settlement` to project
    the separated escrow and collateral waterfalls. Pass funding only when the chain adapter verifies the full
-   bond for the signed terms. Pass an attributable provider default only from independent validated evidence;
-   unknown, controller, network and delayed submission produce no claims. Replacement rate must come from the
-   verified replacement actually used. Late seller claims here use known verified resumption time, not absence
-   of an acknowledgement. Defaults are configurable 25/20/5/1 tokens at six decimals; no premium. No transfer
-   is submitted by this program.
+   bond for the signed terms. Pass separately verified `handover_evidence` and `resume_evidence` with chain
+   time (`now`, Unix seconds). The caller authenticates and binds evidence to the agreement and step;
+   the market attributes each step using the signed `min_response_secs` and dispute window. A missing
+   acknowledgement alone does not establish default. A handover default can reimburse the buyer, including
+   a replacement rate from the verified replacement actually used; a resumption default can also compensate
+   the seller. Late compensation uses verified resumption time and signed `late_rate_base_units`. The demo
+   terms are 25/20/5/1 tokens at six decimals with no premium. No transfer is submitted by this program.
 
 ## Evidence and scope
 
@@ -44,7 +47,6 @@ transfer funds, attest hardware, infer provider fault, or claim that configured/
   control database. Existing, spot and reserve are ranked as alternatives; only bilateral flex has a shared
   agreement/hold shape. There is no global multi-run budget; every agreement has its own signed cap.
 - Integration proposals, not shared contract changes: standardise the quote and policy codecs (or assign
-  shared wire layouts to express their additional signed fields), fix workload commitment semantics across the
-  principals, and bind the late-resumption rate in a future Terms revision. Until then the agreed rate must be
-  pinned by the local deployment and the projections are not enforceable. No funded-validator evidence, worker,
-  SSE, default adjudication, lease transition, or calibrated end-to-end deadline evidence in this lane.
+  shared wire layouts to express their additional signed fields) and agree on workload commitment semantics.
+  The projections do not enforce or submit claims. No funded-validator evidence, worker, SSE, on-chain default
+  adjudication, lease transition, or calibrated end-to-end deadline evidence in this lane.
