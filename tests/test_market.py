@@ -111,6 +111,7 @@ def draft(
         future_slot_epoch=future.offer.lease_epoch,
         mint=KEY,
         verifier_id=KEY,
+        controller_id=KEY,
         buyer_workload_sha256=workload_hash(buyer),
         seller_workload_sha256=workload_hash(seller),
         escrow_base_units="50000000",
@@ -200,6 +201,7 @@ def book(tmp_path):
         program_id=KEY,
         mint=KEY,
         verifier_id=KEY,
+        controller_id=KEY,
     )
     market = Market(path, **config)
     for q in (current, future, spot):

@@ -294,6 +294,11 @@
           "title": "Buyer Workload Sha256",
           "type": "string"
         },
+        "controller_id": {
+          "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$",
+          "title": "Controller Id",
+          "type": "string"
+        },
         "current_slot_epoch": {
           "maximum": 9007199254740991,
           "minimum": 0,
@@ -447,6 +452,7 @@
         "future_slot_epoch",
         "mint",
         "verifier_id",
+        "controller_id",
         "buyer_workload_sha256",
         "seller_workload_sha256",
         "escrow_base_units",

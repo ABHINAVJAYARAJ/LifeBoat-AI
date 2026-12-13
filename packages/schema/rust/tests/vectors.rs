@@ -139,7 +139,7 @@ fn message_lengths() {
     let layouts = load("../layouts.json");
     let doc = load("../vectors/wire_v1.json");
     for (message, length) in [
-        ("terms", 412),
+        ("terms", 444),
         ("receipt", 302),
         ("consent", 127),
         ("ack", 180),

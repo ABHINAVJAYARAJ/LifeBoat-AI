@@ -51,7 +51,7 @@ def terms_fields(agreement="agreement", bonded=False, **changes):
 
 def terms_body(f):
     body = dict(f)
-    for name in ("program_id", "mint", "verifier_id"):
+    for name in ("program_id", "mint", "verifier_id", "controller_id"):
         body[name] = b58(f[name])
     for name in ("funding_deadline", "handover_deadline", "resume_deadline", "expires_at"):
         body[name] = iso(int(f[name]))

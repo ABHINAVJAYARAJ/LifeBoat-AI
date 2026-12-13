@@ -8,9 +8,12 @@ escrow program implements it in G3. See docs/completion-guarantee.md.
 
 from __future__ import annotations
 
+import hashlib
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
 
+from . import wire
 from .settlement import MAX_BASE_UNITS, MAX_RATE, MAX_UNITS, TermsError
 
 LATE_PERIOD_SECS = 60
@@ -24,6 +27,26 @@ class Cause(str, Enum):
     NETWORK_PARTITION = "NETWORK_PARTITION"
     DELAYED_SUBMISSION = "DELAYED_SUBMISSION"
     UNATTRIBUTED = "UNATTRIBUTED"  # silent provider with no proof it was reachable
+
+
+class Verdict(str, Enum):
+    """What an attributed step does to the bond."""
+
+    RELEASE = "RELEASE"  # the provider is not at fault for this step
+    SLASH = "SLASH"  # proven default: the step opens a capped claim
+    DISPUTED = "DISPUTED"  # fault cannot be established: the bond is held, neither returned nor paid
+    PENDING = "PENDING"  # the dispute window is still open
+
+
+VERDICT = {
+    Cause.NONE: Verdict.RELEASE,
+    Cause.DELAYED_SUBMISSION: Verdict.RELEASE,
+    Cause.CONTROLLER_FAILURE: Verdict.RELEASE,
+    Cause.NETWORK_PARTITION: Verdict.RELEASE,
+    Cause.PROVIDER_DEFAULT: Verdict.SLASH,
+    Cause.UNATTRIBUTED: Verdict.DISPUTED,
+    Cause.PENDING: Verdict.PENDING,
+}
 
 
 @dataclass(frozen=True)
@@ -78,6 +101,104 @@ def attribute(evidence: StepEvidence, *, now: int, dispute_window_secs: int, min
     return Cause.PROVIDER_DEFAULT if reachable else Cause.UNATTRIBUTED
 
 
+def command_reject_reason(command: Mapping[str, str], signature_hex: str, *, terms: Mapping[str, str]) -> str | None:
+    """Why a command does not count for this agreement, or None if it does.
+
+    Only the controller key bound into the immutable terms can issue a command a
+    provider is answerable for; any other signer is a forged command.
+    """
+    if command.get("signer_id") != terms["controller_id"]:
+        return "not signed by the controller named in the terms"
+    if not wire.verify("command", command, signature_hex):
+        return "signature invalid"
+    if command["network_id"] != terms["network_id"] or command["agreement_id"] != terms["agreement_id"]:
+        return "names a different network or agreement"
+    if command["terms_hash"] != wire.digest("terms", terms):
+        return "names different terms"
+    slots = {
+        (terms["current_slot_id"], int(terms["current_slot_epoch"])),
+        (terms["future_slot_id"], int(terms["future_slot_epoch"])),
+    }
+    if (command["slot_id"], int(command["lease_epoch"])) not in slots:
+        return "names a slot or epoch outside the terms"
+    if not int(command["issued_at"]) < int(command["respond_by"]) <= int(terms["expires_at"]):
+        return "response deadline is not after the issue time and within the terms"
+    return None
+
+
+@dataclass(frozen=True)
+class Answer:
+    """An acknowledgement of a command and when the controller or chain first observed it."""
+
+    fields: Mapping[str, str]
+    signature_hex: str
+    observed_at: int
+
+
+def step_evidence(
+    command: Mapping[str, str] | None,
+    command_signature_hex: str | None,
+    *,
+    terms: Mapping[str, str],
+    anchored_at: int | None,
+    answer: Answer | None = None,
+    answer_signer_id: str | None = None,
+    provider_seen_at: int | None = None,
+) -> StepEvidence:
+    """Build attribution evidence from signed messages only.
+
+    A command that fails `command_reject_reason` is treated as never issued, so
+    it can only lead to CONTROLLER_FAILURE. An answer counts only if it is
+    signed by `answer_signer_id` (the key on file for the answering role), names
+    this command and these terms, and is not dated before the command was issued
+    or after it was observed: a backdated answer is no answer.
+    """
+    if (
+        command is None
+        or command_signature_hex is None
+        or command_reject_reason(command, command_signature_hex, terms=terms)
+    ):
+        named = command is not None and str(command.get("respond_by", "")).isdigit()
+        respond_by = int(command["respond_by"]) if named else int(terms["expires_at"])
+        return StepEvidence(respond_by, provider_seen_at=provider_seen_at)
+    occurred = submitted = None
+    if answer is not None:
+        a = answer.fields
+        genuine = (
+            answer_signer_id is not None
+            and a.get("signer_id") == answer_signer_id
+            and wire.verify("ack", a, answer.signature_hex)
+            and a["command_id"] == command["command_id"]
+            and a["agreement_id"] == command["agreement_id"]
+            and a["terms_hash"] == command["terms_hash"]
+            and a["kind"] == command["kind"]
+            and int(command["issued_at"]) <= int(a["occurred_at"]) <= answer.observed_at
+        )
+        if genuine:
+            occurred, submitted = int(a["occurred_at"]), answer.observed_at
+    return StepEvidence(
+        int(command["respond_by"]),
+        command_signed_at=int(command["issued_at"]),
+        command_anchored_at=anchored_at,
+        ack_occurred_at=occurred,
+        ack_submitted_at=submitted,
+        provider_seen_at=provider_seen_at,
+    )
+
+
+def claim_id(terms_hash: str, command_id: str) -> str:
+    """One claim per commanded step of one agreement."""
+    return hashlib.sha256(f"LIFEBOAT_CLAIM_V1:{terms_hash}:{command_id}".encode()).hexdigest()
+
+
+def open_claim(claimed: frozenset[str], terms_hash: str, command_id: str) -> frozenset[str]:
+    """Record a claim; a second claim on the same step is refused."""
+    cid = claim_id(terms_hash, command_id)
+    if cid in claimed:
+        raise TermsError("this step has already been claimed")
+    return claimed | {cid}
+
+
 @dataclass(frozen=True)
 class BondTerms:
     bond: int
@@ -98,10 +219,11 @@ class BondSettlement:
     buyer: int
     seller: int
     returned: int
+    held: int = 0  # locked while a step is DISPUTED; released only by the dispute path
 
     @property
     def total(self) -> int:
-        return self.buyer + self.seller + self.returned
+        return self.buyer + self.seller + self.returned + self.held
 
 
 def settle_bond(
@@ -118,6 +240,8 @@ def settle_bond(
 ) -> BondSettlement:
     """Split a provider bond. Only Cause.PROVIDER_DEFAULT on a step opens a claim.
 
+    A step whose fault cannot be established (Cause.UNATTRIBUTED) keeps the rest of
+    the bond held: it is neither confiscated nor returned until the dispute is resolved.
     An unfunded bond pays nothing and returns nothing: the agreement has no collateral.
     """
     terms.validate()
@@ -137,4 +261,7 @@ def settle_bond(
     if resume is Cause.PROVIDER_DEFAULT:
         periods = -(-late_secs // LATE_PERIOD_SECS)
         seller = min(periods * terms.late_rate, terms.seller_cap)
-    return BondSettlement(buyer, seller, terms.bond - buyer - seller)
+    rest = terms.bond - buyer - seller
+    if Verdict.DISPUTED in (VERDICT[handover], VERDICT[resume]):
+        return BondSettlement(buyer, seller, 0, rest)
+    return BondSettlement(buyer, seller, rest)
