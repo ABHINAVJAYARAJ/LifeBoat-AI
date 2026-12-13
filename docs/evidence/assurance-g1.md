@@ -113,6 +113,14 @@ Residual: the guarantee is only as strong as signature verification, see ASR-01.
 
 `settle_bond(handover=Cause.PENDING)` returns the whole bond to the provider; `tests/test_collateral.py::test_only_provider_default_opens_a_claim` asserts this. If settlement runs before the window closes, the claim the window later establishes has nothing to draw on. `test_the_bond_is_not_released_while_a_step_is_still_pending`. Remediation: refuse to settle a bond while any step is `PENDING`.
 
+### ASR-16 (P1 for G3, open): the signed terms bind no controller key (Option A, approved by Abhinav 2026-12-13)
+
+- Component: `packages/schema/layouts.json` (`terms`), golden vectors, Rust and TypeScript references, `collateral.attribute`. Owner: Principal, Blockchain.
+- `terms` carries no controller public key, so `terms_hash` does not say whose signature makes a `command` valid. `wire.verify` only checks a message against the key the message names itself: a `command` signed by the buyer, the provider or any stranger verifies.
+- Reproduction: `tests/assurance/test_slashing_adversarial.py::test_repository_terms_layout_binds_the_controller_key` (strict xfail on main).
+- Acceptance for the contracts PR, in `tests/assurance/slashing_rules.py` (reference model) and `test_slashing_adversarial.py`: 27 forged commands (`FORGED_COMMANDS`), 15 forged acknowledgements (`FORGED_ACKS`), backdating, duplicate claim and claim/return race, controller and chain outage, and three undeterminable-fault scenarios that stay `DISPUTED` with the bond locked. Slashable exactly when: command signed by the terms' controller key and anchored at least `min_response_secs` of reachable chain time before `respond_by`; no acknowledgement landed on-chain by the end of the dispute window; window expired; no chain outage in the window.
+- Choices the model makes that the approved wording leaves open, to be confirmed in the contracts PR: an acknowledgement that lands late but inside the window is `DISPUTED`, not slashable (the rule slashes silence, not lateness); a `DISPUTED` bond stays locked with no timeout, so an arbitration or expiry path is still needed; chain outages are an input, and who attests them is unspecified.
+
 ### ASR-10 (P1, open, specified but not implemented): receipt acceptance across a lease-epoch change (decision 5)
 
 - Component: Compute verifier and escrow program (neither exists). Owner: Compute, Blockchain; rule owned by the Principal.
@@ -137,6 +145,7 @@ Floats, large integers and non-ASCII keys serialise differently in other languag
 - The settlement differential covers u64 inputs. Python and Rust agreeing does not prove the on-chain program will.
 - The Ed25519 cases cover the identity, an order-two key, a non-canonical identity encoding and `S + L`; not all eight small-order points and not mixed-order keys.
 - Default attribution is tested on a discrete time grid around one deadline, against a Python reference only; there are no commands, anchoring or claims on any chain.
+- `test_slashing_adversarial.py` tests a reference model written by Assurance, apart from the two tests named `test_repository_*`. It shows the Option A rule set is consistent and refuses the listed attacks; no controller, schema or escrow program implements it yet.
 - In CI the differential tests need `cargo` and Node >= 22.18 in the Python job; without them they are skipped, not passed.
 
 ## Integration instructions
