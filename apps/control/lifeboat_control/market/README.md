@@ -85,7 +85,7 @@ The prototype has no agent-owned keys and never lets an LLM sign, reserve capaci
 - **Configuration (`market/featherless.py`)**: `FeatherlessConfig.from_env()` reads `FEATHERLESS_API_KEY` from the
   process environment only (never hardcoded, logged, or included in `repr` or event payloads). Optional overrides:
   `FEATHERLESS_BASE_URL` (default `https://api.featherless.ai/v1`; `https://` or localhost `http://` only),
-  `FEATHERLESS_MODEL` (default `meta-llama/Meta-Llama-3.1-8B-Instruct`), and `FEATHERLESS_TIMEOUT_SECS` (default `10.0`).
+  `FEATHERLESS_MODEL` (default `google/gemma-4-E4B-it`), and `FEATHERLESS_TIMEOUT_SECS` (default `10.0`).
 - **Deterministic policy gating & NOT LIVE fallback**: `FeatherlessNegotiator` sends only the read-only `Round` of
   pre-validated `SignedTier` hashes/prices and treats every model reply as untrusted data. Any unapproved hash,
   malformed JSON, reservation-price breach, or network/timeout error falls back to `DeterministicFallback` and sets

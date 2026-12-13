@@ -19,7 +19,7 @@ from lifeboat_schema import models
 
 from .. import orchestrator
 from ..store import Store
-from .featherless import FeatherlessConfig, FeatherlessNegotiator, Transport
+from .featherless import FallbackLatch, FeatherlessConfig, FeatherlessNegotiator, Transport
 from .inventory import Market
 from .negotiation import NegotiationResult, Negotiator, SignedTier, negotiate
 from .policy import MarketError, utc
@@ -70,16 +70,19 @@ def quote_and_negotiate(
     """
     cfg = FeatherlessConfig.from_env() if featherless_config is None else featherless_config
     if buyer_agent is None and seller_agent is None:
+        latch = FallbackLatch()
         buyer_agent = FeatherlessNegotiator(
             role="buyer",
             config=cfg,
             reservation_price_base_units=buyer_reservation_price_base_units,
             transport=transport,
+            fallback_latch=latch,
         )
         seller_agent = FeatherlessNegotiator(
             role="seller",
             config=cfg,
             transport=transport,
+            fallback_latch=latch,
         )
 
     result = negotiate(

@@ -22,7 +22,7 @@ from .negotiation import FALLBACK_LABEL, DeterministicFallback, Proposal, Round
 from .policy import MarketError
 
 DEFAULT_BASE_URL = "https://api.featherless.ai/v1"
-DEFAULT_MODEL = "meta-llama/Meta-Llama-3.1-8B-Instruct"
+DEFAULT_MODEL = "google/gemma-4-E4B-it"
 DEFAULT_TIMEOUT_SECS = 10.0
 MIN_TIMEOUT_SECS = 0.1
 MAX_TIMEOUT_SECS = 30.0
@@ -105,6 +105,13 @@ class FeatherlessConfig:
         )
 
 
+@dataclass
+class FallbackLatch:
+    """Shared per-negotiation circuit breaker so later rounds skip API calls after any failure."""
+
+    reason: str | None = None
+
+
 class FeatherlessNegotiator:
     """Bounded Featherless negotiator gated by deterministic policy validation.
 
@@ -121,6 +128,7 @@ class FeatherlessNegotiator:
         config: FeatherlessConfig | None = None,
         reservation_price_base_units: int | None = None,
         transport: Transport | None = None,
+        fallback_latch: FallbackLatch | None = None,
     ):
         if role not in ("buyer", "seller"):
             raise MarketError("role must be 'buyer' or 'seller'")
@@ -131,6 +139,7 @@ class FeatherlessNegotiator:
         self._live_rounds = 0
         self._used_fallback = False
         self._fallback_reason: str | None = None if self.config.configured else "FEATHERLESS_API_KEY unset"
+        self._latch = FallbackLatch() if fallback_latch is None else fallback_latch
 
     @property
     def live(self) -> bool:
@@ -149,7 +158,10 @@ class FeatherlessNegotiator:
 
     def _fallback_propose(self, round_: Round, reason: str) -> Proposal | None:
         self._used_fallback = True
-        self._fallback_reason = reason
+        if self._fallback_reason is None:
+            self._fallback_reason = reason
+        if self._latch.reason is None:
+            self._latch.reason = reason
         return self._fallback.propose(round_)
 
     def _request_payload(self, round_: Round) -> bytes:
@@ -235,6 +247,8 @@ class FeatherlessNegotiator:
     def propose(self, round_: Round) -> Proposal | None:
         if not self.config.configured:
             return self._fallback_propose(round_, "FEATHERLESS_API_KEY unset")
+        if self._used_fallback or self._latch.reason is not None:
+            return self._fallback_propose(round_, self._latch.reason or self._fallback_reason or "featherless fallback")
 
         url = f"{self.config.base_url}/chat/completions"
         headers = {
@@ -244,6 +258,14 @@ class FeatherlessNegotiator:
         }
         try:
             raw = self._transport(url, headers, self._request_payload(round_), self.config.timeout_secs)
+        except urllib.error.HTTPError as exc:
+            if exc.code in {301, 302, 303, 307, 308}:
+                reason = f"featherless redirect blocked ({exc.code})"
+            elif exc.code == 403:
+                reason = "featherless http 403 forbidden"
+            else:
+                reason = f"featherless http {exc.code}"
+            return self._fallback_propose(round_, reason)
         except (urllib.error.URLError, TimeoutError, OSError, RuntimeError, ValueError):
             return self._fallback_propose(round_, "featherless unreachable")
 

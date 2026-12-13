@@ -220,7 +220,10 @@ def test_featherless_config_reads_env_and_never_exposes_key_in_repr():
     secret = "fl_test_super_secret_key_999"
     cfg = FeatherlessConfig.from_env({"FEATHERLESS_API_KEY": f"  {secret}  "})
     assert cfg.configured
+    assert cfg.model == "google/gemma-4-E4B-it"
     assert secret not in repr(cfg)
+    override = FeatherlessConfig.from_env({"FEATHERLESS_API_KEY": secret, "FEATHERLESS_MODEL": "custom/model"})
+    assert override.model == "custom/model"
 
     with pytest.raises(MarketError, match="FEATHERLESS_BASE_URL"):
         FeatherlessConfig.from_env({"FEATHERLESS_BASE_URL": "file:///etc/passwd"})
@@ -276,7 +279,11 @@ def test_featherless_unreachable_falls_back_cleanly_without_leaking_key(market_f
     secret = "fl_secret_never_leak_12345"
     cfg = FeatherlessConfig.from_env({"FEATHERLESS_API_KEY": secret})
 
+    calls = 0
+
     def broken_transport(url, headers, body, timeout):
+        nonlocal calls
+        calls += 1
         assert headers["Authorization"] == f"Bearer {secret}"
         raise urllib.error.URLError("connection refused")
 
@@ -291,10 +298,43 @@ def test_featherless_unreachable_falls_back_cleanly_without_leaking_key(market_f
         featherless_config=cfg,
         transport=broken_transport,
     )
+    assert calls == 1
     assert result.accepted and not result.live
     assert result.negotiation.mode == "NOT LIVE / deterministic fallback (featherless unreachable)"
     assert secret not in result.negotiation.mode
     assert secret not in json.dumps(result.evidence.detail)
+
+
+def test_featherless_http_403_distinguished_from_unreachable_and_short_circuits(market_fixture):
+    now, market, current, future, buyer, seller = market_fixture
+    run_id = UUID(int=70022)
+    tiers = [
+        _draft_tier(now, run_id, 71012, current, future, seller_comp=price)
+        for price in (10_000_000, 15_000_000, 20_000_000)
+    ]
+    cfg = FeatherlessConfig.from_env({"FEATHERLESS_API_KEY": "fl_test_403_key"})
+    calls = 0
+
+    def forbidden_transport(url, headers, body, timeout):
+        nonlocal calls
+        calls += 1
+        raise urllib.error.HTTPError(url, 403, "model_gated_needs_oauth", hdrs=None, fp=None)
+
+    result = quote_and_negotiate(
+        market,
+        tiers,
+        buyer=buyer,
+        seller=seller,
+        current_offer_id=current.offer.offer_id,
+        future_offer_id=future.offer.offer_id,
+        clock=lambda: now,
+        featherless_config=cfg,
+        transport=forbidden_transport,
+    )
+    assert calls == 1
+    assert result.accepted and not result.live
+    assert result.negotiation.mode == "NOT LIVE / deterministic fallback (featherless http 403 forbidden)"
+    assert "unreachable" not in result.negotiation.mode
 
 
 def test_featherless_default_transport_refuses_redirects(market_fixture):
@@ -367,7 +407,7 @@ def test_featherless_default_transport_refuses_redirects(market_fixture):
 
     assert leaked_headers == []
     assert result.accepted and not result.live
-    assert result.negotiation.mode == "NOT LIVE / deterministic fallback (featherless unreachable)"
+    assert result.negotiation.mode == "NOT LIVE / deterministic fallback (featherless redirect blocked (307))"
 
 
 @pytest.mark.parametrize(
