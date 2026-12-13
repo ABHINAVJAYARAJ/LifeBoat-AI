@@ -82,9 +82,6 @@ def test_a_provider_is_never_in_default_for_a_command_it_could_not_act_on():
     assert wrong == []
 
 
-@finding(
-    "ASR-09", "a late acknowledgement is PROVIDER_DEFAULT even when the command was late, absent or never anchored"
-)
 def test_command_issued_one_second_before_the_deadline():
     """The concrete case: the controller asks at t=99 for t=100, the provider answers at t=101."""
     late_command = StepEvidence(
@@ -109,7 +106,6 @@ def test_a_backdated_acknowledgement_does_not_clear_a_late_provider():
     assert cause(backdated, 200) is not Cause.DELAYED_SUBMISSION
 
 
-@finding("ASR-15", "settle_bond returns the whole bond while attribution is still PENDING")
 def test_the_bond_is_not_released_while_a_step_is_still_pending():
     """Once returned, the bond cannot pay the claim that the closing window may establish."""
     terms = BondTerms(bond=25_000_000, buyer_cap=20_000_000, seller_cap=5_000_000, late_rate=1_000_000)

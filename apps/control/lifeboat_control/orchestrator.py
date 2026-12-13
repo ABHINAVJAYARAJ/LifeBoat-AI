@@ -261,10 +261,14 @@ def _ack(db, run, ev: models.Evidence):
     }
     if not wire.verify("ack", fields, _sig(a.signature)):
         raise Refused(403, "acknowledgement signature invalid")
-    if occurred > int(time.time()) + CLOCK_SKEW_SECS:
+    observed = int(time.time())
+    if occurred > observed + CLOCK_SKEW_SECS:
         raise Refused(409, "acknowledgement is dated in the future")
+    # Deadlines are judged on when the controller received the acknowledgement, never on the
+    # signer's own clock alone: a late party cannot clear itself by backdating.
+    effective = max(occurred, observed)
     _once(db, run["run_id"], "command", str(a.command_id))
-    payload = {"ack": a.model_dump(mode="json")}
+    payload = {"ack": a.model_dump(mode="json"), "observed_at": observed}
     if resume:
         row = db.execute(
             "SELECT payload FROM events WHERE run_id=? AND type='checkpoint.verified' ORDER BY seq DESC LIMIT 1",
@@ -272,11 +276,32 @@ def _ack(db, run, ev: models.Evidence):
         ).fetchone()
         if not row or json.loads(row["payload"])["ack"]["subject_sha256"] != a.subject_sha256:
             raise Refused(409, "resume acknowledgement does not name the verified checkpoint")
-        payload["within_resume_deadline"] = occurred <= int(terms["resume_deadline"])
-        db.execute("UPDATE agreements SET resumed_at=? WHERE run_id=?", (occurred, run["run_id"]))
+        stopped = db.execute(
+            "SELECT payload FROM events WHERE run_id=? AND type IN ('workload.interrupted','lease.revoked') "
+            "ORDER BY seq LIMIT 1",
+            (run["run_id"],),
+        ).fetchone()
+        if not stopped or occurred + CLOCK_SKEW_SECS < json.loads(stopped["payload"])["observed_at"]:
+            raise Refused(409, "resume acknowledgement is dated before the interruption")
+        payload["within_resume_deadline"] = effective <= int(terms["resume_deadline"])
+        db.execute("UPDATE agreements SET resumed_at=? WHERE run_id=?", (effective, run["run_id"]))
     elif kind in ("revoke", "isolation"):
-        payload["within_handover_deadline"] = occurred <= int(terms["handover_deadline"])
+        payload["within_handover_deadline"] = effective <= int(terms["handover_deadline"])
     return ev.type, role, "MEASURED", payload
+
+
+def provider_seen_at(events: list[dict]) -> int | None:
+    """Latest time the provider itself signed for in this run, for `StepEvidence.provider_seen_at`.
+
+    Only acknowledgements recorded with the provider role count: `_ack` verified them against the
+    provider's registered key. Worker acknowledgements and heartbeats prove nothing about the provider.
+    """
+    times = [
+        _unix(datetime.fromisoformat(e["payload"]["ack"]["occurred_at"].replace("Z", "+00:00")))
+        for e in events
+        if e["source"] == "provider" and "ack" in e["payload"] and e["payload"]["ack"]["role"] == "provider"
+    ]
+    return max(times, default=None)
 
 
 def _swap(db, run, ev: models.Evidence):

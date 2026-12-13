@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS runs (
   interrupted INTEGER NOT NULL DEFAULT 0,
   resumed INTEGER NOT NULL DEFAULT 0,
   checkpointed INTEGER NOT NULL DEFAULT 0,
+  isolated INTEGER NOT NULL DEFAULT 0,
   latest_seq INTEGER NOT NULL,
   created_at TEXT NOT NULL
 );
@@ -113,6 +114,9 @@ class Store:
         db = self._connect()
         try:
             db.executescript(SCHEMA)
+            # Databases created before the isolation guard: old runs count as not isolated.
+            if "isolated" not in {c["name"] for c in db.execute("PRAGMA table_info(runs)")}:
+                db.execute("ALTER TABLE runs ADD COLUMN isolated INTEGER NOT NULL DEFAULT 0")
         finally:
             db.close()
 
@@ -187,6 +191,7 @@ class Store:
                 bool(row["interrupted"]),
                 bool(row["resumed"]),
                 bool(row["checkpointed"]),
+                bool(row["isolated"]),
             )
             type_, source, provenance, payload = decide(db, dict(row))
             try:
@@ -195,8 +200,17 @@ class Store:
                 raise Conflict(str(exc)) from exc
             self._insert_event(db, run_id, nxt.seq, type_, source, provenance, payload)
             db.execute(
-                "UPDATE runs SET state=?, interrupted=?, resumed=?, checkpointed=?, latest_seq=? WHERE run_id=?",
-                (nxt.state.value, int(nxt.interrupted), int(nxt.resumed), int(nxt.checkpointed), nxt.seq, run_id),
+                "UPDATE runs SET state=?, interrupted=?, resumed=?, checkpointed=?, isolated=?, latest_seq=? "
+                "WHERE run_id=?",
+                (
+                    nxt.state.value,
+                    int(nxt.interrupted),
+                    int(nxt.resumed),
+                    int(nxt.checkpointed),
+                    int(nxt.isolated),
+                    nxt.seq,
+                    run_id,
+                ),
             )
             return nxt.seq, type_
 

@@ -3,6 +3,7 @@
 A receipt raises the payable amount only if every check here passes. The
 lease epoch must equal the epoch that is active for the buyer on the slot
 right now: an older epoch is a fenced worker, a newer one is not yet granted.
+The stream is contiguous: each receipt is the previous sequence and count plus one.
 After failover the active epoch rises and the cumulative count carries over.
 """
 
@@ -52,9 +53,12 @@ def reject_reason(
         return "lease epoch is not the active one"
     if int(r["sequence"]) <= meter.sequence:
         return "sequence is not newer than the last accepted receipt"
-    if not meter.accepted_units < int(r["cumulative_accepted_units"]) <= int(terms["max_units"]):
-        return "cumulative units do not increase or exceed the cap"
-    if int(r["issued_at"]) > now + clock_skew_secs or int(r["expires_at"]) <= now:
+    # One receipt accepts one job, so the stream is contiguous: no gaps and no batches.
+    if int(r["sequence"]) != meter.sequence + 1 or int(r["cumulative_accepted_units"]) != meter.accepted_units + 1:
+        return "sequence and cumulative units must each be the previous value plus one"
+    if int(r["cumulative_accepted_units"]) > int(terms["max_units"]):
+        return "cumulative units exceed the cap"
+    if int(r["issued_at"]) > now + clock_skew_secs or not int(r["issued_at"]) < int(r["expires_at"]) > now:
         return "expired or dated in the future"
     if int(r["expires_at"]) > int(terms["expires_at"]):
         return "outlives the agreement"

@@ -62,7 +62,8 @@ def violations(predicate) -> list[list[str]]:
 def test_state_space_is_fully_explored():
     states = {n[0].state for n in REACHABLE}
     assert states == set(State) | {None}
-    assert 40 < len(REACHABLE) < 400
+    # 40 configurations since the reducer refuses a buyer start without isolation or after resumption.
+    assert 30 < len(REACHABLE) < 400
 
 
 def test_flags_are_monotonic():

@@ -4,7 +4,9 @@ import time
 import uuid
 
 import pytest
+from lifeboat_control.orchestrator import provider_seen_at
 from lifeboat_schema import receipts, vectors, wire
+from lifeboat_schema.collateral import Cause, StepEvidence, attribute
 from lifeboat_schema.receipts import MeterState
 
 from .conftest import AUTH
@@ -218,6 +220,14 @@ def finish(client, run_id, f):
     return client.get(f"/runs/{run_id}", headers=AUTH).json()
 
 
+def deliver(client, run_id, f, upto, start=0, **changes):
+    """One receipt per accepted unit: the stream is contiguous."""
+    for n in range(start + 1, upto + 1):
+        out = ok(client, run_id, "receipt.accepted", receipt=receipt(f, n, n, **changes))
+        assert out["type"] == "receipt.accepted", out
+    return out
+
+
 def split(snapshot):
     ledger = snapshot["ledger"]
     names = ("provider_payable", "seller_payable", "fee_payable", "refund", "remaining_locked")
@@ -234,8 +244,7 @@ def split(snapshot):
 def test_lifecycle_over_the_api_settles_the_approved_split(client, parties, units, expected):
     f = terms_fields()
     run_id = advance(client, f, "workload.started")
-    assert ok(client, run_id, "receipt.accepted", receipt=receipt(f, units // 2, 1))["type"] == "receipt.accepted"
-    assert ok(client, run_id, "receipt.accepted", receipt=receipt(f, units, 2))["state"] == "BUYER_RUNNING"
+    assert deliver(client, run_id, f, units)["state"] == "BUYER_RUNNING"
     snapshot = finish(client, run_id, f)
     assert snapshot["state"] == "CLOSED" and snapshot["interrupted"] and snapshot["resumed"]
     assert split(snapshot) == expected and sum(expected) == 50_000_000
@@ -279,7 +288,7 @@ def test_abort_before_interruption_refunds_in_full(client, parties):
 def test_late_resumption_pays_no_platform_fee(client, parties, monkeypatch):
     f = terms_fields()
     run_id = advance(client, f, "workload.started")
-    ok(client, run_id, "receipt.accepted", receipt=receipt(f, 1000, 1))
+    deliver(client, run_id, f, 1000)
     ok(client, run_id, "delivery.accepted")
     late = int(f["resume_deadline"]) + 1
     monkeypatch.setattr(time, "time", lambda: float(late))
@@ -383,25 +392,30 @@ def test_receipt_rejections_never_raise_the_payable_amount(client, parties):
     ok(client, run_id, "workload.started")
     forged = send(client, run_id, "receipt.accepted", receipt=receipt(f, 1000, 1, key=SELLER))
     assert forged.status_code == 403
-    first = receipt(f, 300, 5)
+    first = receipt(f, 1, 1)
     ok(client, run_id, "receipt.accepted", receipt=first)
+    now = int(time.time())
     bad = [
         first,  # replay
-        receipt(f, 400, 5),  # stale sequence
-        receipt(f, 300, 6),  # no progress
-        receipt(f, 1001, 6),  # over the cap
-        receipt(f, 400, 6, job_id=first["job_id"]),  # duplicate job
-        receipt(f, 400, 6, lease_epoch=f["current_slot_epoch"]),  # the seller's fenced epoch
-        receipt(f, 400, 6, lease_epoch=str(int(f["current_slot_epoch"]) + 2)),  # an epoch not granted
-        receipt(f, 400, 6, provider_id=vectors.uid("x")),
-        receipt(f, 400, 6, slot_id=f["future_slot_id"]),
-        receipt(f, 400, 6, network_id="1"),
-        receipt(f, 400, 6, expires_at=str(int(time.time()) - 1)),
-        receipt(f, 400, 6, issued_at=str(int(time.time()) + 600), expires_at=str(int(time.time()) + 700)),
+        receipt(f, 2, 1),  # stale sequence
+        receipt(f, 1, 2),  # no progress
+        receipt(f, 3, 2),  # a batch: two units in one receipt
+        receipt(f, 2, 3),  # a gap in the sequence
+        receipt(f, 300, 300),  # skipping ahead
+        receipt(f, 2, 2, job_id=first["job_id"]),  # duplicate job
+        receipt(f, 2, 2, lease_epoch=f["current_slot_epoch"]),  # the seller's fenced epoch
+        receipt(f, 2, 2, lease_epoch=str(int(f["current_slot_epoch"]) + 2)),  # an epoch not granted
+        receipt(f, 2, 2, provider_id=vectors.uid("x")),
+        receipt(f, 2, 2, slot_id=f["future_slot_id"]),
+        receipt(f, 2, 2, network_id="1"),
+        receipt(f, 2, 2, expires_at=str(now - 1)),
+        receipt(f, 2, 2, issued_at=str(now + 600), expires_at=str(now + 700)),
+        receipt(f, 2, 2, issued_at=str(now + 20), expires_at=str(now + 10)),  # expires before it was issued
     ]
     for body in bad:
         out = ok(client, run_id, "receipt.accepted", receipt=body)
         assert out["type"] == "receipt.rejected" and out["reason"], body
+    deliver(client, run_id, f, 300, start=1)
     snapshot = finish(client, run_id, f)
     assert split(snapshot) == (3_600_000, 15_000_000, 900_000, 30_500_000, 0)
 
@@ -410,16 +424,15 @@ def test_failover_grants_a_higher_epoch_and_carries_the_count_over(client, parti
     f = terms_fields()
     run_id = advance(client, f, "workload.started")
     old, new = int(f["current_slot_epoch"]) + 1, int(f["current_slot_epoch"]) + 2
-    ok(client, run_id, "receipt.accepted", receipt=receipt(f, 400, 1))
+    deliver(client, run_id, f, 400)
     ok(client, run_id, "run.recovering")
-    assert send(client, run_id, "receipt.accepted", receipt=receipt(f, 500, 2)).status_code == 409
+    assert send(client, run_id, "receipt.accepted", receipt=receipt(f, 401, 401)).status_code == 409
     assert ok(client, run_id, "workload.started")["state"] == "BUYER_RUNNING"
-    stale = ok(client, run_id, "receipt.accepted", receipt=receipt(f, 500, 2, lease_epoch=str(old)))
+    stale = ok(client, run_id, "receipt.accepted", receipt=receipt(f, 401, 401, lease_epoch=str(old)))
     assert stale["type"] == "receipt.rejected" and "epoch" in stale["reason"]
-    reset = ok(client, run_id, "receipt.accepted", receipt=receipt(f, 300, 2, lease_epoch=str(new)))
+    reset = ok(client, run_id, "receipt.accepted", receipt=receipt(f, 1, 401, lease_epoch=str(new)))
     assert reset["type"] == "receipt.rejected"  # the count never restarts on the new lease
-    carried = ok(client, run_id, "receipt.accepted", receipt=receipt(f, 1000, 2, lease_epoch=str(new)))
-    assert carried["type"] == "receipt.accepted"
+    deliver(client, run_id, f, 1000, start=400, lease_epoch=str(new))
     assert split(finish(client, run_id, f)) == (12_000_000, 15_000_000, 3_000_000, 20_000_000, 0)
 
 
@@ -428,22 +441,61 @@ def test_reference_rule_accepts_the_golden_receipt_against_the_golden_terms():
     r, sig = receipt_case["fields"], receipt_case["signature_hex"]
     now = int(r["issued_at"])
 
-    def check(meter, used=(), at=now):
-        return receipts.reject_reason(r, sig, terms=TERMS, meter=meter, used_job_ids=used, now=at)
+    def check(meter, used=(), at=now, terms=TERMS):
+        return receipts.reject_reason(r, sig, terms=terms, meter=meter, used_job_ids=used, now=at)
 
     active = int(TERMS["current_slot_epoch"]) + 1
+    units, sequence = int(r["cumulative_accepted_units"]) - 1, int(r["sequence"]) - 1
+    before = MeterState(active, units, sequence)  # the ledger just before this receipt
     assert int(r["lease_epoch"]) == active  # terms epoch 7 is the seller's lease; the buyer's first lease is 8
-    assert check(MeterState(active)) is None
-    assert "epoch" in check(MeterState(active + 1))  # after failover the old epoch is fenced
-    assert "no buyer lease" in check(MeterState(active - 1))
-    assert check(MeterState(active), used=[r["job_id"]]) == "job was already accepted"
-    assert check(MeterState(active), at=int(r["expires_at"])) == "expired or dated in the future"
-    moved = receipts.fail_over(receipts.accept(MeterState(active), r), active + 1)
+    assert check(before) is None
+    assert "epoch" in check(MeterState(active + 1, units, sequence))  # after failover the old epoch is fenced
+    assert "no buyer lease" in check(MeterState(active - 1, units, sequence))
+    assert check(before, used=[r["job_id"]]) == "job was already accepted"
+    assert check(before, at=int(r["expires_at"])) == "expired or dated in the future"
+    # Contiguity: a gap or a batch is refused, and so is anything past the cap.
+    assert "plus one" in check(MeterState(active, units - 1, sequence))
+    assert "plus one" in check(MeterState(active, units, sequence - 1))
+    moved = receipts.fail_over(receipts.accept(before, r), active + 1)
     assert (moved.accepted_units, moved.sequence) == (int(r["cumulative_accepted_units"]), int(r["sequence"]))
     with pytest.raises(ValueError):
         receipts.fail_over(moved, active + 1)
     other = {**TERMS, "verifier_id": pub(SELLER)}
-    assert receipts.reject_reason(r, sig, terms=other, meter=MeterState(active), used_job_ids=(), now=now)
+    assert receipts.reject_reason(r, sig, terms=other, meter=before, used_job_ids=(), now=now)
+
+
+def test_backdated_acknowledgements_do_not_beat_a_deadline(client, parties, monkeypatch):
+    """Assurance ASR-11/ASR-14: timing is judged on when the controller received the acknowledgement."""
+    f = terms_fields()
+    run_id = advance(client, f, "workload.started")
+    deliver(client, run_id, f, 10)
+    ok(client, run_id, "delivery.accepted")
+    early = ack(f, "workload.resumed", occurred_at=str(int(time.time()) - 3600))
+    assert send(client, run_id, "workload.resumed", ack=early).status_code == 409  # dated before the interruption
+    deadline = int(f["resume_deadline"])
+    monkeypatch.setattr(time, "time", lambda: float(deadline + 1))
+    backdated = ok(client, run_id, "workload.resumed", ack=ack(f, "workload.resumed", occurred_at=str(deadline)))
+    assert backdated["state"] == "SELLER_RESUMED"
+    ok(client, run_id, "settlement.confirmed")
+    assert split(client.get(f"/runs/{run_id}", headers=AUTH).json()) == (120_000, 15_000_000, 0, 34_880_000, 0)
+
+
+def test_buyer_cannot_restart_without_isolation_or_after_the_seller_resumed(client, parties):
+    """Assurance ASR-05 and ASR-06, over the API."""
+    f = terms_fields()
+    run_id = advance(client, f, "lease.revoked")
+    ok(client, run_id, "run.recovering")
+    assert send(client, run_id, "workload.started").status_code == 409  # isolation never confirmed
+    g = terms_fields("second")
+    other = advance(client, g, "workload.started", run_key="idem-key-0002")
+    deliver(client, other, g, 5)
+    ok(client, other, "delivery.accepted")
+    ok(client, other, "workload.resumed", ack=ack(g, "workload.resumed"))
+    ok(client, other, "run.disputed")
+    ok(client, other, "run.recovering")
+    assert send(client, other, "workload.started").status_code == 409  # the seller is back on the slot
+    ok(client, other, "settlement.confirmed")
+    assert split(client.get(f"/runs/{other}", headers=AUTH).json()) == (60_000, 15_000_000, 15_000, 34_925_000, 0)
 
 
 def test_funding_needs_live_consent_and_the_signed_network(client, parties, monkeypatch):
@@ -489,3 +541,32 @@ def test_small_order_keys_cannot_be_put_on_file(client):
         client.post("/providers", headers=AUTH, json={"provider_id": PROVIDER_ID, "signer_id": identity}).status_code
         == 403
     )
+
+
+def test_reference_rule_refuses_a_receipt_past_the_cap():
+    f = terms_fields(max_units="3", escrow_base_units="50000000")
+    r = receipt_fields(f, 4, 4)
+    sig = wire.sign("receipt", r, VERIFIER)
+    meter = MeterState(int(f["current_slot_epoch"]) + 1, 3, 3)
+    reason = receipts.reject_reason(r, sig, terms=f, meter=meter, used_job_ids=(), now=int(time.time()))
+    assert reason == "cumulative units exceed the cap"
+
+
+def test_only_provider_signed_evidence_makes_a_silent_provider_reachable(client, parties):
+    """Assurance F3: a worker's messages do not prove the provider could read the chain."""
+    f = terms_fields()
+    run_id = advance(client, f, "workload.interrupted")  # worker acknowledgements only so far
+    events = lambda: client.app.state.store.events_after(run_id, 0)  # noqa: E731
+    assert provider_seen_at(events()) is None
+    respond_by = int(time.time()) + 20
+    command = dict(command_signed_at=respond_by - 90, command_anchored_at=respond_by - 80)
+
+    def cause():
+        evidence = StepEvidence(respond_by, **command, provider_seen_at=provider_seen_at(events()))
+        return attribute(evidence, now=respond_by + 301, dispute_window_secs=300, min_response_secs=10)
+
+    assert cause() is Cause.UNATTRIBUTED
+    revoke = ack(f, "lease.revoked")
+    ok(client, run_id, "lease.revoked", ack=revoke)  # signed by the provider's registered key
+    assert iso(provider_seen_at(events())) == revoke["occurred_at"]
+    assert cause() is Cause.PROVIDER_DEFAULT
