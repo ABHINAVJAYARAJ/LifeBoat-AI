@@ -4,7 +4,7 @@ import type { RunEvent, Snapshot } from './contracts.ts';
 export class HttpError extends Error {
   readonly status: number;
   constructor(status: number) {
-    super(status === 403 || status === 401 ? 'Read access denied. Check the run-scoped session token.' :
+    super(status === 403 || status === 401 ? 'Read access denied. Check the UI session token.' :
       status === 404 ? 'Run not found. Check its identifier.' :
       status === 501 ? 'This endpoint is not implemented by the connected controller.' : `Controller request failed (${status}).`);
     this.status = status;
