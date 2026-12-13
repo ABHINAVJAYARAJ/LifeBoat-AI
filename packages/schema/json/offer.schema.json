@@ -1,0 +1,102 @@
+{
+  "$defs": {
+    "ResourceClass": {
+      "enum": [
+        "cpu",
+        "gpu"
+      ],
+      "title": "ResourceClass",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "billing_unit": {
+      "const": "accepted_unit",
+      "title": "Billing Unit",
+      "type": "string"
+    },
+    "end_at": {
+      "format": "date-time",
+      "title": "End At",
+      "type": "string"
+    },
+    "expires_at": {
+      "format": "date-time",
+      "title": "Expires At",
+      "type": "string"
+    },
+    "lease_epoch": {
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "title": "Lease Epoch",
+      "type": "integer"
+    },
+    "offer_id": {
+      "format": "uuid",
+      "title": "Offer Id",
+      "type": "string"
+    },
+    "owner_id": {
+      "format": "uuid",
+      "title": "Owner Id",
+      "type": "string"
+    },
+    "provider_id": {
+      "format": "uuid",
+      "title": "Provider Id",
+      "type": "string"
+    },
+    "quantity": {
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "title": "Quantity",
+      "type": "integer"
+    },
+    "rate_base_units": {
+      "pattern": "^(0|[1-9][0-9]{0,18})$",
+      "title": "Rate Base Units",
+      "type": "string"
+    },
+    "resource_class": {
+      "$ref": "#/$defs/ResourceClass"
+    },
+    "signature": {
+      "pattern": "^[A-Za-z0-9+/]{86}==$",
+      "title": "Signature",
+      "type": "string"
+    },
+    "slot_id": {
+      "format": "uuid",
+      "title": "Slot Id",
+      "type": "string"
+    },
+    "start_at": {
+      "format": "date-time",
+      "title": "Start At",
+      "type": "string"
+    },
+    "transfer_allowed": {
+      "title": "Transfer Allowed",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "offer_id",
+    "provider_id",
+    "slot_id",
+    "resource_class",
+    "quantity",
+    "start_at",
+    "end_at",
+    "owner_id",
+    "lease_epoch",
+    "transfer_allowed",
+    "expires_at",
+    "rate_base_units",
+    "billing_unit",
+    "signature"
+  ],
+  "title": "Offer",
+  "type": "object"
+}

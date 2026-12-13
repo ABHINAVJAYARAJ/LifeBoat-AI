@@ -1,0 +1,191 @@
+{
+  "additionalProperties": false,
+  "description": "Immutable agreement terms. `terms_hash` is SHA-256 of their canonical bytes.",
+  "properties": {
+    "agreement_id": {
+      "format": "uuid",
+      "title": "Agreement Id",
+      "type": "string"
+    },
+    "bond_base_units": {
+      "pattern": "^(0|[1-9][0-9]{0,18})$",
+      "title": "Bond Base Units",
+      "type": "string"
+    },
+    "buyer_claim_cap_base_units": {
+      "pattern": "^(0|[1-9][0-9]{0,18})$",
+      "title": "Buyer Claim Cap Base Units",
+      "type": "string"
+    },
+    "buyer_id": {
+      "format": "uuid",
+      "title": "Buyer Id",
+      "type": "string"
+    },
+    "buyer_workload_sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Buyer Workload Sha256",
+      "type": "string"
+    },
+    "current_slot_epoch": {
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "title": "Current Slot Epoch",
+      "type": "integer"
+    },
+    "current_slot_id": {
+      "format": "uuid",
+      "title": "Current Slot Id",
+      "type": "string"
+    },
+    "dispute_window_secs": {
+      "maximum": 4294967295,
+      "minimum": 0,
+      "title": "Dispute Window Secs",
+      "type": "integer"
+    },
+    "escrow_base_units": {
+      "pattern": "^(0|[1-9][0-9]{0,18})$",
+      "title": "Escrow Base Units",
+      "type": "string"
+    },
+    "expires_at": {
+      "format": "date-time",
+      "title": "Expires At",
+      "type": "string"
+    },
+    "fee_cap_base_units": {
+      "pattern": "^(0|[1-9][0-9]{0,18})$",
+      "title": "Fee Cap Base Units",
+      "type": "string"
+    },
+    "fee_rate_base_units": {
+      "pattern": "^(0|[1-9][0-9]{0,18})$",
+      "title": "Fee Rate Base Units",
+      "type": "string"
+    },
+    "funding_deadline": {
+      "format": "date-time",
+      "title": "Funding Deadline",
+      "type": "string"
+    },
+    "future_slot_epoch": {
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "title": "Future Slot Epoch",
+      "type": "integer"
+    },
+    "future_slot_id": {
+      "format": "uuid",
+      "title": "Future Slot Id",
+      "type": "string"
+    },
+    "handover_deadline": {
+      "format": "date-time",
+      "title": "Handover Deadline",
+      "type": "string"
+    },
+    "max_units": {
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "title": "Max Units",
+      "type": "integer"
+    },
+    "mint": {
+      "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$",
+      "title": "Mint",
+      "type": "string"
+    },
+    "network_id": {
+      "enum": [
+        0,
+        1
+      ],
+      "title": "Network Id",
+      "type": "integer"
+    },
+    "program_id": {
+      "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$",
+      "title": "Program Id",
+      "type": "string"
+    },
+    "provider_id": {
+      "format": "uuid",
+      "title": "Provider Id",
+      "type": "string"
+    },
+    "rate_base_units": {
+      "pattern": "^(0|[1-9][0-9]{0,18})$",
+      "title": "Rate Base Units",
+      "type": "string"
+    },
+    "resume_deadline": {
+      "format": "date-time",
+      "title": "Resume Deadline",
+      "type": "string"
+    },
+    "seller_claim_cap_base_units": {
+      "pattern": "^(0|[1-9][0-9]{0,18})$",
+      "title": "Seller Claim Cap Base Units",
+      "type": "string"
+    },
+    "seller_comp_base_units": {
+      "pattern": "^(0|[1-9][0-9]{0,18})$",
+      "title": "Seller Comp Base Units",
+      "type": "string"
+    },
+    "seller_id": {
+      "format": "uuid",
+      "title": "Seller Id",
+      "type": "string"
+    },
+    "seller_workload_sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Seller Workload Sha256",
+      "type": "string"
+    },
+    "verifier_id": {
+      "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$",
+      "title": "Verifier Id",
+      "type": "string"
+    },
+    "version": {
+      "const": 1,
+      "default": 1,
+      "title": "Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "network_id",
+    "program_id",
+    "agreement_id",
+    "buyer_id",
+    "seller_id",
+    "provider_id",
+    "current_slot_id",
+    "current_slot_epoch",
+    "future_slot_id",
+    "future_slot_epoch",
+    "mint",
+    "verifier_id",
+    "buyer_workload_sha256",
+    "seller_workload_sha256",
+    "escrow_base_units",
+    "rate_base_units",
+    "max_units",
+    "seller_comp_base_units",
+    "fee_rate_base_units",
+    "fee_cap_base_units",
+    "bond_base_units",
+    "buyer_claim_cap_base_units",
+    "seller_claim_cap_base_units",
+    "funding_deadline",
+    "handover_deadline",
+    "resume_deadline",
+    "expires_at",
+    "dispute_window_secs"
+  ],
+  "title": "Terms",
+  "type": "object"
+}

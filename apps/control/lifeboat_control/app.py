@@ -1,0 +1,273 @@
+"""FastAPI control-plane skeleton (foundation gate).
+
+Implemented: health, authenticated run creation, snapshot, SSE with
+Last-Event-ID replay, worker registration and heartbeat with Ed25519
+verification. Everything else in CONTRACTS.md answers 501 until its owner
+builds it; nothing here simulates a market, a worker or a chain.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.responses import StreamingResponse
+from lifeboat_schema import SCHEMA_VERSION, models, wire
+from lifeboat_schema.saga import TERMINAL, State
+
+from . import __version__
+from .store import Conflict, NotFound, Store
+
+CHALLENGE_TTL_SECS = 60
+CLOCK_SKEW_SECS = 30
+HEARTBEAT_STALE_SECS = 6
+SSE_POLL_SECS = 0.2
+SSE_KEEPALIVE_SECS = 15
+RESOURCE_CLASS_CODE = {"cpu": "1", "gpu": "2"}
+NIL_UUID = "00000000-0000-0000-0000-000000000000"
+NOT_IN_FOUNDATION = {
+    ("GET", "/market/offers"): "Market",
+    ("POST", "/mandates"): "Market",
+    ("GET", "/receipts/{receipt_id}"): "Compute",
+    ("POST", "/runs/{run_id}/inject-failure"): "Assurance",
+}
+
+
+def telemetry_sha256(telemetry: dict) -> str:
+    """SHA-256 of the telemetry JSON with sorted keys and no insignificant whitespace."""
+    text = json.dumps(telemetry, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _hex_key(b58: str) -> str:
+    raw = wire.base58_decode(b58)
+    if len(raw) != 32:
+        raise HTTPException(422, "public key must be 32 bytes")
+    return raw.hex()
+
+
+def _hex_sig(b64: str) -> str:
+    return base64.b64decode(b64).hex()
+
+
+def _unix(moment: datetime) -> int:
+    if moment.tzinfo is None or moment.microsecond:
+        raise HTTPException(422, "timestamps must be whole seconds with a UTC offset")
+    return int(moment.timestamp())
+
+
+def create_app(db_path: str | Path | None = None, api_token: str | None = None) -> FastAPI:
+    db_path = db_path or os.environ.get("LIFEBOAT_DB", "var/lifeboat.sqlite3")
+    api_token = api_token or os.environ.get("LIFEBOAT_API_TOKEN")
+    if not api_token or len(api_token) < 16:
+        raise RuntimeError("LIFEBOAT_API_TOKEN must be set to at least 16 characters")
+    store = Store(db_path)
+    app = FastAPI(title="LifeBoat control plane", version=__version__)
+    app.state.store = store
+
+    def authed(authorization: str | None = Header(default=None)) -> None:
+        expected = f"Bearer {api_token}"
+        if not authorization or not hmac.compare_digest(authorization.encode(), expected.encode()):
+            raise HTTPException(403, "missing or invalid bearer token")
+
+    @app.get("/health", response_model=models.Health)
+    def health():
+        return {
+            "status": "ok",
+            "schema_version": SCHEMA_VERSION,
+            "service": "lifeboat-control",
+            "version": __version__,
+            "settlement_mode": "simulated",
+        }
+
+    @app.post("/runs", status_code=202, response_model=models.RunAccepted, dependencies=[Depends(authed)])
+    def create_run(body: models.RunCreate):
+        request = body.model_dump(mode="json")
+        try:
+            run_id, _ = store.create_run(body.scenario_id, body.idempotency_key, request)
+        except Conflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        run = store.get_run(run_id)
+        return {
+            "run_id": run_id,
+            "state": run["state"],
+            "snapshot_url": f"/runs/{run_id}",
+            "events_url": f"/runs/{run_id}/events",
+        }
+
+    @app.get("/runs/{run_id}", response_model=models.RunSnapshot, dependencies=[Depends(authed)])
+    def snapshot(run_id: str):
+        try:
+            run = store.get_run(run_id)
+        except NotFound as exc:
+            raise HTTPException(404, "run not found") from exc
+        return {
+            "run_id": run["run_id"],
+            "scenario_id": run["scenario_id"],
+            "state": run["state"],
+            "interrupted": bool(run["interrupted"]),
+            "resumed": bool(run["resumed"]),
+            "latest_seq": run["latest_seq"],
+            "workers": [],
+            "offers": [],
+            "agreement": None,
+            "workloads": [],
+            "ledger": None,
+            "collateral": None,
+            "metrics": [],
+            "error": None,
+        }
+
+    @app.get("/runs/{run_id}/events", dependencies=[Depends(authed)])
+    async def events(run_id: str, last_event_id: str | None = Header(default=None)):
+        try:
+            await asyncio.to_thread(store.get_run, run_id)
+        except NotFound as exc:
+            raise HTTPException(404, "run not found") from exc
+        try:
+            cursor = int(last_event_id) if last_event_id else 0
+        except ValueError as exc:
+            raise HTTPException(422, "Last-Event-ID must be an integer sequence") from exc
+        if cursor < 0:
+            raise HTTPException(422, "Last-Event-ID must be an integer sequence")
+
+        async def stream():
+            seq = cursor
+            idle = 0.0
+            while True:
+                batch = await asyncio.to_thread(store.events_after, run_id, seq)
+                for event in batch:
+                    seq = event["seq"]
+                    data = json.dumps(event, separators=(",", ":"))
+                    yield f"id: {seq}\nevent: {event['type']}\ndata: {data}\n\n"
+                run = await asyncio.to_thread(store.get_run, run_id)
+                if State(run["state"]) in TERMINAL and run["latest_seq"] <= seq:
+                    return
+                if batch:
+                    idle = 0.0
+                else:
+                    idle += SSE_POLL_SECS
+                    if idle >= SSE_KEEPALIVE_SECS:
+                        idle = 0.0
+                        yield ": keepalive\n\n"
+                await asyncio.sleep(SSE_POLL_SECS)
+
+        return StreamingResponse(
+            stream(), media_type="text/event-stream", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
+        )
+
+    @app.post("/nodes/challenge", response_model=models.Challenge, dependencies=[Depends(authed)])
+    def challenge():
+        value = secrets.token_bytes(32).hex()
+        expires = int(time.time()) + CHALLENGE_TTL_SECS
+        store.add_challenge(value, expires)
+        return {"challenge": value, "expires_at": datetime.fromtimestamp(expires, timezone.utc)}
+
+    @app.post("/nodes/register", status_code=201, response_model=models.Worker)
+    def register(body: models.NodeRegister):
+        signer = _hex_key(body.signer_id)
+        fields = {
+            "version": "1",
+            "provider_id": str(body.provider_id),
+            "pool_id": str(body.pool_id),
+            "resource_class": RESOURCE_CLASS_CODE[body.resource_class.value],
+            "challenge": body.challenge,
+            "issued_at": str(_unix(body.issued_at)),
+            "signer_id": signer,
+        }
+        if not wire.verify("registration", fields, _hex_sig(body.signature)):
+            raise HTTPException(403, "registration signature invalid")
+        now = int(time.time())
+        if abs(now - _unix(body.issued_at)) > CHALLENGE_TTL_SECS:
+            raise HTTPException(403, "registration is stale")
+        try:
+            store.register_worker(
+                body.challenge,
+                now,
+                {
+                    "worker_id": signer,
+                    "provider_id": str(body.provider_id),
+                    "pool_id": str(body.pool_id),
+                    "resource_class": body.resource_class.value,
+                    "capacity": body.capacity,
+                },
+            )
+        except Conflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return _worker_view(store.get_worker(signer))
+
+    @app.post("/nodes/{worker_id}/heartbeat", response_model=models.HeartbeatAck)
+    def heartbeat(worker_id: str, body: models.Heartbeat):
+        signer = _hex_key(body.signer_id)
+        if worker_id != body.signer_id:
+            raise HTTPException(403, "heartbeat signer is not this worker")
+        fields = {
+            "version": "1",
+            "slot_id": str(body.slot_id) if body.slot_id else NIL_UUID,
+            "lease_epoch": str(body.lease_epoch),
+            "sequence": str(body.sequence),
+            "sent_at": str(_unix(body.sent_at)),
+            "telemetry_sha256": telemetry_sha256(body.telemetry),
+            "signer_id": signer,
+        }
+        if not wire.verify("heartbeat", fields, _hex_sig(body.signature)):
+            raise HTTPException(403, "heartbeat signature invalid")
+        if abs(int(time.time()) - _unix(body.sent_at)) > CLOCK_SKEW_SECS:
+            raise HTTPException(403, "heartbeat is stale")
+        try:
+            result = store.heartbeat(
+                signer, str(body.slot_id) if body.slot_id else None, body.lease_epoch, body.sequence
+            )
+        except NotFound as exc:
+            raise HTTPException(403, "worker not registered") from exc
+        except Conflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return {"worker_id": body.signer_id, "sequence": body.sequence, **result}
+
+    def _worker_view(row: dict) -> dict:
+        return {
+            "worker_id": wire.base58_encode(bytes.fromhex(row["worker_id"])),
+            "provider_id": row["provider_id"],
+            "pool_id": row["pool_id"],
+            "resource_class": row["resource_class"],
+            "capacity": row["capacity"],
+            "last_seen_at": row["last_seen_at"],
+            "status": _status(row["last_seen_at"]),
+            "slot_id": row["slot_id"],
+            "lease_epoch": row["lease_epoch"],
+            "heartbeat_sequence": row["heartbeat_sequence"],
+            "provenance": "MEASURED",
+        }
+
+    def _status(last_seen_at: str | None) -> str:
+        if not last_seen_at:
+            return "registered"
+        seen = datetime.strptime(last_seen_at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        return "healthy" if time.time() - seen.timestamp() <= HEARTBEAT_STALE_SECS else "stale"
+
+    def _not_implemented(owner: str):
+        def handler():
+            raise HTTPException(501, f"not implemented in the foundation gate; owner: {owner}")
+
+        return handler
+
+    for (method, path), owner in NOT_IN_FOUNDATION.items():
+        app.add_api_route(
+            path,
+            _not_implemented(owner),
+            methods=[method],
+            status_code=501,
+            dependencies=[Depends(authed)],
+            name=f"{method} {path}",
+            responses={501: {"description": "Not implemented in the foundation gate"}},
+        )
+    return app

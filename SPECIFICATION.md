@@ -19,9 +19,9 @@ P2: production cloud adapters, auctions/multilateral swaps, demand forecast, for
 Meridian Bank requires 1,000 synthetic integer risk calculations. Research Lab trains a small deterministic model and checkpoints at step 40 of 100. Current reservation held by lab, later compatible slot by bank. An illustrative cluster of 8 GPU slots is full in replay; local execution is CPU, not those GPUs. Bank exchanges future access right for current access; provider permission and lab consent mandatory. Lab resumes and completes to step 100; weights equal uninterrupted reference. Recompute every risk output independently; corrupted output rejected. Unique accepted row IDs are billable, not calls or GPU-hours.
 
 ## Contract economics
-All amounts use integer base units (6 decimals): escrow 50,000,000; rate 12,000 per accepted row; max 1,000 rows; seller compensation 15,000,000; fee 3,000,000. Full delivery: 12 + 15 + 3 + 20 = 50 illustrative test units. 700 accepted: 8.4 + 15 + 3 + 23.6 = 50 only when separate seller/fee predicates satisfied. External alternative 60 is CONFIGURED, not current vendor pricing. Surrendered future slot opportunity cost 8: exchange cash cost 30, economic cost 38 (30 + 8); cash saving 30 (60 − 30), economic saving 22 (60 − 38) under these inputs. Seller net estimate 13 if interruption cost 2. Separate pay-as-used entitlement from prepaid credits; never double bill. Provider collateral is separate funded vault, not part of base 50. Refunds/abort follow agreed predicates, not blanket release.
+All amounts use integer base units (6 decimals): escrow 50,000,000; rate 12,000 per accepted row; max 1,000 rows; seller compensation 15,000,000; platform fee 3,000 per accepted row, capped at 3,000,000. Full delivery: 12 + 15 + 3 + 20 = 50 illustrative test units. 700 accepted: 8.4 + 15 + 2.1 + 24.5 = 50. Zero accepted: no provider payment and no fee. External alternative 60 is CONFIGURED, not current vendor pricing. Surrendered future slot opportunity cost 8: exchange cash cost 30, economic cost 38 (30 + 8); cash saving 30 (60 − 30), economic saving 22 (60 − 38) under these inputs. Seller net estimate 13 if interruption cost 2. Separate pay-as-used entitlement from prepaid credits; never double bill. Provider collateral is separate funded vault, not part of base 50. Refunds/abort follow agreed predicates, not blanket release.
 
-## Contractual principles (approved; exact numbers pending)
+## Contractual principles (approved)
 - Abort before interruption: full refund to the buyer.
 - Abort after verified interruption: eligible seller compensation is honoured independently of buyer completion.
 - Partial delivery: provider payment is strictly proportional to independently accepted computational units.
@@ -30,7 +30,7 @@ All amounts use integer base units (6 decimals): escrow 50,000,000; rate 12,000 
 - Provider collateral is applied only under explicitly agreed and verified conditions.
 - Financial conservation holds across every valid transaction path.
 
-Exact numerical abort terms and settlement predicates are NOT frozen: they are to be proposed and require Abhinav's approval before implementation. The 700-row figures above are illustrative only.
+Abhinav approved the illustrative numbers above and the proportional fee on 2026-12-13. Seller compensation depends on the seller's verified interruption only, never on a successful handover or buyer execution. The predicates, the worked paths and the items still awaiting approval (fee eligibility on resumption, collateral amounts, timeouts) are in docs/settlement-terms.md.
 
 ## Boundaries
 The buyer and seller consent to exact terms, provider authorises transfer and verifier is trusted for supported computation. On-chain settlement does not prove arbitrary computation, physical hardware ownership or off-chain isolation. No LLM holds keys. No production customers, private inputs or real token spend. Use official test mint only if verified; otherwise clearly named LBT test token.

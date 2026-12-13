@@ -1,0 +1,60 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "lease_epoch": {
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "title": "Lease Epoch",
+      "type": "integer"
+    },
+    "sent_at": {
+      "format": "date-time",
+      "title": "Sent At",
+      "type": "string"
+    },
+    "sequence": {
+      "maximum": 9007199254740991,
+      "minimum": 1,
+      "title": "Sequence",
+      "type": "integer"
+    },
+    "signature": {
+      "pattern": "^[A-Za-z0-9+/]{86}==$",
+      "title": "Signature",
+      "type": "string"
+    },
+    "signer_id": {
+      "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$",
+      "title": "Signer Id",
+      "type": "string"
+    },
+    "slot_id": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Slot Id"
+    },
+    "telemetry": {
+      "additionalProperties": true,
+      "title": "Telemetry",
+      "type": "object"
+    }
+  },
+  "required": [
+    "slot_id",
+    "lease_epoch",
+    "sequence",
+    "sent_at",
+    "telemetry",
+    "signer_id",
+    "signature"
+  ],
+  "title": "Heartbeat",
+  "type": "object"
+}

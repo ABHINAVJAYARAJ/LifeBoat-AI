@@ -1,0 +1,115 @@
+{
+  "$defs": {
+    "Provenance": {
+      "enum": [
+        "MEASURED",
+        "PUBLIC_QUOTE",
+        "CONFIGURED",
+        "REPLAY",
+        "UNKNOWN"
+      ],
+      "title": "Provenance",
+      "type": "string"
+    },
+    "SettlementMode": {
+      "enum": [
+        "simulated",
+        "local_validator",
+        "devnet"
+      ],
+      "title": "SettlementMode",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "chain_status": {
+      "enum": [
+        "none",
+        "pending",
+        "confirmed",
+        "finalized",
+        "failed"
+      ],
+      "title": "Chain Status",
+      "type": "string"
+    },
+    "escrow_base_units": {
+      "pattern": "^(0|[1-9][0-9]{0,18})$",
+      "title": "Escrow Base Units",
+      "type": "string"
+    },
+    "fee_payable_base_units": {
+      "pattern": "^(0|[1-9][0-9]{0,18})$",
+      "title": "Fee Payable Base Units",
+      "type": "string"
+    },
+    "network_id": {
+      "anyOf": [
+        {
+          "enum": [
+            0,
+            1
+          ],
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Network Id"
+    },
+    "provenance": {
+      "$ref": "#/$defs/Provenance"
+    },
+    "provider_payable_base_units": {
+      "pattern": "^(0|[1-9][0-9]{0,18})$",
+      "title": "Provider Payable Base Units",
+      "type": "string"
+    },
+    "refund_base_units": {
+      "pattern": "^(0|[1-9][0-9]{0,18})$",
+      "title": "Refund Base Units",
+      "type": "string"
+    },
+    "remaining_locked_base_units": {
+      "pattern": "^(0|[1-9][0-9]{0,18})$",
+      "title": "Remaining Locked Base Units",
+      "type": "string"
+    },
+    "seller_payable_base_units": {
+      "pattern": "^(0|[1-9][0-9]{0,18})$",
+      "title": "Seller Payable Base Units",
+      "type": "string"
+    },
+    "settlement_mode": {
+      "$ref": "#/$defs/SettlementMode"
+    },
+    "tx_signature": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Tx Signature"
+    }
+  },
+  "required": [
+    "escrow_base_units",
+    "provider_payable_base_units",
+    "seller_payable_base_units",
+    "fee_payable_base_units",
+    "refund_base_units",
+    "remaining_locked_base_units",
+    "settlement_mode",
+    "chain_status",
+    "tx_signature",
+    "network_id",
+    "provenance"
+  ],
+  "title": "Ledger",
+  "type": "object"
+}

@@ -1,0 +1,45 @@
+{
+  "$defs": {
+    "SettlementMode": {
+      "enum": [
+        "simulated",
+        "local_validator",
+        "devnet"
+      ],
+      "title": "SettlementMode",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "service": {
+      "title": "Service",
+      "type": "string"
+    },
+    "settlement_mode": {
+      "$ref": "#/$defs/SettlementMode"
+    },
+    "status": {
+      "const": "ok",
+      "title": "Status",
+      "type": "string"
+    },
+    "version": {
+      "title": "Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "status",
+    "schema_version",
+    "service",
+    "version",
+    "settlement_mode"
+  ],
+  "title": "Health",
+  "type": "object"
+}

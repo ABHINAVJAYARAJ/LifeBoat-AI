@@ -1,7 +1,7 @@
 # LifeBoat AI
 Autonomous compute liquidity, workload continuity and programmable settlement.
 
-**Status:** engineering blueprint and reference prototypes, not an implemented production system. Challenge 3 — On-chain Compute Markets. Pre-event development is permitted; the hackathon MVP schedule is the minimum viable fallback, not the development ceiling. The demo customer names and economic inputs are fictional. No live provider or production funds are connected.
+**Status:** foundation gate (shared contracts, golden vectors and a control-plane skeleton) plus reference prototypes. Not an implemented production system: there is no market, worker, verifier, escrow program or terminal yet. Challenge 3 — On-chain Compute Markets. Pre-event development is permitted; the hackathon MVP schedule is the minimum viable fallback, not the development ceiling. The demo customer names and economic inputs are fictional. No live provider or production funds are connected.
 
 ## Start here
 - `AGENTS.md` — shared engineering operating contract and detailed design.
@@ -11,7 +11,24 @@ Autonomous compute liquidity, workload continuity and programmable settlement.
 - `TASKS.md` — six role briefs, dependencies and fallback schedule.
 - `TESTING.md` — independent acceptance and release gates.
 - `DEMO.md` — five-minute presentation and fallback.
+- `docs/ROADMAP.md` — gates, dependencies and proposed specialist assignments. `docs/settlement-terms.md`, `docs/worker-protocol.md`, `docs/completion-guarantee.md`, `docs/saga-transitions.md`, `docs/adr/`.
+- `packages/schema/` — canonical byte layouts, golden vectors, JSON Schemas, OpenAPI and the Python, TypeScript and Rust encoders.
+- `apps/control/` — FastAPI control-plane skeleton on SQLite WAL.
 - `reference/` — previous CPU worker, local results, integer accounting model and labelled UI replay. These are not a production implementation.
+
+## Development
+Needs Python 3.10+, Node 22.18+ and stable Rust.
+
+```
+make setup       # virtualenv, Python and Node dependencies
+make test        # Python, TypeScript and Rust tests, including the golden vectors
+make lint        # ruff, tsc, cargo fmt and clippy
+make generate    # rewrite vectors, JSON Schemas, OpenAPI and docs/saga-transitions.md
+make check       # fail if generated files are stale
+LIFEBOAT_API_TOKEN=<16+ characters> make run   # control plane on 127.0.0.1:8000
+```
+
+`GET /health` is public. Every other endpoint needs `Authorization: Bearer $LIFEBOAT_API_TOKEN`. The skeleton creates runs, serves snapshots and replays events over SSE, and registers workers and verifies their heartbeats. It runs no market, worker or chain; endpoints that are not built answer 501. Evidence for this gate: `docs/evidence/foundation-gate.md`.
 
 ## Reference checks
 Python 3 with NumPy: `python reference/reference_worker.py` (writes new `reference/results.json`, CPU-only, legacy simulated accounting; the committed earlier runs are `reference/reference_results.json`). `python reference/meter_model.py` (stdlib only, integer settlement model). Open `reference/market-terminal.html` in a browser to inspect the replay. The new production-path implementation must integrate computation, verification, authorisation and actual test-network/local-validator settlement separately.

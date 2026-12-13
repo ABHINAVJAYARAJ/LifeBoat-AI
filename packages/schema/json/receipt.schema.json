@@ -1,0 +1,123 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "agreement_id": {
+      "format": "uuid",
+      "title": "Agreement Id",
+      "type": "string"
+    },
+    "buyer_id": {
+      "format": "uuid",
+      "title": "Buyer Id",
+      "type": "string"
+    },
+    "cumulative_accepted_units": {
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "title": "Cumulative Accepted Units",
+      "type": "integer"
+    },
+    "expires_at": {
+      "format": "date-time",
+      "title": "Expires At",
+      "type": "string"
+    },
+    "input_sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Input Sha256",
+      "type": "string"
+    },
+    "issued_at": {
+      "format": "date-time",
+      "title": "Issued At",
+      "type": "string"
+    },
+    "job_id": {
+      "format": "uuid",
+      "title": "Job Id",
+      "type": "string"
+    },
+    "lease_epoch": {
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "title": "Lease Epoch",
+      "type": "integer"
+    },
+    "network_id": {
+      "enum": [
+        0,
+        1
+      ],
+      "title": "Network Id",
+      "type": "integer"
+    },
+    "output_sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Output Sha256",
+      "type": "string"
+    },
+    "program_id": {
+      "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$",
+      "title": "Program Id",
+      "type": "string"
+    },
+    "provider_id": {
+      "format": "uuid",
+      "title": "Provider Id",
+      "type": "string"
+    },
+    "sequence": {
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "title": "Sequence",
+      "type": "integer"
+    },
+    "signature": {
+      "pattern": "^[A-Za-z0-9+/]{86}==$",
+      "title": "Signature",
+      "type": "string"
+    },
+    "slot_id": {
+      "format": "uuid",
+      "title": "Slot Id",
+      "type": "string"
+    },
+    "terms_hash": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Terms Hash",
+      "type": "string"
+    },
+    "verifier_id": {
+      "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$",
+      "title": "Verifier Id",
+      "type": "string"
+    },
+    "version": {
+      "const": 1,
+      "default": 1,
+      "title": "Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "network_id",
+    "program_id",
+    "agreement_id",
+    "terms_hash",
+    "provider_id",
+    "buyer_id",
+    "slot_id",
+    "lease_epoch",
+    "job_id",
+    "input_sha256",
+    "output_sha256",
+    "cumulative_accepted_units",
+    "sequence",
+    "issued_at",
+    "expires_at",
+    "verifier_id",
+    "signature"
+  ],
+  "title": "Receipt",
+  "type": "object"
+}

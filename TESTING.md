@@ -5,9 +5,9 @@
 | T01 | Consent + compatible later slot + funded cap; exclusive transfer only after checkpoint and confirmed stop | durable events, lease rows and epochs |
 | T02 | Actual CPU process stops at step 40, new process resumes to 100, exact reference weights | PIDs, checkpoint hash, comparison and timing |
 | T03 | 1,000 unique integer risk rows independently verified; corrupt row rejected | input/output hashes, accepted IDs, rejected receipt |
-| T04 | Full settlement 50=12+15+3+20; 700 rows 50=8.4+15+3+23.6 if predicates met | integer ledger, actual pre/post chain balances if validator |
+| T04 | Full settlement 50=12+15+3+20; 700 rows 50=8.4+15+2.1+24.5; interrupted with 0 rows 50=0+15+0+35; abort before interruption refunds 50 | integer ledger, actual pre/post chain balances if validator |
 | T05 | Duplicate/expired/wrong epoch/wrong provider/forged signature/wrong mint/over-cap rejected | negative test logs, unchanged balances |
-| T06 | Missing consent/slot, negative surplus, expired offer, competing lock denied before handover | unchanged ownership, appropriate refunds |
+| T06 | Missing consent/slot, negative surplus, expired offer, competing lock denied before the seller is interrupted | unchanged ownership, appropriate refunds |
 | T07 | Controller restart at each durable state; worker crash after partial progress; preserve accepted IDs | restart logs, no duplicate payment/lease; explicit shortfall if no recovery |
 | T08 | Real SPL test token escrow, funded PDA, correct authorised payout/refund, settle/refund race rejected | actual validator transaction signatures, account balances, network label |
 | T09 | Snapshot/SSE reconnect, sequence dedupe, stale/error UI, no fake success | browser recordings and integration logs |

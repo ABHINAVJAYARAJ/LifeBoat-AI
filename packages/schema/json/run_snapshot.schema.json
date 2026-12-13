@@ -1,0 +1,880 @@
+{
+  "$defs": {
+    "Agreement": {
+      "additionalProperties": false,
+      "properties": {
+        "agreement_id": {
+          "format": "uuid",
+          "title": "Agreement Id",
+          "type": "string"
+        },
+        "consents": {
+          "items": {
+            "$ref": "#/$defs/Consent"
+          },
+          "title": "Consents",
+          "type": "array"
+        },
+        "run_id": {
+          "format": "uuid",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "draft",
+            "funded",
+            "active",
+            "settling",
+            "closed",
+            "disputed"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "terms": {
+          "$ref": "#/$defs/Terms"
+        },
+        "terms_hash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Terms Hash",
+          "type": "string"
+        }
+      },
+      "required": [
+        "agreement_id",
+        "run_id",
+        "terms",
+        "terms_hash",
+        "consents",
+        "state"
+      ],
+      "title": "Agreement",
+      "type": "object"
+    },
+    "CollateralLedger": {
+      "additionalProperties": false,
+      "properties": {
+        "bond_base_units": {
+          "pattern": "^(0|[1-9][0-9]{0,18})$",
+          "title": "Bond Base Units",
+          "type": "string"
+        },
+        "buyer_claim_base_units": {
+          "pattern": "^(0|[1-9][0-9]{0,18})$",
+          "title": "Buyer Claim Base Units",
+          "type": "string"
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance"
+        },
+        "remaining_locked_base_units": {
+          "pattern": "^(0|[1-9][0-9]{0,18})$",
+          "title": "Remaining Locked Base Units",
+          "type": "string"
+        },
+        "returned_base_units": {
+          "pattern": "^(0|[1-9][0-9]{0,18})$",
+          "title": "Returned Base Units",
+          "type": "string"
+        },
+        "seller_claim_base_units": {
+          "pattern": "^(0|[1-9][0-9]{0,18})$",
+          "title": "Seller Claim Base Units",
+          "type": "string"
+        },
+        "settlement_mode": {
+          "$ref": "#/$defs/SettlementMode"
+        }
+      },
+      "required": [
+        "bond_base_units",
+        "buyer_claim_base_units",
+        "seller_claim_base_units",
+        "returned_base_units",
+        "remaining_locked_base_units",
+        "settlement_mode",
+        "provenance"
+      ],
+      "title": "CollateralLedger",
+      "type": "object"
+    },
+    "Consent": {
+      "additionalProperties": false,
+      "description": "Mandate (buyer), consent (seller) or authorisation (provider) over one terms_hash.",
+      "properties": {
+        "agreement_id": {
+          "format": "uuid",
+          "title": "Agreement Id",
+          "type": "string"
+        },
+        "expires_at": {
+          "format": "date-time",
+          "title": "Expires At",
+          "type": "string"
+        },
+        "party_id": {
+          "format": "uuid",
+          "title": "Party Id",
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "buyer",
+            "seller",
+            "provider"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "signature": {
+          "pattern": "^[A-Za-z0-9+/]{86}==$",
+          "title": "Signature",
+          "type": "string"
+        },
+        "signer_id": {
+          "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$",
+          "title": "Signer Id",
+          "type": "string"
+        },
+        "terms_hash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Terms Hash",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "party_id",
+        "agreement_id",
+        "terms_hash",
+        "expires_at",
+        "signer_id",
+        "signature"
+      ],
+      "title": "Consent",
+      "type": "object"
+    },
+    "Ledger": {
+      "additionalProperties": false,
+      "properties": {
+        "chain_status": {
+          "enum": [
+            "none",
+            "pending",
+            "confirmed",
+            "finalized",
+            "failed"
+          ],
+          "title": "Chain Status",
+          "type": "string"
+        },
+        "escrow_base_units": {
+          "pattern": "^(0|[1-9][0-9]{0,18})$",
+          "title": "Escrow Base Units",
+          "type": "string"
+        },
+        "fee_payable_base_units": {
+          "pattern": "^(0|[1-9][0-9]{0,18})$",
+          "title": "Fee Payable Base Units",
+          "type": "string"
+        },
+        "network_id": {
+          "anyOf": [
+            {
+              "enum": [
+                0,
+                1
+              ],
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Network Id"
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance"
+        },
+        "provider_payable_base_units": {
+          "pattern": "^(0|[1-9][0-9]{0,18})$",
+          "title": "Provider Payable Base Units",
+          "type": "string"
+        },
+        "refund_base_units": {
+          "pattern": "^(0|[1-9][0-9]{0,18})$",
+          "title": "Refund Base Units",
+          "type": "string"
+        },
+        "remaining_locked_base_units": {
+          "pattern": "^(0|[1-9][0-9]{0,18})$",
+          "title": "Remaining Locked Base Units",
+          "type": "string"
+        },
+        "seller_payable_base_units": {
+          "pattern": "^(0|[1-9][0-9]{0,18})$",
+          "title": "Seller Payable Base Units",
+          "type": "string"
+        },
+        "settlement_mode": {
+          "$ref": "#/$defs/SettlementMode"
+        },
+        "tx_signature": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Tx Signature"
+        }
+      },
+      "required": [
+        "escrow_base_units",
+        "provider_payable_base_units",
+        "seller_payable_base_units",
+        "fee_payable_base_units",
+        "refund_base_units",
+        "remaining_locked_base_units",
+        "settlement_mode",
+        "chain_status",
+        "tx_signature",
+        "network_id",
+        "provenance"
+      ],
+      "title": "Ledger",
+      "type": "object"
+    },
+    "Offer": {
+      "additionalProperties": false,
+      "properties": {
+        "billing_unit": {
+          "const": "accepted_unit",
+          "title": "Billing Unit",
+          "type": "string"
+        },
+        "end_at": {
+          "format": "date-time",
+          "title": "End At",
+          "type": "string"
+        },
+        "expires_at": {
+          "format": "date-time",
+          "title": "Expires At",
+          "type": "string"
+        },
+        "lease_epoch": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Lease Epoch",
+          "type": "integer"
+        },
+        "offer_id": {
+          "format": "uuid",
+          "title": "Offer Id",
+          "type": "string"
+        },
+        "owner_id": {
+          "format": "uuid",
+          "title": "Owner Id",
+          "type": "string"
+        },
+        "provider_id": {
+          "format": "uuid",
+          "title": "Provider Id",
+          "type": "string"
+        },
+        "quantity": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Quantity",
+          "type": "integer"
+        },
+        "rate_base_units": {
+          "pattern": "^(0|[1-9][0-9]{0,18})$",
+          "title": "Rate Base Units",
+          "type": "string"
+        },
+        "resource_class": {
+          "$ref": "#/$defs/ResourceClass"
+        },
+        "signature": {
+          "pattern": "^[A-Za-z0-9+/]{86}==$",
+          "title": "Signature",
+          "type": "string"
+        },
+        "slot_id": {
+          "format": "uuid",
+          "title": "Slot Id",
+          "type": "string"
+        },
+        "start_at": {
+          "format": "date-time",
+          "title": "Start At",
+          "type": "string"
+        },
+        "transfer_allowed": {
+          "title": "Transfer Allowed",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "offer_id",
+        "provider_id",
+        "slot_id",
+        "resource_class",
+        "quantity",
+        "start_at",
+        "end_at",
+        "owner_id",
+        "lease_epoch",
+        "transfer_allowed",
+        "expires_at",
+        "rate_base_units",
+        "billing_unit",
+        "signature"
+      ],
+      "title": "Offer",
+      "type": "object"
+    },
+    "Provenance": {
+      "enum": [
+        "MEASURED",
+        "PUBLIC_QUOTE",
+        "CONFIGURED",
+        "REPLAY",
+        "UNKNOWN"
+      ],
+      "title": "Provenance",
+      "type": "string"
+    },
+    "ResourceClass": {
+      "enum": [
+        "cpu",
+        "gpu"
+      ],
+      "title": "ResourceClass",
+      "type": "string"
+    },
+    "SettlementMode": {
+      "enum": [
+        "simulated",
+        "local_validator",
+        "devnet"
+      ],
+      "title": "SettlementMode",
+      "type": "string"
+    },
+    "State": {
+      "enum": [
+        "OBSERVE",
+        "QUOTED",
+        "CONSENTED",
+        "FUTURE_LOCKED",
+        "FUNDED",
+        "CHECKPOINT_VERIFIED",
+        "LEASE_REVOKED",
+        "ISOLATION_CONFIRMED",
+        "SWAP_COMMITTED",
+        "BUYER_RUNNING",
+        "DELIVERY_ACCEPTED",
+        "SELLER_RESUMED",
+        "SETTLED",
+        "CLOSED",
+        "REJECTED",
+        "ABORTING",
+        "RECOVERING",
+        "DISPUTED"
+      ],
+      "title": "State",
+      "type": "string"
+    },
+    "Terms": {
+      "additionalProperties": false,
+      "description": "Immutable agreement terms. `terms_hash` is SHA-256 of their canonical bytes.",
+      "properties": {
+        "agreement_id": {
+          "format": "uuid",
+          "title": "Agreement Id",
+          "type": "string"
+        },
+        "bond_base_units": {
+          "pattern": "^(0|[1-9][0-9]{0,18})$",
+          "title": "Bond Base Units",
+          "type": "string"
+        },
+        "buyer_claim_cap_base_units": {
+          "pattern": "^(0|[1-9][0-9]{0,18})$",
+          "title": "Buyer Claim Cap Base Units",
+          "type": "string"
+        },
+        "buyer_id": {
+          "format": "uuid",
+          "title": "Buyer Id",
+          "type": "string"
+        },
+        "buyer_workload_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Buyer Workload Sha256",
+          "type": "string"
+        },
+        "current_slot_epoch": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Current Slot Epoch",
+          "type": "integer"
+        },
+        "current_slot_id": {
+          "format": "uuid",
+          "title": "Current Slot Id",
+          "type": "string"
+        },
+        "dispute_window_secs": {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "title": "Dispute Window Secs",
+          "type": "integer"
+        },
+        "escrow_base_units": {
+          "pattern": "^(0|[1-9][0-9]{0,18})$",
+          "title": "Escrow Base Units",
+          "type": "string"
+        },
+        "expires_at": {
+          "format": "date-time",
+          "title": "Expires At",
+          "type": "string"
+        },
+        "fee_cap_base_units": {
+          "pattern": "^(0|[1-9][0-9]{0,18})$",
+          "title": "Fee Cap Base Units",
+          "type": "string"
+        },
+        "fee_rate_base_units": {
+          "pattern": "^(0|[1-9][0-9]{0,18})$",
+          "title": "Fee Rate Base Units",
+          "type": "string"
+        },
+        "funding_deadline": {
+          "format": "date-time",
+          "title": "Funding Deadline",
+          "type": "string"
+        },
+        "future_slot_epoch": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Future Slot Epoch",
+          "type": "integer"
+        },
+        "future_slot_id": {
+          "format": "uuid",
+          "title": "Future Slot Id",
+          "type": "string"
+        },
+        "handover_deadline": {
+          "format": "date-time",
+          "title": "Handover Deadline",
+          "type": "string"
+        },
+        "max_units": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Max Units",
+          "type": "integer"
+        },
+        "mint": {
+          "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$",
+          "title": "Mint",
+          "type": "string"
+        },
+        "network_id": {
+          "enum": [
+            0,
+            1
+          ],
+          "title": "Network Id",
+          "type": "integer"
+        },
+        "program_id": {
+          "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$",
+          "title": "Program Id",
+          "type": "string"
+        },
+        "provider_id": {
+          "format": "uuid",
+          "title": "Provider Id",
+          "type": "string"
+        },
+        "rate_base_units": {
+          "pattern": "^(0|[1-9][0-9]{0,18})$",
+          "title": "Rate Base Units",
+          "type": "string"
+        },
+        "resume_deadline": {
+          "format": "date-time",
+          "title": "Resume Deadline",
+          "type": "string"
+        },
+        "seller_claim_cap_base_units": {
+          "pattern": "^(0|[1-9][0-9]{0,18})$",
+          "title": "Seller Claim Cap Base Units",
+          "type": "string"
+        },
+        "seller_comp_base_units": {
+          "pattern": "^(0|[1-9][0-9]{0,18})$",
+          "title": "Seller Comp Base Units",
+          "type": "string"
+        },
+        "seller_id": {
+          "format": "uuid",
+          "title": "Seller Id",
+          "type": "string"
+        },
+        "seller_workload_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Seller Workload Sha256",
+          "type": "string"
+        },
+        "verifier_id": {
+          "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$",
+          "title": "Verifier Id",
+          "type": "string"
+        },
+        "version": {
+          "const": 1,
+          "default": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "network_id",
+        "program_id",
+        "agreement_id",
+        "buyer_id",
+        "seller_id",
+        "provider_id",
+        "current_slot_id",
+        "current_slot_epoch",
+        "future_slot_id",
+        "future_slot_epoch",
+        "mint",
+        "verifier_id",
+        "buyer_workload_sha256",
+        "seller_workload_sha256",
+        "escrow_base_units",
+        "rate_base_units",
+        "max_units",
+        "seller_comp_base_units",
+        "fee_rate_base_units",
+        "fee_cap_base_units",
+        "bond_base_units",
+        "buyer_claim_cap_base_units",
+        "seller_claim_cap_base_units",
+        "funding_deadline",
+        "handover_deadline",
+        "resume_deadline",
+        "expires_at",
+        "dispute_window_secs"
+      ],
+      "title": "Terms",
+      "type": "object"
+    },
+    "Worker": {
+      "additionalProperties": false,
+      "properties": {
+        "capacity": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Capacity",
+          "type": "integer"
+        },
+        "heartbeat_sequence": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Heartbeat Sequence",
+          "type": "integer"
+        },
+        "last_seen_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Last Seen At"
+        },
+        "lease_epoch": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Lease Epoch",
+          "type": "integer"
+        },
+        "pool_id": {
+          "format": "uuid",
+          "title": "Pool Id",
+          "type": "string"
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance"
+        },
+        "provider_id": {
+          "format": "uuid",
+          "title": "Provider Id",
+          "type": "string"
+        },
+        "resource_class": {
+          "$ref": "#/$defs/ResourceClass"
+        },
+        "slot_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Slot Id"
+        },
+        "status": {
+          "enum": [
+            "registered",
+            "healthy",
+            "stale",
+            "fenced"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "worker_id": {
+          "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$",
+          "title": "Worker Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "worker_id",
+        "provider_id",
+        "pool_id",
+        "resource_class",
+        "capacity",
+        "last_seen_at",
+        "status",
+        "slot_id",
+        "lease_epoch",
+        "heartbeat_sequence",
+        "provenance"
+      ],
+      "title": "Worker",
+      "type": "object"
+    },
+    "Workload": {
+      "additionalProperties": false,
+      "properties": {
+        "checkpoint_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Checkpoint Sha256"
+        },
+        "deadline_at": {
+          "format": "date-time",
+          "title": "Deadline At",
+          "type": "string"
+        },
+        "estimated_remaining_ms": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Estimated Remaining Ms",
+          "type": "integer"
+        },
+        "input_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Input Sha256",
+          "type": "string"
+        },
+        "max_delay_ms": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Max Delay Ms",
+          "type": "integer"
+        },
+        "max_spend_base_units": {
+          "pattern": "^(0|[1-9][0-9]{0,18})$",
+          "title": "Max Spend Base Units",
+          "type": "string"
+        },
+        "quantity": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Quantity",
+          "type": "integer"
+        },
+        "resource_class": {
+          "$ref": "#/$defs/ResourceClass"
+        },
+        "tenant_id": {
+          "format": "uuid",
+          "title": "Tenant Id",
+          "type": "string"
+        },
+        "verification_policy": {
+          "const": "recompute_all",
+          "title": "Verification Policy",
+          "type": "string"
+        },
+        "workload_id": {
+          "format": "uuid",
+          "title": "Workload Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workload_id",
+        "tenant_id",
+        "resource_class",
+        "quantity",
+        "max_delay_ms",
+        "deadline_at",
+        "estimated_remaining_ms",
+        "input_sha256",
+        "checkpoint_sha256",
+        "verification_policy",
+        "max_spend_base_units"
+      ],
+      "title": "Workload",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "agreement": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Agreement"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "collateral": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CollateralLedger"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "error": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Error"
+    },
+    "interrupted": {
+      "title": "Interrupted",
+      "type": "boolean"
+    },
+    "latest_seq": {
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "title": "Latest Seq",
+      "type": "integer"
+    },
+    "ledger": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Ledger"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "metrics": {
+      "items": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Metrics",
+      "type": "array"
+    },
+    "offers": {
+      "items": {
+        "$ref": "#/$defs/Offer"
+      },
+      "title": "Offers",
+      "type": "array"
+    },
+    "resumed": {
+      "title": "Resumed",
+      "type": "boolean"
+    },
+    "run_id": {
+      "format": "uuid",
+      "title": "Run Id",
+      "type": "string"
+    },
+    "scenario_id": {
+      "title": "Scenario Id",
+      "type": "string"
+    },
+    "state": {
+      "$ref": "#/$defs/State"
+    },
+    "workers": {
+      "items": {
+        "$ref": "#/$defs/Worker"
+      },
+      "title": "Workers",
+      "type": "array"
+    },
+    "workloads": {
+      "items": {
+        "$ref": "#/$defs/Workload"
+      },
+      "title": "Workloads",
+      "type": "array"
+    }
+  },
+  "required": [
+    "run_id",
+    "scenario_id",
+    "state",
+    "interrupted",
+    "resumed",
+    "latest_seq",
+    "workers",
+    "offers",
+    "agreement",
+    "workloads",
+    "ledger",
+    "collateral",
+    "metrics",
+    "error"
+  ],
+  "title": "RunSnapshot",
+  "type": "object"
+}

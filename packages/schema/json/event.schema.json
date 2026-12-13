@@ -1,0 +1,99 @@
+{
+  "$defs": {
+    "Provenance": {
+      "enum": [
+        "MEASURED",
+        "PUBLIC_QUOTE",
+        "CONFIGURED",
+        "REPLAY",
+        "UNKNOWN"
+      ],
+      "title": "Provenance",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "occurred_at": {
+      "format": "date-time",
+      "title": "Occurred At",
+      "type": "string"
+    },
+    "payload": {
+      "additionalProperties": true,
+      "title": "Payload",
+      "type": "object"
+    },
+    "provenance": {
+      "$ref": "#/$defs/Provenance"
+    },
+    "run_id": {
+      "format": "uuid",
+      "title": "Run Id",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "seq": {
+      "minimum": 1,
+      "title": "Seq",
+      "type": "integer"
+    },
+    "source": {
+      "enum": [
+        "control",
+        "worker",
+        "verifier",
+        "settlement",
+        "provider"
+      ],
+      "title": "Source",
+      "type": "string"
+    },
+    "type": {
+      "enum": [
+        "checkpoint.verified",
+        "consent.accepted",
+        "consent.rejected",
+        "delivery.accepted",
+        "escrow.funded",
+        "isolation.confirmed",
+        "lease.revoked",
+        "offer.quoted",
+        "receipt.accepted",
+        "receipt.rejected",
+        "run.aborting",
+        "run.closed",
+        "run.created",
+        "run.disputed",
+        "run.recovering",
+        "run.rejected",
+        "settlement.confirmed",
+        "settlement.pending",
+        "slot.future_locked",
+        "swap.committed",
+        "telemetry.sample",
+        "workload.interrupted",
+        "workload.resumed",
+        "workload.started"
+      ],
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "run_id",
+    "seq",
+    "type",
+    "occurred_at",
+    "source",
+    "provenance",
+    "payload"
+  ],
+  "title": "Event",
+  "type": "object"
+}
