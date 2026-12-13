@@ -37,12 +37,13 @@ test('integer accounting remains exact beyond JavaScript safe integers', () => {
 test('no explorer links for replay, simulated accounting, unconfirmed, invalid or local signatures', () => {
   const ledger = { ...fixtureLedger(7)!, settlement_mode: 'devnet' as const, network_id: 1 as const,
     chain_status: 'confirmed' as const, tx_signature: '2'.repeat(88) };
-  assert.match(explorer(ledger, false)!, /cluster=devnet$/);
-  assert.equal(explorer(ledger, true), null);
-  assert.equal(explorer({ ...ledger, settlement_mode: 'simulated' }, false), null);
-  assert.equal(explorer({ ...ledger, chain_status: 'pending' }, false), null);
-  assert.equal(explorer({ ...ledger, network_id: 0 }, false), null);
-  assert.equal(explorer({ ...ledger, tx_signature: 'https://invalid/' }, false), null);
+  assert.match(explorer(ledger, false, 'devnet')!, /cluster=devnet$/);
+  assert.equal(explorer(ledger, true, 'devnet'), null);
+  assert.equal(explorer({ ...ledger, settlement_mode: 'simulated' }, false, 'devnet'), null);
+  assert.equal(explorer({ ...ledger, chain_status: 'pending' }, false, 'devnet'), null);
+  assert.equal(explorer({ ...ledger, network_id: 0 }, false, 'devnet'), null);
+  assert.equal(explorer({ ...ledger, tx_signature: 'https://invalid/' }, false, 'devnet'), null);
+  for (const mode of [null, 'simulated', 'local_validator', 'mainnet']) assert.equal(explorer(ledger, false, mode), null);
 });
 test('duplicates and out-of-order events are ignored; gaps and wrong-run data cannot mutate state', () => {
   let state = receiveSnapshot(emptyRun(), snapshot(1));

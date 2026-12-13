@@ -1,16 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
-import type { Offer, Provenance } from './contracts.ts';
+import type { Offer, Provenance, RunEvent } from './contracts.ts';
 import { Drawer } from './Drawer.tsx';
 import { balance, explorer, money, settlementDescription } from './finance.ts';
 import { disputedFixture, fixtureBondTerms, fixtureCollateral, fixtureLedger, fixtureStages, fixtureTime } from './fixtures.ts';
-import { collateralView, executionEvidence, receiptEpochs } from './evidence.ts';
+import { collateralView, executionEvidence, negotiationEvidence, receiptEpochs } from './evidence.ts';
 import { journey, journeyPhases } from './journey.ts';
 import { metricSamples, short, stale, time } from './model.ts';
 import { emptyRun, followRun } from './stream.ts';
 import type { Connection } from './stream.ts';
 import { parseRunReadToken } from './readToken.ts';
 import type { RunReadToken } from './readToken.ts';
+import { DemoStartError, readOperatorHealth, startDemo } from './demo.ts';
+import type { OperatorHealth } from './demo.ts';
 
 const labels: Record<string, string> = {
   OBSERVE: 'Observing capacity', QUOTED: 'Quote received', CONSENTED: 'Consent recorded', FUTURE_LOCKED: 'Future slot held',
@@ -41,6 +43,9 @@ export default function App() {
   const [error, setError] = useState('');
   const [runId, setRunId] = useState('');
   const [session, setSession] = useState<RunReadToken | null>(null);
+  const [starting, setStarting] = useState(false);
+  const [startError, setStartError] = useState<DemoStartError | null>(null);
+  const [operatorHealth, setOperatorHealth] = useState<OperatorHealth | null>(null);
   const [formError, setFormError] = useState('');
   const [drawer, setDrawer] = useState<{ title: string; data?: unknown; connect?: boolean } | null>(null);
   const [filter, setFilter] = useState<'all' | 'cpu' | 'gpu'>('all');
@@ -48,7 +53,10 @@ export default function App() {
   const [lastRefresh, setLastRefresh] = useState<number | null>(null);
   const tokenRef = useRef<HTMLInputElement>(null);
   const runRef = useRef(run);
+  const marketQuote = useRef<RunEvent | null>(null);
   const activeRead = useRef<AbortController | null>(null);
+  const startRequest = useRef<AbortController | null>(null);
+  const startInFlight = useRef(false);
   const retryRef = useRef(0);
   const [retry, setRetry] = useState(0);
   const snapshot = mode === 'live' ? run.snapshot : null;
@@ -61,6 +69,8 @@ export default function App() {
   const ledger = replay ? fixtureLedger(stage, outcome === 'disputed' && stage === 7) : simulatedLedger ? null : snapshot?.ledger ?? null;
   const terms = snapshot?.agreement?.terms;
   const state = replay ? fixture.state : snapshot?.state;
+  const canStart = !session || state === 'CLOSED' || state === 'REJECTED';
+  const chainMode = replay ? 'OFFLINE REPLAY · NO CHAIN PAYMENTS' : !operatorHealth ? 'CHAIN MODE · CHECKING' : !operatorHealth.available ? 'CONTROLLER UNREACHABLE · CHAIN UNKNOWN' : operatorHealth.settlementMode === 'simulated' ? 'SIMULATED · NO CHAIN PAYMENTS' : operatorHealth.settlementMode === 'local_validator' ? 'CHAIN · LOCAL VALIDATOR' : operatorHealth.settlementMode === 'devnet' ? 'CHAIN · DEVNET' : 'CHAIN MODE UNKNOWN';
   const guidance = state ? journey[state] : null;
   const dangerous = !!state && ['REJECTED', 'ABORTING', 'RECOVERING', 'DISPUTED'].includes(state);
   const source = replay ? 'REPLAY' : 'UNKNOWN';
@@ -68,7 +78,7 @@ export default function App() {
   const amount = (value: string | null | undefined) => replay ? money(value) : value == null ? '—' : BigInt(value).toLocaleString('en-US');
   const offers = snapshot?.offers.filter(offer => filter === 'all' || offer.resource_class === filter) ?? [];
   const metrics = metricSamples(snapshot).filter(metric => metric.provenance === 'MEASURED');
-  const explorerUrl = explorer(ledger, replay);
+  const explorerUrl = explorer(ledger, replay, operatorHealth?.available ? operatorHealth.settlementMode : null);
   const allocations = ledger ? [ledger.provider_payable_base_units, ledger.seller_payable_base_units,
     ledger.fee_payable_base_units, ledger.refund_base_units, ledger.remaining_locked_base_units] : [];
   const escrow = ledger?.escrow_base_units ?? terms?.escrow_base_units ?? (replay ? '50000000' : null);
@@ -77,12 +87,19 @@ export default function App() {
   const collateralState = collateralView(collateral, state === 'DISPUTED');
   const epochEvidence = receiptEpochs(snapshot, run.events);
   const execution = executionEvidence(snapshot, run.events);
+  const negotiation = negotiationEvidence(snapshot, [...(marketQuote.current ? [marketQuote.current] : []), ...run.events]);
   const epochs = replay ? { seller: 1, buyer: stage >= 4 ? 2 : null, accepted: stage >= 5 ? 2 : null, matches: null } : epochEvidence;
   const epochLabel = (value: number | null) => value === null ? '—' : String(value);
   const open = (title: string, data: unknown) => setDrawer({ title, data });
-  const openConnection = () => { setFormError(''); setDrawer({ title: session ? 'Replace token or change run' : 'Connect to a controller run', connect: true }); };
+  const openConnection = () => { if (startInFlight.current) return; setFormError(''); setDrawer({ title: session ? 'Replace token or change run' : 'Connect to a controller run', connect: true }); };
 
   useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 1_000); return () => clearInterval(timer); }, []);
+  useEffect(() => () => startRequest.current?.abort(), []);
+  useEffect(() => {
+    const abort = new AbortController();
+    void readOperatorHealth(abort.signal).then(health => { if (!abort.signal.aborted) setOperatorHealth(health); });
+    return () => abort.abort();
+  }, []);
   useEffect(() => {
     if (!playing || !replay) return;
     if (stage === fixtureStages.length - 1) { setPlaying(false); return; }
@@ -95,24 +112,52 @@ export default function App() {
     activeRead.current = abort;
     setError('');
     void followRun({ ...session, initialState: runRef.current, signal: abort.signal,
-      onData: data => { if (!abort.signal.aborted) { runRef.current = data; setRun(data); setLastRefresh(data.snapshot ? Date.now() : null); } },
+      onData: data => { if (!abort.signal.aborted) {
+        if (!data.snapshot) marketQuote.current = null;
+        else { const observed = negotiationEvidence(data.snapshot, data.events); if (observed) marketQuote.current = observed.event; }
+        runRef.current = data; setRun(data); setLastRefresh(data.snapshot ? Date.now() : null);
+      } },
       onConnection: (value, message) => { if (!abort.signal.aborted) { setConnection(value); setError(message ?? ''); } },
     });
     return () => abort.abort();
   }, [session, mode, retry]);
 
+  function follow(credential: RunReadToken) {
+    activeRead.current?.abort();
+    if (session?.runId !== credential.runId) { marketQuote.current = null; runRef.current = emptyRun(); setRun(runRef.current); setLastRefresh(null); }
+    setRunId(credential.runId); setSession(credential); setPlaying(false); setMode('live'); setDrawer(null); setFormError(''); setStartError(null);
+  }
+  async function beginDemo() {
+    if (startInFlight.current) return;
+    startInFlight.current = true;
+    const abort = new AbortController();
+    startRequest.current = abort;
+    setStarting(true); setStartError(null);
+    try {
+      const health = await readOperatorHealth(abort.signal);
+      if (abort.signal.aborted) return;
+      setOperatorHealth(health);
+      if (!health.available) throw new DemoStartError('Controller unavailable. No start request was sent. Restore the local platform or follow an existing run.', 'retry');
+      if (!health.settlementMode) throw new DemoStartError('Chain mode is unknown. No start request was sent. Check the local operator configuration or follow an existing run.', 'retry');
+      const credential = await startDemo(abort.signal);
+      if (!abort.signal.aborted) follow(credential);
+    } catch (error) {
+      if (!abort.signal.aborted) setStartError(error instanceof DemoStartError ? error : new DemoStartError('Start result unknown. Follow the existing run; do not retry automatically.', 'observe'));
+    } finally {
+      startInFlight.current = false;
+      if (!abort.signal.aborted) setStarting(false);
+    }
+  }
   function connect(event: FormEvent) {
     event.preventDefault();
     const token = tokenRef.current?.value.trim() ?? '';
     try {
       const next = parseRunReadToken(token, runId);
-      activeRead.current?.abort();
-      if (session?.runId !== next.runId) { runRef.current = emptyRun(); setRun(runRef.current); setLastRefresh(null); }
       if (tokenRef.current) tokenRef.current.value = '';
-      setRunId(next.runId); setSession(next); setPlaying(false); setMode('live'); setDrawer(null); setFormError('');
+      follow(next);
     } catch (error) { setFormError((error as Error).message); }
   }
-  function disconnect() { activeRead.current?.abort(); runRef.current = emptyRun(); setSession(null); setConnection('closed'); setMode('live'); setRun(runRef.current); setLastRefresh(null); setPlaying(false); setStage(0); setError(''); }
+  function disconnect() { activeRead.current?.abort(); marketQuote.current = null; runRef.current = emptyRun(); setSession(null); setConnection('closed'); setMode('live'); setRun(runRef.current); setLastRefresh(null); setPlaying(false); setStage(0); setError(''); }
   function inspectOffer(offer: Offer) { open('Capacity offer · signed fields', { received_in_snapshot: lastRefresh && new Date(lastRefresh).toISOString(), offer }); }
 
   return <div className={`app ${reduced ? 'reduced-motion' : ''}`}>
@@ -120,29 +165,29 @@ export default function App() {
     <a className="skip" href="#continuity">Skip to workload continuity</a>
     <a className="skip" href="#settlement">Skip to settlement balances</a>
     <a className="skip" href="#events">Skip to execution evidence</a>
-    <p className="sr-only" role="status" aria-atomic="true">{replay ? `Offline replay. ${playing ? 'Playing.' : 'Paused.'} ${labels[state!]}.` : !session ? 'No run connected.' : tokenExpired ? 'Read token expired. Replace it to resume updates.' : error || `${connection}. ${state ? labels[state] : 'Waiting for controller state'}.${renewSoon ? ' Read token expires soon. Ask the operator for a replacement.' : ''}`}</p>
+    <p className="sr-only" role="status" aria-atomic="true">{replay ? `Offline replay. ${playing ? 'Playing.' : 'Paused.'} ${labels[state!]}.` : starting ? 'Requesting one real demonstration run.' : startError?.message ?? (!session ? 'Ready to start a demonstration or follow an existing run.' : tokenExpired ? 'Read token expired. Replace it to resume updates.' : error || `${connection}. ${state ? labels[state] : 'Waiting for controller state'}.${renewSoon ? ' Read token expires soon. Ask the operator for a replacement.' : ''}`)}</p>
     <header className="topbar"><a className="brand" href="#terminal" aria-label="LifeBoat compute exchange">
       <svg width="25" height="25" viewBox="0 0 28 28" fill="none" aria-hidden="true"><path d="M4 9h20l-5 13H9L4 9Z" stroke="currentColor" strokeWidth="1.6"/><path d="M9 9 14 3l5 6M9 15h10" stroke="currentColor" strokeWidth="1.6"/></svg>
       LifeBoat<span className="brand-rule" /> <span className="brand-sub">COMPUTE EXCHANGE</span></a>
       <div className="header-controls"><span className="environment">{replay ? 'OFFLINE CONTINGENCY' : 'OPERATOR TERMINAL'}</span>
-        <button className="connection-button" onClick={openConnection}>
+        <button className="connection-button" onClick={openConnection} disabled={starting}>
           <span className={`dot ${replay ? 'purple-dot' : connection === 'following' ? 'neutral-dot' : 'amber-dot'}`} />
           {replay ? 'Offline replay' : !session ? 'Connect observer' : tokenExpired ? 'Read token expired' : connection === 'following' ? 'Controller connected' : connection === 'closed' ? 'Stream complete' : connection}</button>
       </div></header>
 
     <main id="terminal" tabIndex={-1}><section className="intro"><div><div className="eyebrow">{!replay && snapshot ? <>Run <span className="mono">{snapshot.run_id}</span> · {snapshot.scenario_id}</> : 'A market for scheduling flexibility'}</div>
       <h1>{replay ? fixture.title : guidance?.title ?? 'Compute continuity, without the guesswork.'}</h1>
-      <p>{replay ? fixture.detail : guidance?.detail ?? 'Connect a run to follow actual capacity, workload evidence and settlement.'}</p>
+      <p>{replay ? fixture.detail : guidance?.detail ?? 'Start one autonomous CPU run. Follow signed receipts, workload recovery and settlement in the configured chain mode.'}</p>
     </div><div className="primary-controls">{replay ? <><button className="primary" onClick={() => {
       if (stage === 7) setStage(0); setPlaying(value => !value);
     }}>{playing ? 'Pause offline replay' : stage > 0 && stage < 7 ? 'Continue offline replay' : 'Play offline replay'}<span aria-hidden="true">{playing ? 'Ⅱ' : '↗'}</span></button>
-      <button className="text-button" onClick={disconnect}>Return to operator</button></> : <><button className="primary" onClick={openConnection}>{!session ? 'Follow existing run' : renewSoon ? 'Replace read token' : 'Change run / token'} <span aria-hidden="true">↗</span></button>
-      {session && <button className="text-button" onClick={disconnect}>Disconnect</button>}</>}</div></section>
+      <button className="text-button" onClick={disconnect}>Return to operator</button></> : starting ? <button className="primary" disabled aria-busy="true">Starting run…</button> : <><button className="primary" onClick={canStart && startError?.recovery !== 'observe' ? beginDemo : openConnection}>{canStart && startError?.recovery !== 'observe' ? session ? 'Start another demonstration' : 'Start demonstration' : !session ? 'Follow existing run' : renewSoon ? 'Replace read token' : 'Change run / token'} <span aria-hidden="true">↗</span></button>
+      {session ? <button className="text-button" onClick={disconnect}>Disconnect</button> : canStart && startError?.recovery !== 'observe' && <button className="text-button" onClick={openConnection}>Follow existing run</button>}</>}</div></section>
 
-    <div className={`truth-strip ${!replay && (error || renewSoon) ? 'warning-strip' : ''}`}>
-      <div><Source value={replay ? 'REPLAY' : !snapshot || error || tokenExpired || snapshot.error ? 'UNKNOWN' : 'MEASURED'} /><span>{replay ? 'Presentation fixtures only. No workers, verifier, provider or blockchain connected.' : tokenExpired ? `Read token expired. ${snapshot ? 'Snapshot retained; replace' : 'Replace'} the token to resume updates.` : error || snapshot?.error || (!snapshot ? 'Waiting for an authenticated snapshot.' : renewSoon ? 'Read token expires soon. Ask the operator for a replacement.' : 'Run-scoped observer. Reads only this run; no start or signing authority.')}</span></div>
+    <div className={`truth-strip ${!replay && (error || startError || renewSoon) ? 'warning-strip' : ''}`}>
+      <div><Source value={replay ? 'REPLAY' : !snapshot || error || startError || starting || tokenExpired || snapshot.error ? 'UNKNOWN' : 'MEASURED'} /><span>{replay ? 'Presentation fixtures only. No workers, verifier, provider or blockchain connected.' : starting ? 'Requesting the local autonomous lifecycle. Waiting for the controller; no progress is assumed.' : startError?.message ?? (tokenExpired ? `Read token expired. ${snapshot ? 'Snapshot retained; replace' : 'Replace'} the token to resume updates.` : error || snapshot?.error || (!snapshot ? 'Local operator start only. No admin or signing credential enters the browser.' : renewSoon ? 'Read token expires soon. Ask the operator for a replacement.' : 'Controller-reported evidence. The run token permits observation only.'))}</span></div>
       {replay ? <div className="replay-options"><label className="sr-only" htmlFor="replay-outcome">Replay outcome</label><select id="replay-outcome" value={outcome} onChange={event => { setOutcome(event.target.value); setStage(0); setPlaying(false); }}><option value="complete">Completion scenario</option><option value="disputed">Disputed scenario</option></select><label className="bond-toggle"><input type="checkbox" checked={bond} onChange={event => setBond(event.target.checked)} />Illustrate funded bond</label></div> :
-        <span className="mono">{session && connection !== 'error' && <span title={`Token expiry reported in its scope; controller verifies it: ${new Date(session.expiresAt).toISOString()}`}>{tokenExpired ? 'Expired' : `Token ${Math.max(0, Math.ceil((session.expiresAt - now) / 1_000))}s`} · </span>}{lastRefresh ? `Snapshot ${Math.max(0, Math.floor((now - lastRefresh) / 1_000))}s ago · seq ${snapshot?.latest_seq}` : 'Waiting for snapshot'}{connection === 'stale' && !tokenExpired ? <button onClick={() => setRetry(++retryRef.current)}>Retry</button> : null}</span>}
+        <span className="mono"><span aria-label="Configured chain mode">{chainMode}</span> · {session && connection !== 'error' && <span title={`Token expiry reported in its scope; controller verifies it: ${new Date(session.expiresAt).toISOString()}`}>{tokenExpired ? 'Expired' : `Token ${Math.max(0, Math.ceil((session.expiresAt - now) / 1_000))}s`} · </span>}{lastRefresh ? `Snapshot ${Math.max(0, Math.floor((now - lastRefresh) / 1_000))}s ago · seq ${snapshot?.latest_seq}` : 'No snapshot yet'}{connection === 'stale' && !tokenExpired ? <button onClick={() => setRetry(++retryRef.current)}>Retry</button> : null}</span>}
     </div>
 
     <section className="summary" aria-label="Exchange summary"><div><span className="eyebrow">Current state</span><strong className={dangerous ? 'amber' : 'accent'}>{state ? labels[state] : 'Not connected'}</strong><small>{replay ? 'Illustrative saga' : 'Controller-confirmed state'}</small></div>
@@ -167,6 +212,15 @@ export default function App() {
       <div className="route"><span>External spot</span><span>{replay ? '60.00 LBT' : 'Unknown'}</span></div>
       <div className="route route-active"><span>Compensated exchange</span><span>{replay ? '30.00 LBT' : 'Inspect market output'}</span></div>
       <p className="table-note">REPLAY · configured comparison, not a provider quote</p></>}
+      {!replay && negotiation && <><div className="section-heading ruled"><h3>Negotiation outcome</h3><Source value="CONFIGURED" /></div>
+        <p className="allocation-note">{negotiation.live ? 'Controller reports live model negotiation' : negotiation.fallback ? 'NOT LIVE · deterministic fallback' : 'Negotiation mode unknown'}</p>
+        {negotiation.mode && <p className="table-note">{negotiation.mode}</p>}
+        <dl className="payouts" aria-label="Quoted economics in integer base units">{[
+          ['Quoted cash', negotiation.cash], ['Economic cost estimate', negotiation.economic],
+          ['Seller compensation', negotiation.sellerCompensation], ['Seller net estimate', negotiation.sellerNet],
+        ].filter(([, value]) => value !== null).map(([label, value]) => <div className="payout" key={label}><dt>{label}</dt><dd><strong>{amount(value)}</strong></dd></div>)}</dl>
+        <button className="evidence-link" onClick={() => open('Negotiation result · controller-reported evidence', { event: negotiation.event, agreement: snapshot?.agreement, note: 'Quoted integer base units, not funds paid. Model selection cannot override signed terms or deterministic policy.' })}>Inspect decision & agreement <span>↗</span></button>
+      </>}
       <div className="section-heading ruled"><h3>Worker inventory</h3><span className="tiny muted">Heartbeat / UTC</span></div>
       {replay ? <div className="inventory-row"><div><b>CPU · single-host scenario</b><small>No physical worker connected</small></div><Source value="REPLAY" /></div> : !snapshot?.workers.length ? <Empty>No authenticated workers reported.</Empty> : snapshot.workers.map(worker =>
         <button className="inventory-row" key={worker.worker_id} onClick={() => open('Worker registration & telemetry', { capacity_provenance: 'CONFIGURED', note: 'Declared capacity is not independent proof of hardware ownership or provider authority.', worker })}><div><b>{worker.capacity} {worker.resource_class.toUpperCase()} · {short(worker.worker_id)}</b><small>{time(worker.last_seen_at)} · epoch {worker.lease_epoch} · CONFIGURED capacity</small></div><span className={stale(worker.last_seen_at, now) ? 'amber' : 'muted'}>{stale(worker.last_seen_at, now) ? 'Stale' : worker.status}</span></button>)}
@@ -195,7 +249,7 @@ export default function App() {
       <div className="handover-note"><span aria-hidden="true">↳</span>{replay ? 'REPLAY · illustrative ownership, not a physical transfer' : 'Owners shown only from snapshot offers; missing owners remain unknown.'}</div>
       <div className="section-heading ruled"><h3>Execution evidence</h3>{(replay || snapshot) && <button className="inline-button" onClick={() => open('Raw snapshot & metric provenance', replay ? { provenance: 'REPLAY', measured_execution: false, note: 'Presentation fixture; no execution timings or signatures are fabricated.' } : snapshot)}>Inspect ↗</button>}</div>
       {!!metrics.length && <div className="telemetry">{metrics.slice(0, 3).map((metric, index) => <button key={index} onClick={() => open(metric.name, metric)}><span className="eyebrow">{metric.name}</span><b>{metric.value.toLocaleString()} <small>{metric.unit}</small></b><small>{metric.provenance} · {time(metric.occurred_at)} UTC{stale(metric.occurred_at, now) ? ' · stale' : ''}</small></button>)}</div>}
-      {!replay && execution.checkpoint && <button className="evidence-link" onClick={() => open('Checkpoint acknowledgement · controller evidence', execution.checkpoint!.event)}>{execution.checkpoint.event.type === 'seller.resumed' ? 'Restore acknowledgement' : 'Checkpoint acknowledgement'} · {short(execution.checkpoint.digest)} <span>↗</span></button>}
+      {!replay && execution.checkpoint && <button className="evidence-link" onClick={() => open('Checkpoint acknowledgement · controller evidence', execution.checkpoint!.event)}>{execution.checkpoint.event.type === 'workload.resumed' ? 'Restore acknowledgement' : 'Checkpoint acknowledgement'} · {short(execution.checkpoint.digest)} <span>↗</span></button>}
       <button className={`epoch-strip ${epochs.matches === false ? 'epoch-mismatch' : ''}`} onClick={() => open('Receipt epoch handover', replay ? { provenance: 'REPLAY', ...epochs, signature_verified: false } : { ...epochEvidence, retained_events: run.events.length, note: 'Controller evidence only. Not an independent signature or physical-isolation verification. Missing history stays unknown.' })}>
         <span className="eyebrow">Receipt epoch handover <span aria-hidden="true">↗</span></span>
         <span className="epoch-values"><span>Seller <b>{epochLabel(epochs.seller)}</b></span><span aria-hidden="true">→</span><span>Buyer <b>{epochLabel(epochs.buyer)}</b></span><span>Receipt <b>{epochLabel(epochs.accepted)}</b></span></span>
@@ -221,7 +275,7 @@ export default function App() {
 
     <section id="events" tabIndex={-1} className="event-panel" aria-labelledby="event-heading"><header className="panel-title"><h2 id="event-heading"><span aria-hidden="true">04</span>Execution tape</h2><div className="event-tools"><span className="tiny muted">{replay ? `Fixture frame ${stage + 1} / ${fixtureStages.length}` : `${run.events.length} recent events · cursor ${run.cursor}`}</span><button className="inline-button" onClick={() => open('Event envelope & history', replay ? { provenance: 'REPLAY', frames: frames.slice(0, stage + 1), source_timestamp: fixtureTime } : run.events)}>Full evidence ↗</button></div></header>
       <div className="event-tape" role="region" aria-label="Recent execution events, newest first">{replay ? frames.slice(Math.max(0, stage - 2), stage + 1).reverse().map((frame, index) => <button className="event-row" key={frame.state} onClick={() => open('Development replay frame', { ...frame, provenance: 'REPLAY', occurred_at: fixtureTime, simulated: true })}><time>{time(fixtureTime)}</time><Source value="REPLAY" /><span className={index === 0 ? 'accent mono' : 'mono'}>{frame.event}</span><span>{frame.detail}</span><span aria-hidden="true">↗</span></button>) : run.events.length ? run.events.slice(-3).reverse().map(event => <button className="event-row" key={event.seq} onClick={() => open(`Event #${event.seq} · ${event.type}`, event)}><time>{time(event.occurred_at)}</time><Source value={event.provenance} /><span className="mono">{event.type}</span><span>#{event.seq} · {event.source}</span><span aria-hidden="true">↗</span></button>) : <Empty>{session ? 'Waiting for persisted events. Keepalive traffic does not imply execution.' : 'Connect a run to see persisted controller events.'}</Empty>}</div></section>
-    <footer className="footer"><span>{replay ? 'OFFLINE REPLAY · NO LIVE EXECUTION' : 'CONTROLLER EVIDENCE'}<span className="footer-separator">/</span>CPU is CPU. No connected-provider or production claims.</span>{!session && !replay && <button className="text-button" onClick={() => { setFilter('all'); setMode('replay'); }}>Offline contingency replay</button>}<label><input type="checkbox" checked={reduced} onChange={event => setReduced(event.target.checked)} />Reduced motion</label><span className="mono">UTC</span></footer>
+    <footer className="footer"><span>{replay ? 'OFFLINE REPLAY · NO LIVE EXECUTION' : 'CONTROLLER EVIDENCE'}<span className="footer-separator">/</span>CPU is CPU. No connected-provider or production claims.</span>{!session && !replay && !starting && <button className="text-button" onClick={() => { setFilter('all'); setMode('replay'); }}>Offline contingency replay</button>}<label><input type="checkbox" checked={reduced} onChange={event => setReduced(event.target.checked)} />Reduced motion</label><span className="mono">UTC</span></footer>
     </main>
     {drawer && <Drawer title={drawer.title} connection={!!drawer.connect} close={() => setDrawer(null)}>{drawer.connect ? <form className="connect-form" onSubmit={connect}>
       <p id="drawer-description">An operator mints a read token outside this browser. It reads only the selected run and expires. This terminal cannot mint or automatically renew credentials.</p>
