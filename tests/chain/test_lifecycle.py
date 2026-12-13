@@ -9,6 +9,8 @@ plane has no chain adapter, so it records the funding transaction as declared an
 controller's stop command is signed by the test with the controller key named in the terms.
 """
 
+import time
+
 from lifeboat_chain import State
 from lifeboat_chain import instructions as ix
 from lifeboat_schema import wire
@@ -29,6 +31,10 @@ def triple(message: str, signed: dict) -> tuple[bytes, bytes, bytes]:
     return bytes.fromhex(signer), bytes.fromhex(signed["signature"]), wire.encode(message, fields)
 
 
+RESPONSE_SECS = 120  # the stop command's response time; the terms require at least 30
+CLOCK_MARGIN_SECS = 30  # inside the programme's 60-second allowance for a message dated ahead of the cluster
+
+
 class LocalValidator(Chain):
     def __init__(self, world, deal):
         self.world, self.deal = world, deal
@@ -46,19 +52,38 @@ class LocalValidator(Chain):
             "tx_signature": self.signatures["fund"],
         }
 
+    def await_clock(self, signed_at: int) -> None:
+        """Wait until the cluster clock is within `CLOCK_MARGIN_SECS` of a time signed by the wall clock.
+
+        A loaded validator's clock runs behind the wall clock, and the workers and the verifier
+        date their messages by the wall clock. The programme refuses a message dated more than 60
+        seconds after the cluster's time, so evidence is submitted once the cluster has caught up,
+        as a relayer would; nothing about the message or the programme's check changes.
+        """
+        self.world.wait_chain_time(signed_at - CLOCK_MARGIN_SECS, timeout=600)
+
     def stop_command(self, command_id: str) -> None:
-        self.command = self.deal.command(2, command_id=command_id)
+        # Dated by the wall clock, the clock the worker dates its answer by. The harness default
+        # dates a command by the cluster clock, and on a loaded validator that clock runs behind:
+        # the worker's answer then reads as given after `respond_by` and the programme refuses it.
+        issued_at = int(time.time())
+        self.command = self.deal.command(
+            2, command_id=command_id, issued_at=issued_at, respond_by=issued_at + RESPONSE_SECS
+        )
 
     def release(self, stop_ack: dict) -> None:
+        self.await_clock(int(stop_ack["fields"]["occurred_at"]))
         intent = self.world.send(ix.accept_release(self.deal.address, self.command, triple("ack", stop_ack)))
         self.signatures["release"] = intent.signature
         assert self.deal.state().state is State.ACTIVE
 
     def meter(self, receipts: list[dict]) -> None:
+        self.await_clock(max(int(r["fields"]["issued_at"]) for r in receipts))
         self.deal.meter_to(len(receipts), receipt=lambda n: triple("receipt", receipts[n - 1]))
         assert self.deal.state().accepted_units == len(receipts)
 
     def resume(self, resume_ack: dict) -> None:
+        self.await_clock(int(resume_ack["fields"]["occurred_at"]))
         intent = self.world.send(ix.confirm_resume(self.deal.address, *triple("ack", resume_ack)))
         self.signatures["resume"] = intent.signature
 

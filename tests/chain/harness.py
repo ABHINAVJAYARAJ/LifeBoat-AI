@@ -147,6 +147,18 @@ class World:
             time.sleep(0.3)
 
 
+COMMITMENTS = ("processed", "confirmed", "finalized")
+
+
+def landed(status: dict | None, commitment: str) -> bool:
+    """True once a transaction failed or reached `commitment`, the level account reads are made at."""
+    if status is None:
+        return False
+    if status.get("err") is not None:
+        return True
+    return COMMITMENTS.index(status["confirmationStatus"]) >= COMMITMENTS.index(commitment)
+
+
 def as_wire_key(wallet: Keypair) -> Ed25519PrivateKey:
     return Ed25519PrivateKey.from_private_bytes(wallet.secret()[:32])
 
@@ -513,10 +525,18 @@ class Deal:
                 )
                 sent.append(last)
             deadline = time.monotonic() + 30
-            while time.monotonic() < deadline and not w.rpc.signature_status(last):
+            # Wait for the level the count is read at. A transaction the node has only processed is
+            # not yet in the confirmed state, and on a slow validator reading the count then looks
+            # like no progress.
+            while time.monotonic() < deadline and not landed(w.rpc.signature_status(last), w.rpc.commitment):
                 time.sleep(0.1)
             stalls = stalls + 1 if self.state().accepted_units == done else 0
-            assert stalls < 5, "metering made no progress"
+            head = sent[-len(range(done + 1, upto + 1, 2))]
+            assert stalls < 5, (
+                f"metering made no progress past {done}: "
+                f"first transaction of the batch {w.rpc.signature_status(head)}, "
+                f"cluster time {w.rpc.chain_time()}, wall time {int(time.time())}"
+            )
         return sent
 
     def meter_ixs(self, units: int, **overrides):
