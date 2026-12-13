@@ -659,15 +659,35 @@ def test_signed_option_a_commands_slashing_disputed_and_duplicate_claims(book):
     h_cmd_id, r_cmd_id = UUID(int=5001), UUID(int=5002)
 
     h_cmd, h_sig = _signed_command(
-        t, step="handover", kind="2", command_id=h_cmd_id, issued_at=handover - 5, respond_by=handover
+        t, step="handover", kind="3", command_id=h_cmd_id, issued_at=handover - 5, respond_by=handover
     )
     r_cmd, r_sig = _signed_command(
-        t, step="resume", kind="4", command_id=r_cmd_id, issued_at=resume - 5, respond_by=resume
+        t, step="resume", kind="5", command_id=r_cmd_id, issued_at=resume - 5, respond_by=resume
     )
+    with pytest.raises(MarketError, match="invalid command kind"):
+        verified_step_evidence(
+            t,
+            step="resume",
+            kind="4",
+            command=r_cmd,
+            command_signature_hex=r_sig,
+            published_at=resume - 5,
+            provider_key=KEY,
+        )
+    with pytest.raises(MarketError, match="invalid command kind"):
+        verified_step_evidence(
+            t,
+            step="handover",
+            kind="2",
+            command=h_cmd,
+            command_signature_hex=h_sig,
+            published_at=handover - 5,
+            provider_key=KEY,
+        )
     r_ok = verified_step_evidence(
         t,
         step="resume",
-        kind="4",
+        kind="5",
         command=r_cmd,
         command_signature_hex=r_sig,
         published_at=resume - 5,
@@ -679,7 +699,7 @@ def test_signed_option_a_commands_slashing_disputed_and_duplicate_claims(book):
     h_ok = verified_step_evidence(
         t,
         step="handover",
-        kind="2",
+        kind="3",
         command=h_cmd,
         command_signature_hex=h_sig,
         published_at=handover - 5,
@@ -702,7 +722,7 @@ def test_signed_option_a_commands_slashing_disputed_and_duplicate_claims(book):
     forged_cmd, forged_sig = _signed_command(
         t,
         step="handover",
-        kind="2",
+        kind="3",
         command_id=h_cmd_id,
         issued_at=handover - 5,
         respond_by=handover,
@@ -711,7 +731,7 @@ def test_signed_option_a_commands_slashing_disputed_and_duplicate_claims(book):
     h_forged = verified_step_evidence(
         t,
         step="handover",
-        kind="2",
+        kind="3",
         command=forged_cmd,
         command_signature_hex=forged_sig,
         published_at=handover - 5,
@@ -738,7 +758,7 @@ def test_signed_option_a_commands_slashing_disputed_and_duplicate_claims(book):
     h_backdated = verified_step_evidence(
         t,
         step="handover",
-        kind="2",
+        kind="3",
         command=h_cmd,
         command_signature_hex=h_sig,
         published_at=handover - 5,
@@ -748,7 +768,7 @@ def test_signed_option_a_commands_slashing_disputed_and_duplicate_claims(book):
     h_unpub = verified_step_evidence(
         t,
         step="handover",
-        kind="2",
+        kind="3",
         command=h_cmd,
         command_signature_hex=h_sig,
         published_at=None,
@@ -777,7 +797,7 @@ def test_signed_option_a_commands_slashing_disputed_and_duplicate_claims(book):
     h_silent_reachable = verified_step_evidence(
         t,
         step="handover",
-        kind="2",
+        kind="3",
         command=h_cmd,
         command_signature_hex=h_sig,
         published_at=handover - 5,

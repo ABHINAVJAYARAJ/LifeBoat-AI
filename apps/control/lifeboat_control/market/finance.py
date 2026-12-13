@@ -71,6 +71,12 @@ class FinancialGrid:
 DEFAULT_COLLATERAL = CollateralPolicy()
 
 
+STEP_KINDS: Mapping[str, frozenset[str]] = {
+    "handover": frozenset({"3", "4"}),  # lease revocation (3), isolation (4)
+    "resume": frozenset({"5"}),  # resume (5)
+}
+
+
 def verified_step_evidence(
     t: Terms,
     *,
@@ -90,6 +96,8 @@ def verified_step_evidence(
         slot_id, lease_epoch, deadline = str(t.future_slot_id), t.future_slot_epoch, int(seconds(t.resume_deadline))
     else:
         raise MarketError("step must be 'handover' or 'resume'")
+    if kind not in STEP_KINDS[step]:
+        raise MarketError(f"invalid command kind {kind!r} for {step} step")
     provider_key_id = _public_key(provider_key).hex() if provider_key is not None else None
     return step_evidence(
         command,
