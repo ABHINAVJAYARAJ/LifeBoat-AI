@@ -20,7 +20,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from lifeboat_schema import models, wire
@@ -231,7 +231,7 @@ def _negotiate_demo_quote(
         slot_id=future_slot_uuid,
         lease_epoch=int(terms["future_slot_epoch"]),
         rate=0,
-        start=240,
+        start=0,
         end=2400,
         opportunity=8_000_000,
     )
@@ -285,13 +285,9 @@ def _negotiate_demo_quote(
         max_spend_base_units=terms["escrow_base_units"],
     )
 
-    market_terms = models.Terms.model_validate(
-        {
-            **_terms_body(terms),
-            "buyer_workload_sha256": workload_hash(buyer_w),
-            "seller_workload_sha256": workload_hash(seller_w),
-        }
-    )
+    terms["buyer_workload_sha256"] = workload_hash(buyer_w)
+    terms["seller_workload_sha256"] = workload_hash(seller_w)
+    market_terms = models.Terms.model_validate(_terms_body(terms))
     m_hash = terms_hash(market_terms)
 
     def _make_policy(role: str, limit: int) -> Policy:
@@ -407,7 +403,7 @@ def run_autonomous_lifecycle(store: Store, run_id: str, chain_adapter: Any | Non
         program_id_hex = "11" * 32
         mint_hex = "22" * 32
 
-    provider_id = str(uuid4())
+    provider_id = str(uuid5(NAMESPACE_URL, f"lifeboat:provider:{wire.public_key_hex(provider)}"))
     buyer_id = str(uuid4())
     seller_id = str(uuid4())
     agreement_id = str(uuid4())
@@ -516,9 +512,8 @@ def run_autonomous_lifecycle(store: Store, run_id: str, chain_adapter: Any | Non
         lease = work / "current.lease"
         future_lease = work / "future.lease"
         write_lease_file(lease, slot, epoch, wire.public_key_hex(seller_worker), DEMO_LEASE_TTL_SECS)
-        (work / "terms.json").write_text(json.dumps(terms))
-
         # 1. Market discovery + bounded negotiation (live Featherless if configured, else NOT LIVE fallback).
+        # _negotiate_demo_quote binds terms' workload hashes to the negotiated Market workloads before signing.
         market_detail = _negotiate_demo_quote(
             db_path=work / "market.sqlite3",
             run_id=run_id,
@@ -528,6 +523,7 @@ def run_autonomous_lifecycle(store: Store, run_id: str, chain_adapter: Any | Non
             seller_key=seller,
             provider_key=provider,
         )
+        (work / "terms.json").write_text(json.dumps(terms))
         submit("offer.quoted", terms=_terms_body(terms), detail=market_detail)
         submit(
             "consent.accepted",
@@ -815,7 +811,7 @@ class DemoRunner:
                             self._store.append_event(
                                 run_id,
                                 failure_event,
-                                "controller",
+                                "control",
                                 "MEASURED",
                                 {"error": safe_err, "reason": safe_err},
                             )

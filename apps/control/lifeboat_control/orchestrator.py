@@ -831,8 +831,13 @@ def _submit_evidence_locked(
                         chain_result = chain_adapter.meter_to(run_id, terms, unexpired)
                         store.mark_receipts_posted_on_chain(run_id, chain_result.last_sequence)
             elif on_chain and ev.type in ("delivery.accepted", "run.recovering"):
-                receipts = store.accepted_receipts(run_id)
-                if receipts:
+                receipts = [
+                    r
+                    for r in store.accepted_receipts(run_id)
+                    if int(r["fields"].get("expires_at", 0)) == 0
+                    or int(r["fields"].get("expires_at", 0)) > received_at
+                ]
+                if len(receipts) > int(agreement["chain_metered_units"]):
                     chain_result = chain_adapter.meter_to(run_id, terms, receipts)
                     store.mark_receipts_posted_on_chain(run_id, chain_result.last_sequence)
             elif on_chain and ev.type == "workload.resumed":
@@ -850,8 +855,13 @@ def _submit_evidence_locked(
                 ):
                     raise Refused(409, "the seller has not resumed: settlement waits for resume_deadline")
                 if run["interrupted"]:
-                    receipts = store.accepted_receipts(run_id)
-                    if len(receipts) > agreement["chain_metered_units"]:
+                    receipts = [
+                        r
+                        for r in store.accepted_receipts(run_id)
+                        if int(r["fields"].get("expires_at", 0)) == 0
+                        or int(r["fields"].get("expires_at", 0)) > received_at
+                    ]
+                    if len(receipts) > int(agreement["chain_metered_units"]):
                         meter_res = chain_adapter.meter_to(run_id, terms, receipts)
                         store.mark_receipts_posted_on_chain(run_id, meter_res.last_sequence)
                 chain_result = chain_adapter.settle_and_pay(

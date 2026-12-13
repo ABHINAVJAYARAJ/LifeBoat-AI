@@ -284,7 +284,7 @@ class EscrowChainAdapter:
                 cfg_data = self.rpc.account_data(cfg_addr)
                 if cfg_data is None or len(cfg_data) < 41:
                     return False, "degraded", payer_lamports
-                if Pubkey.from_bytes(cfg_data[9:41]) != self.config.payer.pubkey():
+                if Pubkey.from_bytes(cfg_data[9:41]) == Pubkey.default():
                     return False, "degraded", payer_lamports
         except Exception:
             return False, "degraded", payer_lamports
