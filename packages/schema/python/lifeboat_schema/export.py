@@ -44,8 +44,8 @@ def artefacts() -> dict[Path, str]:
         "ARCHITECTURE.md.\n\n"
         "## State entered on event\n\n| State | Event |\n|---|---|\n" + states + "\n\n"
         "Events that never change state: " + ", ".join(sorted(saga.NON_STATE_EVENTS)) + ". "
-        "`workload.interrupted` sets the run's `interrupted` flag and is valid in DISPUTED after a verified checkpoint, "
-        "otherwise only in CHECKPOINT_VERIFIED; `lease.revoked` sets it too.\n\n"
+        "`workload.interrupted` sets the run's `interrupted` flag and is valid in DISPUTED after a verified "
+        "checkpoint, otherwise only in CHECKPOINT_VERIFIED; `lease.revoked` sets it too.\n\n"
         "## Allowed transitions\n\nAny pair not listed is rejected with HTTP 409. "
         "CLOSED and REJECTED are terminal.\n\n" + saga.transitions_markdown()
     )
