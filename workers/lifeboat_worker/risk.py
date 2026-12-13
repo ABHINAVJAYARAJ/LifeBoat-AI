@@ -83,9 +83,15 @@ def execute(
 
     `corrupt_rows` is a labelled fault injection: the worker commits to a wrong output.
     """
+    if chunk_rows < 1:
+        raise ValueError("chunk_rows must be positive")
     digest = shocks_sha256(shocks)
     written = 0
-    with open(out_path, "a", encoding="utf-8") as fh:
+    path = Path(out_path)
+    torn = path.exists() and path.stat().st_size > 0 and not path.read_bytes().endswith(b"\n")
+    with open(path, "a", encoding="utf-8") as fh:
+        if torn:
+            fh.write("\n")
         for start in range(0, len(rows), chunk_rows):
             fence.check()
             chunk = rows[start : start + chunk_rows]
