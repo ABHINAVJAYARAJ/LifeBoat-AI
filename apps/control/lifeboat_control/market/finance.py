@@ -217,6 +217,5 @@ def project_settlement(
         late_secs=delay.days * 86400 + delay.seconds + bool(delay.microseconds),
     )
     if pending:
-        rest = bond.returned + bond.held
-        return FinancialGrid(split, funded_bond, bond.buyer, bond.seller, 0, 0, rest)
+        return FinancialGrid(split, funded_bond, bond.buyer, bond.seller, 0, bond.held, bond.returned)
     return FinancialGrid(split, funded_bond, bond.buyer, bond.seller, bond.returned, bond.held)

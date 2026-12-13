@@ -425,10 +425,15 @@ def test_financial_grid_with_and_without_verified_funding(book):
             25_000_000
         )
         rest = 25_000_000 - claims
-        if handover_evidence is None or resume_evidence is None:
-            expected_bond = (0, 0, rest)
-        elif handover_evidence.command_signed_at is not None and handover_evidence.command_anchored_at is None:
+        handover_disputed = (
+            handover_evidence is not None
+            and handover_evidence.command_signed_at is not None
+            and handover_evidence.command_anchored_at is None
+        )
+        if handover_disputed:
             expected_bond = (0, rest, 0)
+        elif handover_evidence is None or resume_evidence is None:
+            expected_bond = (0, 0, rest)
         else:
             expected_bond = (rest, 0, 0)
         assert (result.provider_bond_return, result.provider_bond_held, result.provider_bond_pending) == expected_bond
@@ -597,6 +602,38 @@ def test_undetermined_fault_is_pending_until_the_evidence_window_closes(book, ca
         closed.provider_bond_held,
         closed.provider_bond_pending,
     ) == (0, 0, 0, 25_000_000, 0)
+
+
+@pytest.mark.parametrize("case", ["unanchored", "late_received_ack", "silent"])
+def test_closed_disputed_handover_holds_bond_while_resume_is_pending(book, case):
+    _, current, future, *_ = book
+    t = draft(128, current, future, bonded=True)[0].terms
+    funded = dict(funded_bond=25_000_000, verified_funding_terms_hash=terms_hash(t))
+    handover, resume = (int(seconds(deadline)) for deadline in (t.handover_deadline, t.resume_deadline))
+    closes = handover + t.dispute_window_secs
+    handover_ev = {
+        "unanchored": StepEvidence(handover, command_signed_at=handover - 5),
+        "late_received_ack": StepEvidence(handover, handover - 5, handover - 5, handover, handover + 1),
+        "silent": StepEvidence(handover, handover - 5, handover - 5),
+    }[case]
+    # Handover window has closed as DISPUTED while resume has no evidence yet (or its window is still open).
+    for resume_ev in (None, StepEvidence(resume, resume - 5, resume - 5)):
+        grid = project_settlement(
+            t,
+            accepted=0,
+            interrupted=True,
+            handover_evidence=handover_ev,
+            resume_evidence=resume_ev,
+            now=closes + 1,
+            **funded,
+        )
+        assert (
+            grid.buyer_claim,
+            grid.seller_claim,
+            grid.provider_bond_return,
+            grid.provider_bond_held,
+            grid.provider_bond_pending,
+        ) == (0, 0, 0, 25_000_000, 0)
 
 
 def _signed_command(
