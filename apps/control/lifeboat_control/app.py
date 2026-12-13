@@ -26,6 +26,7 @@ from lifeboat_schema import SCHEMA_VERSION, models, wire
 from lifeboat_schema.saga import TERMINAL, State
 
 from . import __version__, orchestrator
+from .chain import ChainError
 from .store import Conflict, NotFound, Store
 
 CHALLENGE_TTL_SECS = 60
@@ -78,7 +79,12 @@ bearer_scheme = HTTPBearer(auto_error=False, description="Admin token, or the re
 BEARER = Depends(bearer_scheme)
 
 
-def create_app(db_path: str | Path | None = None, api_token: str | None = None, ui_token: str | None = None) -> FastAPI:
+def create_app(
+    db_path: str | Path | None = None,
+    api_token: str | None = None,
+    ui_token: str | None = None,
+    chain_adapter=None,
+) -> FastAPI:
     db_path = db_path or os.environ.get("LIFEBOAT_DB", "var/lifeboat.sqlite3")
     api_token = api_token or os.environ.get("LIFEBOAT_API_TOKEN")
     if not api_token or len(api_token) < 16:
@@ -89,6 +95,7 @@ def create_app(db_path: str | Path | None = None, api_token: str | None = None, 
     store = Store(db_path)
     app = FastAPI(title="LifeBoat control plane", version=__version__)
     app.state.store = store
+    app.state.chain_adapter = chain_adapter
 
     def _bearer(request: Request, *tokens: str | None) -> None:
         """Exactly `Bearer <token>`: the scheme's case and any extra whitespace are not forgiven."""
@@ -110,7 +117,7 @@ def create_app(db_path: str | Path | None = None, api_token: str | None = None, 
             "schema_version": SCHEMA_VERSION,
             "service": "lifeboat-control",
             "version": __version__,
-            "settlement_mode": "simulated",
+            "settlement_mode": chain_adapter.settlement_mode if chain_adapter else "simulated",
         }
 
     @app.post("/runs", status_code=202, response_model=models.RunAccepted, dependencies=[Depends(ui)])
@@ -170,7 +177,7 @@ def create_app(db_path: str | Path | None = None, api_token: str | None = None, 
         """Verify one piece of evidence and append the event it supports."""
         received_at = int(time.time())
         try:
-            seq, type_ = store.advance(run_id, lambda db, run: orchestrator.decide(db, run, body, received_at))
+            seq, type_ = orchestrator.submit_evidence(store, run_id, body, received_at, chain_adapter)
         except NotFound as exc:
             raise HTTPException(404, "run not found") from exc
         except orchestrator.Refused as exc:
@@ -181,6 +188,65 @@ def create_app(db_path: str | Path | None = None, api_token: str | None = None, 
         if type_ == "receipt.rejected":
             reason = store.events_after(run_id, seq - 1)[0]["payload"]["reason"]
         return {"run_id": run_id, "seq": seq, "type": type_, "state": store.get_run(run_id)["state"], "reason": reason}
+
+    @app.post("/runs/{run_id}/commands", status_code=201, dependencies=[Depends(admin)])
+    def issue_command(run_id: str, body: dict):
+        """Issue and persist a controller-signed command (stop/revoke) bound to the run's terms."""
+        if chain_adapter is None:
+            raise HTTPException(501, "no chain adapter configured")
+        try:
+            store.get_run(run_id)
+        except NotFound as exc:
+            raise HTTPException(404, "run not found") from exc
+        rows = store.read("SELECT terms, funded_at FROM agreements WHERE run_id=?", (run_id,))
+        if not rows:
+            raise HTTPException(409, "run has no agreement terms yet")
+        kind_map = {"stop": 2, "revoke": 3}
+        raw_kind = body.get("kind")
+        kind = kind_map.get(raw_kind, raw_kind)
+        if kind not in (2, 3):
+            raise HTTPException(422, "kind must be 'stop' (2) or 'revoke' (3)")
+        try:
+            cmd = chain_adapter.issue_command(
+                json.loads(rows[0]["terms"]),
+                kind=kind,
+                command_id=body.get("command_id"),
+                respond_secs=int(body.get("respond_secs", 60)),
+                funded_at=rows[0]["funded_at"],
+            )
+        except ChainError as exc:
+            raise HTTPException(502, str(exc)) from exc
+        store.save_command(run_id, cmd["fields"]["command_id"], kind, cmd["fields"], cmd["signature"])
+        return {"run_id": run_id, "command_id": cmd["fields"]["command_id"], "kind": kind, **cmd}
+
+    @app.post("/runs/{run_id}/meter", status_code=200, dependencies=[Depends(admin)])
+    def meter_on_chain(run_id: str):
+        """Flush accepted receipts for a run to the escrow programme via `meter_to`."""
+        if chain_adapter is None:
+            raise HTTPException(501, "no chain adapter configured")
+        try:
+            store.get_run(run_id)
+        except NotFound as exc:
+            raise HTTPException(404, "run not found") from exc
+        rows = store.read("SELECT terms, chain_status FROM agreements WHERE run_id=?", (run_id,))
+        if not rows or rows[0]["chain_status"] != "confirmed":
+            raise HTTPException(409, "run is not funded on chain")
+        receipts = store.accepted_receipts(run_id)
+        try:
+            res = chain_adapter.meter_to(run_id, json.loads(rows[0]["terms"]), receipts)
+        except ChainError as exc:
+            raise HTTPException(502, str(exc)) from exc
+        store.mark_receipts_posted_on_chain(run_id, res.last_sequence)
+        return {
+            "run_id": run_id,
+            "agreement_address": res.agreement_address,
+            "accepted_units": res.accepted_units,
+            "last_sequence": res.last_sequence,
+            "meter_epoch": res.meter_epoch,
+            "tx_signatures": res.tx_signatures,
+            "chain_state": res.chain_state,
+            "verified_on_chain": True,
+        }
 
     @app.get("/runs/{run_id}/events", dependencies=[Depends(ui)])
     async def events(run_id: str, last_event_id: str | None = Header(default=None)):
@@ -294,6 +360,7 @@ def create_app(db_path: str | Path | None = None, api_token: str | None = None, 
                     "pool_id": enrolment["pool_id"],
                     "resource_class": grant.resource_class.value,
                     "capacity": grant.capacity,
+                    "enrolment": grant.model_dump_json(),
                 },
             )
         except Conflict as exc:

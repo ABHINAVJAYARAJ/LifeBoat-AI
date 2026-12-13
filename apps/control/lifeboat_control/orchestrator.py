@@ -18,8 +18,10 @@ from datetime import datetime
 from lifeboat_schema import models, wire
 from lifeboat_schema.collateral import BondTerms, StepEvidence, attribute
 from lifeboat_schema.receipts import MeterState, fail_over, reject_reason
-from lifeboat_schema.saga import State
+from lifeboat_schema.saga import RunState, State, TransitionError, reduce
 from lifeboat_schema.settlement import SettlementTerms, TermsError, settle
+
+from .chain import ChainError, ChainFundingResult, ChainMeterResult, ChainSettleResult, ChainStepResult
 
 CLOCK_SKEW_SECS = 30
 ROLE_CODE = {"buyer": "1", "seller": "2", "provider": "3"}
@@ -180,7 +182,7 @@ def _consent(db, run, ev: models.Evidence):
 NETWORK_OF_MODE = {"local_validator": "0", "devnet": "1"}
 
 
-def _funded(db, run, ev: models.Evidence):
+def _funded(db, run, ev: models.Evidence, chain_result: ChainFundingResult | None = None):
     agreement, terms = _agreement(db, run["run_id"])
     d = ev.detail
     now = int(time.time())
@@ -194,9 +196,10 @@ def _funded(db, run, ev: models.Evidence):
         raise Refused(422, "detail.settlement_mode must be simulated, local_validator or devnet")
     if str(d.get("amount_base_units")) != terms["escrow_base_units"]:
         raise Refused(409, "funded amount differs from the escrow in the terms")
-    tx = d.get("tx_signature")
-    if (mode == "simulated") != (tx is None):
-        raise Refused(422, "a transaction signature is required on a chain and forbidden when simulated")
+    if chain_result is None:
+        tx = d.get("tx_signature")
+        if (mode == "simulated") != (tx is None):
+            raise Refused(422, "a transaction signature is required on a chain and forbidden when simulated")
     if mode != "simulated" and NETWORK_OF_MODE[mode] != terms["network_id"]:
         raise Refused(409, "settlement mode names a different network from the signed terms")
     if now > int(terms["funding_deadline"]):
@@ -204,6 +207,39 @@ def _funded(db, run, ev: models.Evidence):
     bond_funded = bool(d.get("bond_funded"))
     if bond_funded and not int(terms["bond_base_units"]):
         raise Refused(409, "terms carry no bond to fund")
+    if chain_result is not None:
+        tx = chain_result.tx_signature
+        db.execute(
+            "UPDATE agreements SET settlement_mode=?, tx_signature=?, chain_status=?, agreement_address=?, "
+            "funded_at=?, chain_balances=?, bond_funded=? WHERE run_id=?",
+            (
+                mode,
+                tx,
+                "confirmed",
+                chain_result.agreement_address,
+                chain_result.funded_at,
+                json.dumps(chain_result.balances_after, sort_keys=True),
+                int(bond_funded),
+                run["run_id"],
+            ),
+        )
+        payload = {
+            "amount_base_units": terms["escrow_base_units"],
+            "settlement_mode": mode,
+            "tx_signature": tx,
+            "chain_signatures": chain_result.signatures,
+            "chain_state": chain_result.chain_state,
+            "agreement_address": chain_result.agreement_address,
+            "funded_at": chain_result.funded_at,
+            "on_chain_balances_before": chain_result.balances_before,
+            "on_chain_balances": chain_result.balances_after,
+            "verified_on_chain": True,
+            "collateral": "funded" if bond_funded else "no collateral",
+        }
+        return "escrow.funded", "settlement", "MEASURED", payload
+    tx = d.get("tx_signature")
+    if (mode == "simulated") != (tx is None):
+        raise Refused(422, "a transaction signature is required on a chain and forbidden when simulated")
     db.execute(
         "UPDATE agreements SET settlement_mode=?, tx_signature=?, bond_funded=? WHERE run_id=?",
         (mode, tx, int(bond_funded), run["run_id"]),
@@ -212,14 +248,15 @@ def _funded(db, run, ev: models.Evidence):
         "amount_base_units": terms["escrow_base_units"],
         "settlement_mode": mode,
         "tx_signature": tx,
-        # The controller has no chain adapter yet, so a declared transaction is not checked.
+        # The controller has no chain adapter configured, so a declared transaction is not checked.
         "verified_on_chain": False,
         "collateral": "funded" if bond_funded else "no collateral",
     }
     return "escrow.funded", "settlement", "CONFIGURED", payload
 
 
-def _ack(db, run, ev: models.Evidence, received_at: int | None = None):
+def _validate_ack(db, run, ev: models.Evidence, received_at: int | None = None):
+    """Validate an acknowledgement without mutating the database."""
     agreement, terms = _agreement(db, run["run_id"])
     kind, role = ACK_EVENTS[ev.type]
     a = ev.ack
@@ -259,7 +296,8 @@ def _ack(db, run, ev: models.Evidence, received_at: int | None = None):
         "occurred_at": str(occurred),
         "signer_id": signer,
     }
-    if not wire.verify("ack", fields, _sig(a.signature)):
+    sig_hex = _sig(a.signature)
+    if not wire.verify("ack", fields, sig_hex):
         raise Refused(403, "acknowledgement signature invalid")
     # Received before the write lock was taken, so waiting for it never makes evidence late.
     observed = int(time.time()) if received_at is None else received_at
@@ -268,8 +306,6 @@ def _ack(db, run, ev: models.Evidence, received_at: int | None = None):
     # Deadlines are judged on when the controller received the acknowledgement, never on the
     # signer's own clock alone: a late party cannot clear itself by backdating.
     effective = max(occurred, observed)
-    _once(db, run["run_id"], "command", str(a.command_id))
-    payload = {"ack": a.model_dump(mode="json"), "observed_at": observed}
     if resume:
         row = db.execute(
             "SELECT payload FROM events WHERE run_id=? AND type='checkpoint.verified' ORDER BY seq DESC LIMIT 1",
@@ -288,6 +324,31 @@ def _ack(db, run, ev: models.Evidence, received_at: int | None = None):
         )
         if not stopped or occurred + CLOCK_SKEW_SECS < interrupted_at:
             raise Refused(409, "resume acknowledgement is dated before the interruption")
+    return kind, role, fields, sig_hex, observed, effective
+
+
+def _ack(
+    db,
+    run,
+    ev: models.Evidence,
+    received_at: int | None = None,
+    chain_result: ChainStepResult | None = None,
+):
+    _, terms = _agreement(db, run["run_id"])
+    kind, role, _, _, observed, effective = _validate_ack(db, run, ev, received_at)
+    a = ev.ack
+    _once(db, run["run_id"], "command", str(a.command_id))
+    payload = {"ack": a.model_dump(mode="json"), "observed_at": observed}
+    if chain_result is not None:
+        payload.update(
+            {
+                "verified_on_chain": True,
+                "tx_signature": chain_result.tx_signature,
+                "chain_state": chain_result.chain_state,
+                "agreement_address": chain_result.agreement_address,
+            }
+        )
+    if kind == "resume":
         payload["within_resume_deadline"] = effective <= int(terms["resume_deadline"])
         db.execute("UPDATE agreements SET resumed_at=? WHERE run_id=?", (effective, run["run_id"]))
     elif kind in ("revoke", "isolation"):
@@ -349,16 +410,26 @@ def _swap(db, run, ev: models.Evidence):
 
 
 def _started(db, run, ev: models.Evidence):
-    """Buyer workload (re)started. After recovery it runs under a new, higher lease epoch."""
+    """Buyer workload (re)started. After recovery it runs under a new, higher lease epoch.
+
+    ASR14-05 ordering: advance `buyer_epoch` BEFORE reading `settled_sequence`, so no receipt
+    under the old epoch can be accepted after `settled_sequence` is snapshotted.
+    """
     agreement, _ = _agreement(db, run["run_id"])
     epoch = agreement["buyer_epoch"]
+    payload = {**ev.detail, "lease_epoch": epoch}
     if run["state"] == State.RECOVERING.value:
         if epoch is None:
             raise Refused(409, "the buyer never held the slot, so there is no lease to fail over")
         meter = fail_over(MeterState(epoch, agreement["accepted_units"], agreement["receipt_sequence"]), epoch + 1)
         epoch = meter.active_epoch
         db.execute("UPDATE agreements SET buyer_epoch=? WHERE run_id=?", (epoch, run["run_id"]))
-    return "workload.started", "control", "CONFIGURED", {**ev.detail, "lease_epoch": epoch}
+        settled_seq = db.execute("SELECT receipt_sequence FROM agreements WHERE run_id=?", (run["run_id"],)).fetchone()[
+            "receipt_sequence"
+        ]
+        payload["lease_epoch"] = epoch
+        payload["settled_sequence"] = settled_seq
+    return "workload.started", "control", "CONFIGURED", payload
 
 
 def _receipt(db, run, ev: models.Evidence):
@@ -391,13 +462,18 @@ def _receipt(db, run, ev: models.Evidence):
         return "receipt.rejected", "verifier", "MEASURED", {**summary, "reason": reason}
     _once(db, run["run_id"], "job", str(r.job_id))
     db.execute(
+        "INSERT INTO accepted_receipts (run_id, sequence, job_id, fields, signature, posted_on_chain) "
+        "VALUES (?,?,?,?,?,0)",
+        (run["run_id"], r.sequence, str(r.job_id), json.dumps(fields, sort_keys=True), _sig(r.signature)),
+    )
+    db.execute(
         "UPDATE agreements SET accepted_units=?, receipt_sequence=? WHERE run_id=?",
         (r.cumulative_accepted_units, r.sequence, run["run_id"]),
     )
     return "receipt.accepted", "verifier", "MEASURED", {**summary, "receipt": r.model_dump(mode="json")}
 
 
-def _settle(db, run, ev: models.Evidence, received_at: int):
+def _settle(db, run, ev: models.Evidence, received_at: int, chain_result: ChainSettleResult | None = None):
     agreement, terms = _agreement(db, run["run_id"])
     if run["interrupted"] and agreement["resumed_at"] is None and received_at <= int(terms["resume_deadline"]):
         # The fee and any late-resumption compensation are only known once the seller has
@@ -418,6 +494,12 @@ def _settle(db, run, ev: models.Evidence, received_at: int):
         interrupted=interrupted,
         resumed=interrupted and resumed,
     )
+    if chain_result is not None and tuple(chain_result.owed) != (out.provider, out.seller, out.fee, out.refund):
+        raise Refused(
+            502,
+            f"on-chain settlement split {chain_result.owed} disagrees with saga split "
+            f"{(out.provider, out.seller, out.fee, out.refund)}",
+        )
     ledger = {
         "escrow_base_units": terms["escrow_base_units"],
         "provider_payable_base_units": str(out.provider),
@@ -426,7 +508,19 @@ def _settle(db, run, ev: models.Evidence, received_at: int):
         "refund_base_units": str(out.refund),
         "remaining_locked_base_units": "0",
     }
-    db.execute("UPDATE agreements SET ledger=? WHERE run_id=?", (json.dumps(ledger), run["run_id"]))
+    if chain_result is not None:
+        db.execute(
+            "UPDATE agreements SET ledger=?, tx_signature=?, chain_status=?, chain_balances=? WHERE run_id=?",
+            (
+                json.dumps(ledger),
+                chain_result.settle_signature,
+                "confirmed",
+                json.dumps(chain_result.balances_after, sort_keys=True),
+                run["run_id"],
+            ),
+        )
+    else:
+        db.execute("UPDATE agreements SET ledger=? WHERE run_id=?", (json.dumps(ledger), run["run_id"]))
     events = [
         {"type": r["type"], "source": r["source"], "payload": json.loads(r["payload"])}
         for r in db.execute("SELECT type, source, payload FROM events WHERE run_id=? ORDER BY seq", (run["run_id"],))
@@ -438,13 +532,30 @@ def _settle(db, run, ev: models.Evidence, received_at: int):
         "seller_interrupted": interrupted,
         "seller_resumed_within_deadline": interrupted and resumed,
         "settlement_mode": agreement["settlement_mode"],
-        "verified_on_chain": False,
+        "verified_on_chain": chain_result is not None,
     }
+    if chain_result is not None:
+        payload.update(
+            {
+                "tx_signature": chain_result.settle_signature,
+                "payout_signature": chain_result.payout_signature,
+                "chain_state": chain_result.chain_state,
+                "agreement_address": chain_result.agreement_address,
+                "on_chain_balances_before": chain_result.balances_before,
+                "on_chain_balances": chain_result.balances_after,
+            }
+        )
+        return "settlement.confirmed", "settlement", "MEASURED", payload
     return "settlement.confirmed", "settlement", "CONFIGURED", payload
 
 
 def decide(
-    db: sqlite3.Connection, run: dict, ev: models.Evidence, received_at: int | None = None
+    db: sqlite3.Connection,
+    run: dict,
+    ev: models.Evidence,
+    received_at: int | None = None,
+    *,
+    chain_result=None,
 ) -> tuple[str, str, str, dict]:
     """Check one piece of evidence and return the event to append. Raises Refused."""
     if ev.type == "offer.quoted":
@@ -452,9 +563,9 @@ def decide(
     if ev.type == "consent.accepted":
         return _consent(db, run, ev)
     if ev.type == "escrow.funded":
-        return _funded(db, run, ev)
+        return _funded(db, run, ev, chain_result)
     if ev.type in ACK_EVENTS:
-        return _ack(db, run, ev, received_at)
+        return _ack(db, run, ev, received_at, chain_result)
     if ev.type == "swap.committed":
         return _swap(db, run, ev)
     if ev.type == "workload.started":
@@ -462,10 +573,194 @@ def decide(
     if ev.type == "receipt.accepted":
         return _receipt(db, run, ev)
     if ev.type == "settlement.confirmed":
-        return _settle(db, run, ev, received_at)
+        return _settle(db, run, ev, received_at, chain_result)
     if ev.type in CONTROL_EVENTS:
+        if isinstance(chain_result, ChainMeterResult):
+            payload = {
+                **ev.detail,
+                "verified_on_chain": True,
+                "accepted_units": chain_result.accepted_units,
+                "last_sequence": chain_result.last_sequence,
+                "meter_epoch": chain_result.meter_epoch,
+                "tx_signatures": chain_result.tx_signatures,
+                "chain_state": chain_result.chain_state,
+                "agreement_address": chain_result.agreement_address,
+            }
+            return ev.type, "settlement", "MEASURED", payload
         return ev.type, "control", "CONFIGURED", ev.detail
     raise Refused(422, f"{ev.type} cannot be submitted as evidence")
+
+
+def _signed_consent(consent_json: dict, terms: dict) -> dict:
+    """Reconstruct canonical signed consent fields + hex signature from stored JSON."""
+    return {
+        "fields": {
+            "version": "1",
+            "network_id": terms["network_id"],
+            "role": ROLE_CODE[consent_json["role"]],
+            "party_id": str(consent_json["party_id"]),
+            "agreement_id": str(consent_json["agreement_id"]),
+            "terms_hash": consent_json["terms_hash"],
+            "expires_at": str(_unix(datetime.fromisoformat(consent_json["expires_at"].replace("Z", "+00:00")))),
+            "signer_id": _key(consent_json["signer_id"]),
+        },
+        "signature": _sig(consent_json["signature"]),
+    }
+
+
+def _signed_enrolment(enrolment_json: dict) -> dict:
+    """Reconstruct canonical signed enrolment fields + hex signature from stored JSON."""
+    rc = {"cpu": "1", "gpu": "2"}[enrolment_json["resource_class"]]
+    return {
+        "fields": {
+            "version": "1",
+            "provider_id": str(enrolment_json["provider_id"]),
+            "pool_id": str(enrolment_json["pool_id"]),
+            "worker_id": _key(enrolment_json["worker_id"]),
+            "resource_class": rc,
+            "capacity": str(enrolment_json["capacity"]),
+            "not_before": str(_unix(datetime.fromisoformat(enrolment_json["not_before"].replace("Z", "+00:00")))),
+            "expires_at": str(_unix(datetime.fromisoformat(enrolment_json["expires_at"].replace("Z", "+00:00")))),
+            "signer_id": _key(enrolment_json["signer_id"]),
+        },
+        "signature": _sig(enrolment_json["signature"]),
+    }
+
+
+def submit_evidence(store, run_id: str, ev: models.Evidence, received_at: int, chain_adapter=None) -> tuple[int, str]:
+    """Two-phase evidence submission: confirm on chain first when an adapter is active, then advance the saga."""
+    if chain_adapter is None:
+        return store.advance(run_id, lambda db, run: decide(db, run, ev, received_at))
+
+    run = store.get_run(run_id)
+    current = RunState(
+        State(run["state"]),
+        run["latest_seq"],
+        bool(run["interrupted"]),
+        bool(run["resumed"]),
+        bool(run["checkpointed"]),
+        bool(run["isolated"]),
+    )
+    if ev.type != "receipt.accepted":
+        try:
+            reduce(current, ev.type)
+        except TransitionError as exc:
+            raise Refused(409, str(exc)) from exc
+
+    rows = store.read("SELECT * FROM agreements WHERE run_id=?", (run_id,))
+    agreement = rows[0] if rows else None
+    terms = json.loads(agreement["terms"]) if agreement else None
+    chain_result = None
+
+    try:
+        if ev.type == "escrow.funded":
+            if agreement is None or terms is None:
+                raise Refused(409, "run has no agreement terms yet")
+            mode = ev.detail.get("settlement_mode") or chain_adapter.settlement_mode
+            if mode != "simulated":
+                ev = ev.model_copy(update={"detail": {**ev.detail, "settlement_mode": mode}})
+                now = int(time.time())
+                consents_raw = json.loads(agreement["consents"])
+                if any(
+                    _unix(datetime.fromisoformat(c["expires_at"].replace("Z", "+00:00"))) <= now for c in consents_raw
+                ):
+                    raise Refused(409, "a consent has expired since it was accepted")
+                if str(ev.detail.get("amount_base_units")) != terms["escrow_base_units"]:
+                    raise Refused(409, "funded amount differs from the escrow in the terms")
+                if NETWORK_OF_MODE.get(mode) != terms["network_id"]:
+                    raise Refused(409, "settlement mode names a different network from the signed terms")
+                if now > int(terms["funding_deadline"]):
+                    raise Refused(409, "funding deadline has passed")
+                bond_funded = bool(ev.detail.get("bond_funded"))
+                if bond_funded and not int(terms["bond_base_units"]):
+                    raise Refused(409, "terms carry no bond to fund")
+
+                buyer_rows = store.read(
+                    "SELECT signer_id FROM parties WHERE role='buyer' AND party_id=?", (terms["buyer_id"],)
+                )
+                seller_rows = store.read(
+                    "SELECT signer_id FROM parties WHERE role='seller' AND party_id=?", (terms["seller_id"],)
+                )
+                provider_rows = store.read(
+                    "SELECT signer_id FROM providers WHERE provider_id=?", (terms["provider_id"],)
+                )
+                if not buyer_rows or not seller_rows or not provider_rows:
+                    raise Refused(409, "buyer, seller and provider keys must be registered before on-chain funding")
+
+                worker_filter = ev.detail.get("seller_worker_id")
+                if worker_filter:
+                    worker_rows = store.read(
+                        "SELECT worker_id, enrolment FROM workers WHERE worker_id=? AND provider_id=?",
+                        (_key(worker_filter), terms["provider_id"]),
+                    )
+                else:
+                    worker_rows = store.read(
+                        "SELECT worker_id, enrolment FROM workers WHERE provider_id=? AND enrolment IS NOT NULL",
+                        (terms["provider_id"],),
+                    )
+                if not worker_rows or not worker_rows[0]["enrolment"]:
+                    raise Refused(409, "seller worker must be enrolled before on-chain funding")
+
+                consents_by_role = {c["role"]: c for c in consents_raw}
+                chain_result = chain_adapter.open_and_fund(
+                    run_id,
+                    terms,
+                    buyer_wallet=buyer_rows[0]["signer_id"],
+                    seller_wallet=seller_rows[0]["signer_id"],
+                    provider_wallet=provider_rows[0]["signer_id"],
+                    seller_ack_key=worker_rows[0]["worker_id"],
+                    seller_consent=_signed_consent(consents_by_role["seller"], terms),
+                    provider_consent=_signed_consent(consents_by_role["provider"], terms),
+                    seller_enrolment=_signed_enrolment(json.loads(worker_rows[0]["enrolment"])),
+                    bond_funded=bond_funded,
+                )
+
+        elif agreement is not None and agreement["settlement_mode"] not in (None, "simulated"):
+            on_chain = agreement["chain_status"] == "confirmed"
+            if on_chain and ev.type in ("workload.interrupted", "lease.revoked"):
+                with store._tx() as db:
+                    _, _, fields, sig_hex, _, _ = _validate_ack(db, run, ev, received_at)
+                cmd = store.get_command(run_id, str(ev.ack.command_id))
+                if cmd is None:
+                    # Provider lease.revoked may arrive after workload.interrupted already confirmed release on chain.
+                    state_now = chain_adapter.agreement_state(chain_adapter.agreement_address(terms))
+                    if not (ev.type == "lease.revoked" and state_now.interrupted):
+                        raise Refused(409, f"no controller command recorded for command_id {ev.ack.command_id}")
+                    cmd = {"fields": {}, "signature": ""}
+                chain_result = chain_adapter.accept_release(
+                    run_id, terms, command=cmd, ack={"fields": fields, "signature": sig_hex}
+                )
+            elif on_chain and ev.type in ("delivery.accepted", "run.recovering"):
+                receipts = store.accepted_receipts(run_id)
+                if receipts:
+                    chain_result = chain_adapter.meter_to(run_id, terms, receipts)
+                    store.mark_receipts_posted_on_chain(run_id, chain_result.last_sequence)
+            elif on_chain and ev.type == "workload.resumed":
+                with store._tx() as db:
+                    _, _, fields, sig_hex, _, _ = _validate_ack(db, run, ev, received_at)
+                chain_result = chain_adapter.confirm_resume(run_id, terms, ack={"fields": fields, "signature": sig_hex})
+            elif on_chain and ev.type == "settlement.confirmed":
+                if (
+                    run["interrupted"]
+                    and agreement["resumed_at"] is None
+                    and received_at <= int(terms["resume_deadline"])
+                ):
+                    raise Refused(409, "the seller has not resumed: settlement waits for resume_deadline")
+                if run["interrupted"]:
+                    receipts = store.accepted_receipts(run_id)
+                    if len(receipts) > agreement["chain_metered_units"]:
+                        meter_res = chain_adapter.meter_to(run_id, terms, receipts)
+                        store.mark_receipts_posted_on_chain(run_id, meter_res.last_sequence)
+                chain_result = chain_adapter.settle_and_pay(
+                    run_id,
+                    terms,
+                    interrupted=bool(run["interrupted"]),
+                    mutual=bool(ev.detail.get("mutual")),
+                )
+    except ChainError as exc:
+        raise Refused(502, f"on-chain {ev.type} failed: {exc}") from exc
+
+    return store.advance(run_id, lambda db, run: decide(db, run, ev, received_at, chain_result=chain_result))
 
 
 def snapshot_parts(store, run: dict) -> tuple[dict | None, dict | None, dict | None]:
@@ -509,6 +804,7 @@ def snapshot_parts(store, run: dict) -> tuple[dict | None, dict | None, dict | N
                 "refund_base_units",
             )
         }
+        chain_status = a.get("chain_status") or "none"
         ledger = {
             **(
                 settled
@@ -519,10 +815,10 @@ def snapshot_parts(store, run: dict) -> tuple[dict | None, dict | None, dict | N
                 }
             ),
             "settlement_mode": a["settlement_mode"],
-            "chain_status": "none",
+            "chain_status": chain_status,
             "tx_signature": a["tx_signature"],
             "network_id": None if a["settlement_mode"] == "simulated" else int(f["network_id"]),
-            "provenance": "CONFIGURED",
+            "provenance": "MEASURED" if chain_status in ("confirmed", "finalized") else "CONFIGURED",
         }
         if a["bond_funded"]:
             # Claims and return are not implemented (G3); the bond is shown as locked.
