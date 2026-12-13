@@ -293,3 +293,12 @@ def return_bond(agreement: Pubkey, provider_token: Pubkey, mint: Pubkey) -> Inst
             _ro(TOKEN_PROGRAM_ID),
         ],
     )
+
+
+def close_jobs(agreement: Pubkey, rent_payer: Pubkey) -> Instruction:
+    """Delete a Closed agreement's job ledger; its rent goes to the wallet that opened the agreement."""
+    return Instruction(
+        PROGRAM_ID,
+        _disc("close_jobs"),
+        [_ro(agreement), _rw(jobs_address(agreement)), _rw(rent_payer)],
+    )

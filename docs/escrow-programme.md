@@ -24,6 +24,7 @@ An Anchor programme that holds a buyer's escrow in a programme-owned SPL token v
 | `payout` | anyone | destination token account is owned by the recorded wallet; amount not already paid | pays one recipient once; Closed when all are paid |
 | `expire_refund` | anyone, or with the seller's signature | never interrupted and the handover window has passed, or the seller waives | returns the whole escrow to the buyer; Closed |
 | `return_bond` | anyone | agreement is Settling or Closed | returns the bond to the provider wallet |
+| `close_jobs` | anyone | agreement is Closed; recipient is the wallet that paid for `open` | deletes the job ledger and returns its rent to that wallet |
 
 "Anyone" means the transaction's fee payer needs no authority: the instruction can only do what the signed evidence and the stored terms allow, and money only moves to the recorded wallets. That lets the controller, or any party, submit evidence and trigger payouts without holding a key that can redirect funds.
 
@@ -44,7 +45,7 @@ A receipt is accepted only when all of these hold:
 
 The provider is paid `accepted × rate` once, at settlement.
 
-Accepted job ids are kept in a per-agreement ledger account (`["jobs", agreement]`): a sorted array that grows by 16 bytes per receipt, searched before each insert. Whoever submits the receipt pays that rent (about 0.00011 SOL per job; about 0.11 SOL for 1,000). An account cannot exceed 10 MiB, which is why `open` refuses terms with `max_units` above 600,000.
+Accepted job ids are kept in a per-agreement ledger account (`["jobs", agreement]`): a sorted array that grows by 16 bytes per receipt, searched before each insert. Whoever submits the receipt pays that rent (about 0.00011 SOL per job; about 0.11 SOL for 1,000). An account cannot exceed 10 MiB, which is why `open` refuses terms with `max_units` above 600,000. Once the agreement is Closed, anyone can call `close_jobs`: it deletes the ledger and sends all of its rent to the wallet that paid for `open` (`rent_payer` on the agreement), not to the individual receipt submitters. The agreement account itself stays, so the same terms can never be opened again.
 
 Cost of rule 5 and 6: every unit is its own receipt on chain. Two receipts fit in one transaction, so 1,000 units take about 500 transactions. The measured local run is in `docs/evidence/escrow-programme.md`.
 
@@ -55,7 +56,7 @@ The two instructions immediately before it are native Ed25519 verifications of a
 1. The command is signed by the terms' `controller_id` and its `signer_id` is that key.
 2. The ack is a stop (kind 2) signed by the seller worker key or a lease revocation (kind 3) signed by the provider key, for the terms' current slot and epoch.
 3. The command names the same network, agreement, terms hash, slot, lease epoch, kind and `command_id` as the ack.
-4. `funded_at ≤ command.issued_at < command.respond_by`, `command.issued_at ≤ ack.occurred_at ≤ handover_deadline`, and the ack is not dated more than 60 s ahead of the cluster clock. `funded_at` is the cluster time of the buyer's deposit.
+4. `funded_at ≤ command.issued_at < command.respond_by`, `command.issued_at ≤ ack.occurred_at ≤ command.respond_by`, `ack.occurred_at ≤ handover_deadline`, and the ack is not dated more than 60 s ahead of the cluster clock. `funded_at` is the cluster time of the buyer's deposit.
 
 The ack's `subject_sha256` is stored as the checkpoint; `confirm_resume` requires the resume ack to name the same hash and to be dated on or after the stop.
 
@@ -70,7 +71,7 @@ The terms name the buyer, seller and provider by UUID and carry one key for this
 | provider wallet | provider consent (role 3) over this `terms_hash`, signed by that key | owner of the provider payout and bond accounts; signs lease revocations |
 | seller worker key | unexpired enrolment grant for that worker key, signed by the confirmed provider key for the terms' provider | signs stop and resume acks |
 
-`LIFEBOAT_PARTIES_V1` is defined in this lane (`lifeboat_chain.instructions.Parties.message`, `wire.rs`), not yet in `packages/schema/layouts.json`: tag, version u16, network u8, programme id, agreement id, terms hash, buyer wallet, seller wallet, provider wallet, seller worker key, controller key (260 bytes with the tag).
+`LIFEBOAT_PARTIES_V1` is defined in this lane (`lifeboat_chain.instructions.Parties.message`, `wire.rs`), not yet in `packages/schema/layouts.json`: tag, version u16, network u8, programme id, agreement id, terms hash, buyer wallet, seller wallet, provider wallet, seller worker key, controller key (262 bytes with the tag; golden vector in `programs/lifeboat_escrow/tests/parties_v1.json`).
 
 A consent is accepted only if it does not expire before the funding deadline, so funding never rests on a lapsed consent.
 

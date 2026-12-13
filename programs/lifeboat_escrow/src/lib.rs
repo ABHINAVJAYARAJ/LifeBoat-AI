@@ -99,6 +99,7 @@ pub mod lifeboat_escrow {
         a.fee_wallet = ctx.accounts.config.fee_wallet;
         a.verifier = Pubkey::new_from_array(t.verifier_id);
         a.controller = Pubkey::new_from_array(t.controller_id);
+        a.rent_payer = ctx.accounts.payer.key();
         a.mint = ctx.accounts.mint.key();
         a.escrow = t.escrow;
         a.rate = t.rate;
@@ -331,6 +332,7 @@ pub mod lifeboat_escrow {
             cmd.issued_at >= a.funded_at
                 && cmd.issued_at < cmd.respond_by
                 && cmd.issued_at <= ack.occurred_at
+                && ack.occurred_at <= cmd.respond_by
                 && ack.occurred_at <= a.handover_deadline
                 && ack.occurred_at <= now + MAX_CLOCK_SKEW_SECS,
             EscrowError::MessageTimeInvalid
@@ -660,6 +662,28 @@ pub mod lifeboat_escrow {
         ctx.accounts.agreement.bond_returned = ctx.accounts.agreement.bond_deposited;
         Ok(())
     }
+
+    /// Delete the job ledger of a Closed agreement and send its rent to the
+    /// wallet that opened the agreement. The agreement account stays, so the
+    /// same terms can never be opened again and no receipt can meter.
+    pub fn close_jobs(ctx: Context<CloseJobs>) -> Result<()> {
+        require!(
+            ctx.accounts.agreement.state == State::Closed,
+            EscrowError::InvalidState
+        );
+        let jobs = ctx.accounts.jobs.to_account_info();
+        require_keys_eq!(*jobs.owner, crate::ID, EscrowError::InvalidState);
+        let recipient = ctx.accounts.rent_payer.to_account_info();
+        let lamports = jobs.lamports();
+        **recipient.try_borrow_mut_lamports()? = recipient
+            .lamports()
+            .checked_add(lamports)
+            .ok_or(EscrowError::Arithmetic)?;
+        **jobs.try_borrow_mut_lamports()? = 0;
+        jobs.assign(&anchor_lang::system_program::ID);
+        jobs.resize(0)?;
+        Ok(())
+    }
 }
 
 /// Key and message of the Ed25519 instruction `back` places before this one.
@@ -950,6 +974,17 @@ pub struct ReturnBond<'info> {
     #[account(address = agreement.mint)]
     pub mint: Box<Account<'info, Mint>>,
     pub token_program: Program<'info, Token>,
+}
+
+#[derive(Accounts)]
+pub struct CloseJobs<'info> {
+    pub agreement: Box<Account<'info, Agreement>>,
+    /// CHECK: this agreement's job ledger, fixed by seeds; the handler checks its owner.
+    #[account(mut, seeds = [JOBS_SEED, agreement.key().as_ref()], bump)]
+    pub jobs: UncheckedAccount<'info>,
+    /// CHECK: only receives lamports; fixed to the wallet recorded at `open`.
+    #[account(mut, address = agreement.rent_payer @ EscrowError::WrongRecipient)]
+    pub rent_payer: UncheckedAccount<'info>,
 }
 
 #[event]

@@ -247,3 +247,36 @@ fn extreme_terms_cannot_overflow() {
         "units above the cap are refused"
     );
 }
+
+#[test]
+fn parties_binding_vector_parses_field_for_field() {
+    let path = format!("{}/tests/parties_v1.json", env!("CARGO_MANIFEST_DIR"));
+    let vectors: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(
+        vectors["length"].as_u64().unwrap() as usize,
+        wire::PARTIES_LEN
+    );
+    let mut valid = 0;
+    for case in vectors["cases"].as_array().unwrap() {
+        let bytes = hex::decode(case["message_hex"].as_str().unwrap()).unwrap();
+        let parsed = wire::parse_parties(&bytes);
+        if case["expect"] != "valid" {
+            assert!(parsed.is_none(), "{} must be refused", case["name"]);
+            continue;
+        }
+        valid += 1;
+        let p = parsed.unwrap();
+        let f = &case["fields"];
+        let field = |name: &str| f[name].as_str().unwrap().to_string();
+        assert_eq!(p.network_id as u64, num(&f["network_id"]));
+        assert_eq!(hex::encode(p.program_id), field("program_id"));
+        assert_eq!(hex::encode(p.agreement_id), field("agreement_id"));
+        assert_eq!(hex::encode(p.terms_hash), field("terms_hash"));
+        assert_eq!(hex::encode(p.buyer_wallet), field("buyer_wallet"));
+        assert_eq!(hex::encode(p.seller_wallet), field("seller_wallet"));
+        assert_eq!(hex::encode(p.provider_wallet), field("provider_wallet"));
+        assert_eq!(hex::encode(p.seller_worker_id), field("seller_worker_id"));
+        assert_eq!(hex::encode(p.signer_id), field("signer_id"));
+    }
+    assert_eq!(valid, 1);
+}
