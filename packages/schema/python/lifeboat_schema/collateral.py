@@ -8,12 +8,16 @@ escrow program implements it in G3. See docs/completion-guarantee.md.
 
 from __future__ import annotations
 
+import hashlib
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
 
+from . import wire
 from .settlement import MAX_BASE_UNITS, MAX_RATE, MAX_UNITS, TermsError
 
 LATE_PERIOD_SECS = 60
+PROVIDER_ROLE = "2"  # the `role` byte of a provider acknowledgement
 
 
 class Cause(str, Enum):
@@ -22,8 +26,28 @@ class Cause(str, Enum):
     PROVIDER_DEFAULT = "PROVIDER_DEFAULT"
     CONTROLLER_FAILURE = "CONTROLLER_FAILURE"
     NETWORK_PARTITION = "NETWORK_PARTITION"
-    DELAYED_SUBMISSION = "DELAYED_SUBMISSION"
+    DELAYED_SUBMISSION = "DELAYED_SUBMISSION"  # kept for compatibility; no longer returned (ASR-14)
     UNATTRIBUTED = "UNATTRIBUTED"  # silent provider with no proof it was reachable
+
+
+class Verdict(str, Enum):
+    """What an attributed step does to the bond."""
+
+    RELEASE = "RELEASE"  # the provider is not at fault for this step
+    SLASH = "SLASH"  # proven default: the step opens a capped claim
+    DISPUTED = "DISPUTED"  # fault cannot be established: the bond is held, neither returned nor paid
+    PENDING = "PENDING"  # the dispute window is still open
+
+
+VERDICT = {
+    Cause.NONE: Verdict.RELEASE,
+    Cause.CONTROLLER_FAILURE: Verdict.RELEASE,  # no command, or one that left too little time to answer
+    Cause.DELAYED_SUBMISSION: Verdict.DISPUTED,
+    Cause.NETWORK_PARTITION: Verdict.DISPUTED,  # a command whose publication cannot be verified
+    Cause.UNATTRIBUTED: Verdict.DISPUTED,
+    Cause.PROVIDER_DEFAULT: Verdict.SLASH,
+    Cause.PENDING: Verdict.PENDING,
+}
 
 
 @dataclass(frozen=True)
@@ -36,10 +60,13 @@ class StepEvidence:
         on the controller-to-provider link.
     respond_by: the deadline inside the signed command.
     ack_occurred_at: time inside the provider's signed acknowledgement, or None.
-    ack_submitted_at: chain time at which the acknowledgement landed, or None.
-    provider_seen_at: time inside any provider-signed message (heartbeat or
-        acknowledgement of another step) submitted for this agreement, or None.
-        It counts as proof the provider was reachable only when it falls
+        It is the provider's own claim and never clears a late answer by itself.
+    ack_submitted_at: time the chain or the controller received the acknowledgement, or None.
+    provider_seen_at: time the controller or chain received a message signed by
+        the provider's registered key (an acknowledgement of another step) for
+        this agreement, or None. A worker heartbeat does not qualify: it shows a worker reached
+        the controller, not that the provider could read the chain. It counts
+        as proof the provider was reachable only when it falls
         between the command becoming readable and the dispute window closing.
     """
 
@@ -57,21 +84,152 @@ def attribute(evidence: StepEvidence, *, now: int, dispute_window_secs: int, min
     if (e.ack_occurred_at is None) != (e.ack_submitted_at is None):
         raise TermsError("an acknowledgement has both a signed time and a submission time, or neither")
     closes = e.respond_by + dispute_window_secs
-    if e.ack_occurred_at is not None:
-        if e.ack_occurred_at > e.respond_by:
-            return Cause.PROVIDER_DEFAULT  # the provider's own signature says it was late
-        if e.ack_submitted_at <= e.respond_by:
-            return Cause.NONE
-        return Cause.DELAYED_SUBMISSION if e.ack_submitted_at <= closes else Cause.PROVIDER_DEFAULT
+    # The signed time is the signer's own claim: an answer is in time only if it was also received in time.
+    if e.ack_occurred_at is not None and max(e.ack_occurred_at, e.ack_submitted_at) <= e.respond_by:
+        return Cause.NONE
     if e.command_signed_at is None or e.command_signed_at > e.respond_by - min_response_secs:
         return Cause.CONTROLLER_FAILURE  # no command, or one that left the provider too little time
     if e.command_anchored_at is None or e.command_anchored_at > e.respond_by - min_response_secs:
         return Cause.NETWORK_PARTITION  # issued, but no proof the provider could have read it in time
+    if e.ack_occurred_at is not None and e.ack_occurred_at > e.respond_by:
+        return Cause.PROVIDER_DEFAULT  # it had the command in time and its own signature says it was late
+    if e.ack_occurred_at is not None and e.ack_submitted_at <= closes:
+        # Signed in time, received late: a slow submission and a backdated answer look the same.
+        return Cause.UNATTRIBUTED
+    # No answer, or one that only arrived after the window closed: silence through the window.
     if now <= closes:
         return Cause.PENDING
     reachable = e.provider_seen_at is not None and e.command_anchored_at <= e.provider_seen_at <= closes
     # A provider that was silent throughout may have been cut off from controller and chain alike.
     return Cause.PROVIDER_DEFAULT if reachable else Cause.UNATTRIBUTED
+
+
+def command_reject_reason(
+    command: Mapping[str, str],
+    signature_hex: str,
+    *,
+    terms: Mapping[str, str],
+    slot_id: str,
+    lease_epoch: int,
+    kind: str,
+    published_at: int | None = None,
+) -> str | None:
+    """Why a command does not count for one step of this agreement, or None if it does.
+
+    Only the controller key bound into the immutable terms (`controller_id`) can issue a
+    command a provider is answerable for; any other signer is a forged command. The command
+    must name this agreement, these terms and exactly the step (slot, lease epoch, kind) it
+    is evidence for. `published_at` is the chain time of publication when there is one: a
+    command dated after its own publication is refused.
+    """
+    if command.get("signer_id") != terms["controller_id"]:
+        return "not signed by the controller key bound in the terms"
+    if not wire.verify("command", command, signature_hex):
+        return "signature invalid"
+    if command["network_id"] != terms["network_id"] or command["agreement_id"] != terms["agreement_id"]:
+        return "names a different network or agreement"
+    if command["terms_hash"] != wire.digest("terms", terms):
+        return "names different terms"
+    if command["slot_id"] != slot_id or int(command["lease_epoch"]) != lease_epoch or command["kind"] != kind:
+        return "names a different slot, lease epoch or step"
+    if not int(command["issued_at"]) < int(command["respond_by"]) <= int(terms["expires_at"]):
+        return "response deadline is not after the issue time and within the terms"
+    if published_at is not None and int(command["issued_at"]) > published_at:
+        return "dated after its own publication"
+    return None
+
+
+@dataclass(frozen=True)
+class Answer:
+    """A provider acknowledgement and when the chain or the controller received it."""
+
+    fields: Mapping[str, str]
+    signature_hex: str
+    received_at: int
+
+
+def answer_reject_reason(answer: Answer, *, command: Mapping[str, str], provider_key_id: str) -> str | None:
+    """Why an acknowledgement does not answer `command`, or None if it does."""
+    a = answer.fields
+    if a.get("signer_id") != provider_key_id or a.get("role") != PROVIDER_ROLE:
+        return "not signed by the provider's registered key"
+    if not wire.verify("ack", a, answer.signature_hex):
+        return "signature invalid"
+    bound = ("network_id", "agreement_id", "terms_hash", "slot_id", "lease_epoch", "kind", "command_id")
+    if any(a[name] != command[name] for name in bound):
+        return "does not answer this command"
+    if not int(command["issued_at"]) <= int(a["occurred_at"]) <= answer.received_at:
+        return "dated before the command or after it was received"
+    return None
+
+
+def step_evidence(
+    command: Mapping[str, str] | None,
+    command_signature_hex: str | None,
+    *,
+    terms: Mapping[str, str],
+    slot_id: str,
+    lease_epoch: int,
+    kind: str,
+    respond_by: int,
+    published_at: int | None,
+    answer: Answer | None = None,
+    provider_key_id: str | None = None,
+    provider_seen_at: int | None = None,
+) -> StepEvidence:
+    """Build attribution evidence for one step from signed messages only.
+
+    A command that fails `command_reject_reason` counts as never issued, so the step can only
+    come out as CONTROLLER_FAILURE: a forged command never leads to a claim. `published_at` is
+    the chain time at which the command became readable; None means its publication cannot be
+    verified (a chain outage or a controller that never submitted it), which is never provider
+    fault. An answer that fails `answer_reject_reason` counts as no answer.
+    """
+    reason = "no command"
+    if command is not None and command_signature_hex is not None:
+        reason = command_reject_reason(
+            command,
+            command_signature_hex,
+            terms=terms,
+            slot_id=slot_id,
+            lease_epoch=lease_epoch,
+            kind=kind,
+            published_at=published_at,
+        )
+    if reason:
+        return StepEvidence(respond_by, provider_seen_at=provider_seen_at)
+    occurred = received = None
+    if answer is not None and provider_key_id is not None:
+        if answer_reject_reason(answer, command=command, provider_key_id=provider_key_id) is None:
+            occurred, received = int(answer.fields["occurred_at"]), answer.received_at
+    return StepEvidence(
+        int(command["respond_by"]),
+        command_signed_at=int(command["issued_at"]),
+        command_anchored_at=published_at,
+        ack_occurred_at=occurred,
+        ack_submitted_at=received,
+        provider_seen_at=provider_seen_at,
+    )
+
+
+def verdict(evidence: StepEvidence, *, now: int, dispute_window_secs: int, min_response_secs: int) -> Verdict:
+    """What one step does to the bond: release, slash, hold as disputed, or wait."""
+    return VERDICT[
+        attribute(evidence, now=now, dispute_window_secs=dispute_window_secs, min_response_secs=min_response_secs)
+    ]
+
+
+def claim_id(terms_hash: str, command_id: str) -> str:
+    """One claim per commanded step of one agreement."""
+    return hashlib.sha256(f"LIFEBOAT_CLAIM_V1:{terms_hash}:{command_id}".encode()).hexdigest()
+
+
+def open_claim(claimed: frozenset[str], terms_hash: str, command_id: str) -> frozenset[str]:
+    """Record a claim; a second claim on the same step is refused."""
+    cid = claim_id(terms_hash, command_id)
+    if cid in claimed:
+        raise TermsError("this step has already been claimed")
+    return claimed | {cid}
 
 
 @dataclass(frozen=True)
@@ -94,10 +252,11 @@ class BondSettlement:
     buyer: int
     seller: int
     returned: int
+    held: int = 0  # locked while a step is DISPUTED; released or slashed only by an explicit resolution
 
     @property
     def total(self) -> int:
-        return self.buyer + self.seller + self.returned
+        return self.buyer + self.seller + self.returned + self.held
 
 
 def settle_bond(
@@ -114,6 +273,8 @@ def settle_bond(
 ) -> BondSettlement:
     """Split a provider bond. Only Cause.PROVIDER_DEFAULT on a step opens a claim.
 
+    A step whose fault cannot be established (Verdict.DISPUTED) keeps the rest of the bond
+    held: it is neither paid out nor returned until an explicit resolution, which does not exist yet.
     An unfunded bond pays nothing and returns nothing: the agreement has no collateral.
     """
     terms.validate()
@@ -122,6 +283,8 @@ def settle_bond(
         raise TermsError("claim inputs must be non-negative integers")
     if seller_comp_paid > MAX_BASE_UNITS or max(rate, replacement_rate) > MAX_RATE or undelivered_units > MAX_UNITS:
         raise TermsError("claim inputs exceed bounds")
+    if Cause.PENDING in (handover, resume):
+        raise TermsError("the bond cannot be settled while a dispute window is open")
     if not funded:
         return BondSettlement(0, 0, 0)
     buyer = seller = 0
@@ -131,4 +294,7 @@ def settle_bond(
     if resume is Cause.PROVIDER_DEFAULT:
         periods = -(-late_secs // LATE_PERIOD_SECS)
         seller = min(periods * terms.late_rate, terms.seller_cap)
-    return BondSettlement(buyer, seller, terms.bond - buyer - seller)
+    rest = terms.bond - buyer - seller
+    if Verdict.DISPUTED in (VERDICT[handover], VERDICT[resume]):
+        return BondSettlement(buyer, seller, 0, rest)
+    return BondSettlement(buyer, seller, rest)

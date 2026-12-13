@@ -287,8 +287,10 @@ def test_receipt_replay_order_epoch_expiry_cap(receipts):
         val.validate(replay)
     with pytest.raises(ReceiptRejected, match="stale_epoch"):
         validator(terms, epoch=9).validate(rs[0])
+    with pytest.raises(ValueError, match="bound"):
+        ReceiptValidator(terms, slot_id=vectors.uid("x"), lease_epoch=8)
     with pytest.raises(ReceiptRejected, match="wrong_slot"):
-        ReceiptValidator(terms, slot_id=vectors.uid("x"), lease_epoch=8).validate(rs[0])
+        validator(terms).validate(resign({**rs[0]["fields"], "slot_id": terms["future_slot_id"]}))
     late = ReceiptValidator(
         terms, slot_id=terms["current_slot_id"], lease_epoch=8, clock=lambda: int(terms["expires_at"])
     )

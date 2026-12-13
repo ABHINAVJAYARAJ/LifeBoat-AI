@@ -9,7 +9,7 @@ import hashlib
 import json
 import sqlite3
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS runs (
   interrupted INTEGER NOT NULL DEFAULT 0,
   resumed INTEGER NOT NULL DEFAULT 0,
   checkpointed INTEGER NOT NULL DEFAULT 0,
+  isolated INTEGER NOT NULL DEFAULT 0,
   latest_seq INTEGER NOT NULL,
   created_at TEXT NOT NULL
 );
@@ -43,14 +44,42 @@ CREATE TABLE IF NOT EXISTS idempotency (
   request_sha256 TEXT NOT NULL,
   run_id TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS challenges (
-  challenge TEXT PRIMARY KEY,
-  expires_at INTEGER NOT NULL,
-  used INTEGER NOT NULL DEFAULT 0
+CREATE TABLE IF NOT EXISTS worker_challenges (
+  worker_id TEXT PRIMARY KEY,
+  challenge TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS providers (
   provider_id TEXT PRIMARY KEY,
   signer_id TEXT NOT NULL UNIQUE
+);
+CREATE TABLE IF NOT EXISTS parties (
+  role TEXT NOT NULL,
+  party_id TEXT NOT NULL,
+  signer_id TEXT NOT NULL,
+  PRIMARY KEY (role, party_id)
+);
+CREATE TABLE IF NOT EXISTS agreements (
+  run_id TEXT PRIMARY KEY REFERENCES runs(run_id),
+  agreement_id TEXT NOT NULL UNIQUE,
+  terms TEXT NOT NULL,
+  terms_body TEXT NOT NULL,
+  terms_hash TEXT NOT NULL,
+  consents TEXT NOT NULL DEFAULT '[]',
+  settlement_mode TEXT,
+  tx_signature TEXT,
+  bond_funded INTEGER NOT NULL DEFAULT 0,
+  buyer_epoch INTEGER,
+  accepted_units INTEGER NOT NULL DEFAULT 0,
+  receipt_sequence INTEGER NOT NULL DEFAULT 0,
+  resumed_at INTEGER,
+  ledger TEXT
+);
+CREATE TABLE IF NOT EXISTS used_evidence (
+  run_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  id TEXT NOT NULL,
+  PRIMARY KEY (run_id, kind, id)
 );
 CREATE TABLE IF NOT EXISTS workers (
   worker_id TEXT PRIMARY KEY,
@@ -85,6 +114,13 @@ class Store:
         db = self._connect()
         try:
             db.executescript(SCHEMA)
+            # Databases created before the isolation guard: the flag is rebuilt from the event log.
+            if "isolated" not in {c["name"] for c in db.execute("PRAGMA table_info(runs)")}:
+                db.execute("ALTER TABLE runs ADD COLUMN isolated INTEGER NOT NULL DEFAULT 0")
+                db.execute(
+                    "UPDATE runs SET isolated=1 "
+                    "WHERE run_id IN (SELECT run_id FROM events WHERE type='isolation.confirmed')"
+                )
         finally:
             db.close()
 
@@ -141,6 +177,14 @@ class Store:
 
     def append_event(self, run_id: str, type_: str, source: str, provenance: str, payload: dict[str, Any]) -> int:
         """Append one event if the saga allows it. Returns its sequence number."""
+        return self.advance(run_id, lambda db, run: (type_, source, provenance, payload))[0]
+
+    def advance(self, run_id: str, decide: Callable[[sqlite3.Connection, dict], tuple]) -> tuple[int, str]:
+        """Append the event `decide` returns, in the transaction that read the run.
+
+        `decide(db, run)` returns (type, source, provenance, payload) and may write
+        its own rows; they commit with the event or not at all. Returns (seq, type).
+        """
         with self._tx() as db:
             row = db.execute("SELECT * FROM runs WHERE run_id=?", (run_id,)).fetchone()
             if not row:
@@ -151,17 +195,42 @@ class Store:
                 bool(row["interrupted"]),
                 bool(row["resumed"]),
                 bool(row["checkpointed"]),
+                bool(row["isolated"]),
             )
+            type_, source, provenance, payload = decide(db, dict(row))
             try:
                 nxt = reduce(current, type_)
             except TransitionError as exc:
                 raise Conflict(str(exc)) from exc
             self._insert_event(db, run_id, nxt.seq, type_, source, provenance, payload)
             db.execute(
-                "UPDATE runs SET state=?, interrupted=?, resumed=?, checkpointed=?, latest_seq=? WHERE run_id=?",
-                (nxt.state.value, int(nxt.interrupted), int(nxt.resumed), int(nxt.checkpointed), nxt.seq, run_id),
+                "UPDATE runs SET state=?, interrupted=?, resumed=?, checkpointed=?, isolated=?, latest_seq=? "
+                "WHERE run_id=?",
+                (
+                    nxt.state.value,
+                    int(nxt.interrupted),
+                    int(nxt.resumed),
+                    int(nxt.checkpointed),
+                    int(nxt.isolated),
+                    nxt.seq,
+                    run_id,
+                ),
             )
-            return nxt.seq
+            return nxt.seq, type_
+
+    def read(self, sql: str, params: tuple = ()) -> list[dict]:
+        db = self._connect()
+        try:
+            return [dict(r) for r in db.execute(sql, params).fetchall()]
+        finally:
+            db.close()
+
+    def add_party(self, role: str, party_id: str, signer_id: str) -> None:
+        with self._tx() as db:
+            row = db.execute("SELECT signer_id FROM parties WHERE role=? AND party_id=?", (role, party_id)).fetchone()
+            if row and row["signer_id"] != signer_id:
+                raise Conflict("party already registered with a different key")
+            db.execute("INSERT OR IGNORE INTO parties VALUES (?,?,?)", (role, party_id, signer_id))
 
     def get_run(self, run_id: str) -> dict:
         db = self._connect()
@@ -214,16 +283,18 @@ class Store:
             db.close()
         return row["signer_id"] if row else None
 
-    def add_challenge(self, challenge: str, expires_at: int) -> None:
+    def add_challenge(self, worker_id: str, challenge: str, expires_at: int, now: int) -> None:
+        """Keep one live challenge per granted worker key, so issuance cannot grow storage."""
         with self._tx() as db:
-            db.execute("INSERT INTO challenges VALUES (?,?,0)", (challenge, expires_at))
+            db.execute("DELETE FROM worker_challenges WHERE expires_at < ?", (now,))
+            db.execute("INSERT OR REPLACE INTO worker_challenges VALUES (?,?,?)", (worker_id, challenge, expires_at))
 
     def register_worker(self, challenge: str, now: int, worker: dict) -> None:
         with self._tx() as db:
-            row = db.execute("SELECT * FROM challenges WHERE challenge=?", (challenge,)).fetchone()
-            if not row or row["used"] or row["expires_at"] < now:
+            row = db.execute("SELECT * FROM worker_challenges WHERE worker_id=?", (worker["worker_id"],)).fetchone()
+            if not row or row["challenge"] != challenge or row["expires_at"] < now:
                 raise Conflict("challenge unknown, used or expired")
-            db.execute("UPDATE challenges SET used=1 WHERE challenge=?", (challenge,))
+            db.execute("DELETE FROM worker_challenges WHERE worker_id=?", (worker["worker_id"],))
             if db.execute("SELECT 1 FROM workers WHERE worker_id=?", (worker["worker_id"],)).fetchone():
                 raise Conflict("worker already registered")
             db.execute(

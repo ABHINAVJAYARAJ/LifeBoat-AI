@@ -162,7 +162,7 @@ def terms_hash(terms: Terms) -> str:
     for name, value in terms:
         if isinstance(value, datetime):
             fields[name] = seconds(value)
-        elif name in {"program_id", "mint", "verifier_id"}:
+        elif name in {"program_id", "mint", "verifier_id", "controller_id"}:
             fields[name] = _public_key(value).hex()
         else:
             fields[name] = str(value)

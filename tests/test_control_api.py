@@ -236,8 +236,14 @@ def test_registration_rejections(client):
     assert client.post("/nodes/register", json=forged).status_code == 403
     assert client.post("/nodes/register", json=registration(client, challenge="ab" * 32)).status_code == 409
     assert client.post("/nodes/register", json=registration(client, issued=int(time.time()) - 600)).status_code == 403
+    assert client.post("/nodes/register", json=body).status_code == 409  # superseded by the newer challenge
+    body = registration(client)
     assert client.post("/nodes/register", json=body).status_code == 201
     assert client.post("/nodes/register", json=body).status_code == 409  # challenge replay
+    # A challenge is bound to the worker key it was issued for.
+    other = vectors.key("seller")
+    theirs = client.post("/nodes/challenge", json=enrolment(worker=vectors.key("verifier"))[0]).json()["challenge"]
+    assert client.post("/nodes/register", json=registration(client, key=other, challenge=theirs)).status_code == 409
     assert client.post("/nodes/register", json=registration(client)).status_code == 409  # same key again
 
 
@@ -328,3 +334,22 @@ def test_heartbeat_sequence_signature_and_fencing(client):
     assert client.post(url, json=heartbeat(7, key=other)).status_code == 403
     other_b58 = wire.base58_encode(bytes.fromhex(wire.public_key_hex(other)))
     assert client.post(f"/nodes/{other_b58}/heartbeat", json=heartbeat(1, key=other)).status_code == 403
+
+
+def test_challenge_issuance_does_not_grow_storage(client):
+    add_provider(client)
+    grant, _ = enrolment()
+    issued = [client.post("/nodes/challenge", json=grant).json()["challenge"] for _ in range(5)]
+    db = client.app.state.store._connect()
+    assert db.execute("SELECT COUNT(*) FROM worker_challenges").fetchone()[0] == 1
+    db.close()
+    # Only the latest challenge is live.
+    assert client.post("/nodes/register", json=registration(client, challenge=issued[0])).status_code == 409
+    assert client.post("/nodes/register", json=registration(client, challenge=issued[-1])).status_code == 201
+
+
+def test_openapi_declares_bearer_auth():
+    doc = json.loads((wire.SCHEMA_DIR / "openapi.json").read_text())
+    assert doc["components"]["securitySchemes"]["HTTPBearer"]["scheme"] == "bearer"
+    assert doc["paths"]["/providers"]["post"]["security"] == [{"HTTPBearer": []}]
+    assert "security" not in doc["paths"]["/nodes/register"]["post"]

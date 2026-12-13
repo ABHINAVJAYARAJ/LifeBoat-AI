@@ -127,6 +127,7 @@ class RunState:
     interrupted: bool = False
     resumed: bool = False
     checkpointed: bool = False
+    isolated: bool = False
 
 
 def reduce(run: RunState, event_type: str) -> RunState:
@@ -156,10 +157,18 @@ def reduce(run: RunState, event_type: str) -> RunState:
         raise TransitionError("seller already interrupted: use run.recovering, not run.aborting")
     if event_type == "run.recovering" and not run.interrupted:
         raise TransitionError("seller not interrupted: use run.aborting, not run.recovering")
+    if run.state == S.RECOVERING and event_type == "workload.started":
+        # The buyer may only (re)start on capacity that was isolated, and never once the seller is back on it.
+        if not run.isolated:
+            raise TransitionError("buyer cannot start: isolation was never confirmed")
+        if run.resumed:
+            raise TransitionError("buyer cannot start: the seller has resumed on the slot")
     if target == S.CHECKPOINT_VERIFIED:
         nxt = replace(nxt, checkpointed=True)
     if target == S.LEASE_REVOKED:
         nxt = replace(nxt, interrupted=True)
+    if target == S.ISOLATION_CONFIRMED:
+        nxt = replace(nxt, isolated=True)
     if target == S.SELLER_RESUMED:
         nxt = replace(nxt, resumed=True)
     return replace(nxt, state=target)
@@ -178,5 +187,7 @@ def transitions_markdown() -> str:
             guard = "seller not interrupted"
         elif event == "run.recovering" and src in (*ABORTABLE, S.DISPUTED):
             guard = "seller interrupted (workload.interrupted persisted)"
+        elif event == "workload.started" and src == S.RECOVERING:
+            guard = "isolation confirmed earlier and seller not resumed"
         lines.append(f"| {src.value} | {event} | {dst.value} | {guard} |")
     return "\n".join(lines) + "\n"

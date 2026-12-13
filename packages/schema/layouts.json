@@ -19,6 +19,7 @@
         ["future_slot_epoch", "u64"],
         ["mint", "pubkey"],
         ["verifier_id", "pubkey"],
+        ["controller_id", "pubkey"],
         ["buyer_workload_sha256", "bytes32"],
         ["seller_workload_sha256", "bytes32"],
         ["escrow_base_units", "u64"],

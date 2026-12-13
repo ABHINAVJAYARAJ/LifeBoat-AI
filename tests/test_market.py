@@ -111,6 +111,7 @@ def draft(
         future_slot_epoch=future.offer.lease_epoch,
         mint=KEY,
         verifier_id=KEY,
+        controller_id=KEY,
         buyer_workload_sha256=workload_hash(buyer),
         seller_workload_sha256=workload_hash(seller),
         escrow_base_units="50000000",
@@ -200,6 +201,7 @@ def book(tmp_path):
         program_id=KEY,
         mint=KEY,
         verifier_id=KEY,
+        controller_id=KEY,
     )
     market = Market(path, **config)
     for q in (current, future, spot):
@@ -376,7 +378,16 @@ def test_financial_grid_with_and_without_verified_funding(book):
         (StepEvidence(handover), StepEvidence(resume), False, False),
         (StepEvidence(handover, command_signed_at=handover - 5), None, False, False),
         (StepEvidence(handover, ack_occurred_at=handover, ack_submitted_at=handover + 1), None, False, False),
-        (StepEvidence(handover, ack_occurred_at=handover + 1, ack_submitted_at=handover + 1), None, True, False),
+        # A late answer is a default only when the command was readable in time (Assurance F2).
+        (StepEvidence(handover, ack_occurred_at=handover + 1, ack_submitted_at=handover + 1), None, False, False),
+        (
+            StepEvidence(
+                handover, handover - 5, handover - 5, ack_occurred_at=handover + 1, ack_submitted_at=handover + 1
+            ),
+            None,
+            True,
+            False,
+        ),
         (None, StepEvidence(resume, resume - 5, resume - 5, provider_seen_at=resume), False, True),
     )
     for count, delay, (handover_evidence, resume_evidence, handover_default, resume_default) in product(
@@ -398,7 +409,17 @@ def test_financial_grid_with_and_without_verified_funding(book):
         assert result.collateral_status == "funded"
         assert result.buyer.total == 50_000_000
         assert result.buyer.fee == (count * 3000 if not delay else 0)
-        assert result.buyer_claim + result.seller_claim + result.provider_bond_return == 25_000_000
+        claims = result.buyer_claim + result.seller_claim
+        assert claims + result.provider_bond_return + result.provider_bond_held == 25_000_000
+        # Fault is undetermined, so the rest is held rather than returned, when a step has no evidence
+        # at all or an authentic command whose publication is unverifiable.
+        undetermined = handover_evidence is None or resume_evidence is None
+        undetermined = undetermined or (
+            handover_evidence.command_signed_at is not None and handover_evidence.command_anchored_at is None
+        )
+        assert (result.provider_bond_return, result.provider_bond_held) == (
+            (0, 25_000_000 - claims) if undetermined else (25_000_000 - claims, 0)
+        )
         assert result.seller_claim == (min(5, (delay + 59) // 60) * 1_000_000 if resume_default else 0)
         assert result.buyer_claim == (min(20_000_000, 15_000_000 + (1000 - count) * 8000) if handover_default else 0)
     assert project_settlement(t, accepted=0, interrupted=False).buyer.refund == 50_000_000
@@ -434,7 +455,9 @@ def test_financial_grid_pays_both_defaults_without_double_charging_replacement(
         verified_funding_terms_hash=terms_hash(t),
         replacement_rate=replacement_rate,
         handover_evidence=StepEvidence(handover, handover - 5, handover - 5, provider_seen_at=handover),
-        resume_evidence=StepEvidence(resume, ack_occurred_at=resume + late_secs, ack_submitted_at=resume + late_secs),
+        resume_evidence=StepEvidence(
+            resume, resume - 5, resume - 5, ack_occurred_at=resume + late_secs, ack_submitted_at=resume + late_secs
+        ),
         now=resume + late_secs,
     )
     assert (result.buyer_claim, result.seller_claim, result.provider_bond_return) == expected

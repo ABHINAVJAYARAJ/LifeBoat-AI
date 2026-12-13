@@ -19,12 +19,13 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from lifeboat_schema import SCHEMA_VERSION, models, wire
 from lifeboat_schema.saga import TERMINAL, State
 
-from . import __version__
+from . import __version__, orchestrator
 from .store import Conflict, NotFound, Store
 
 CHALLENGE_TTL_SECS = 60
@@ -59,10 +60,22 @@ def _hex_sig(b64: str) -> str:
     return base64.b64decode(b64).hex()
 
 
+def _signing_key(b58: str) -> str:
+    """A key to put on file. One of small order would let anyone sign for its holder."""
+    key = _hex_key(b58)
+    if not wire.usable_public_key(key):
+        raise HTTPException(403, "not a usable Ed25519 public key")
+    return key
+
+
 def _unix(moment: datetime) -> int:
     if moment.tzinfo is None or moment.microsecond:
         raise HTTPException(422, "timestamps must be whole seconds with a UTC offset")
     return int(moment.timestamp())
+
+
+bearer_scheme = HTTPBearer(auto_error=False, description="Admin token, or the read-scoped UI token")
+BEARER = Depends(bearer_scheme)
 
 
 def create_app(db_path: str | Path | None = None, api_token: str | None = None, ui_token: str | None = None) -> FastAPI:
@@ -77,17 +90,18 @@ def create_app(db_path: str | Path | None = None, api_token: str | None = None, 
     app = FastAPI(title="LifeBoat control plane", version=__version__)
     app.state.store = store
 
-    def _bearer(authorization: str | None, *tokens: str | None) -> None:
-        given = (authorization or "").encode()
+    def _bearer(request: Request, *tokens: str | None) -> None:
+        """Exactly `Bearer <token>`: the scheme's case and any extra whitespace are not forgiven."""
+        given = request.headers.get("authorization", "").encode()
         if not any(t and hmac.compare_digest(given, f"Bearer {t}".encode()) for t in tokens):
             raise HTTPException(403, "missing or invalid bearer token")
 
-    def admin(authorization: str | None = Header(default=None)) -> None:
-        _bearer(authorization, api_token)
+    def admin(request: Request, _: HTTPAuthorizationCredentials | None = BEARER) -> None:
+        _bearer(request, api_token)
 
-    def ui(authorization: str | None = Header(default=None)) -> None:
+    def ui(request: Request, _: HTTPAuthorizationCredentials | None = BEARER) -> None:
         """Read runs and events and start a run. Accepts the UI token or the admin token."""
-        _bearer(authorization, api_token, ui_token)
+        _bearer(request, api_token, ui_token)
 
     @app.get("/health", response_model=models.Health)
     def health():
@@ -120,6 +134,7 @@ def create_app(db_path: str | Path | None = None, api_token: str | None = None, 
             run = store.get_run(run_id)
         except NotFound as exc:
             raise HTTPException(404, "run not found") from exc
+        agreement, ledger, collateral = orchestrator.snapshot_parts(store, run)
         return {
             "run_id": run["run_id"],
             "scenario_id": run["scenario_id"],
@@ -129,13 +144,43 @@ def create_app(db_path: str | Path | None = None, api_token: str | None = None, 
             "latest_seq": run["latest_seq"],
             "workers": [],
             "offers": [],
-            "agreement": None,
+            "agreement": agreement,
             "workloads": [],
-            "ledger": None,
-            "collateral": None,
+            "ledger": ledger,
+            "collateral": collateral,
             "metrics": [],
             "error": None,
         }
+
+    @app.post("/parties", status_code=201, response_model=models.PartyRegister, dependencies=[Depends(admin)])
+    def register_party(body: models.PartyRegister):
+        try:
+            store.add_party(body.role, str(body.party_id), _signing_key(body.signer_id))
+        except Conflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return body
+
+    @app.post(
+        "/runs/{run_id}/evidence",
+        status_code=201,
+        response_model=models.EvidenceResult,
+        dependencies=[Depends(admin)],
+    )
+    def evidence(run_id: str, body: models.Evidence):
+        """Verify one piece of evidence and append the event it supports."""
+        received_at = int(time.time())
+        try:
+            seq, type_ = store.advance(run_id, lambda db, run: orchestrator.decide(db, run, body, received_at))
+        except NotFound as exc:
+            raise HTTPException(404, "run not found") from exc
+        except orchestrator.Refused as exc:
+            raise HTTPException(exc.status, exc.reason) from exc
+        except Conflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        reason = None
+        if type_ == "receipt.rejected":
+            reason = store.events_after(run_id, seq - 1)[0]["payload"]["reason"]
+        return {"run_id": run_id, "seq": seq, "type": type_, "state": store.get_run(run_id)["state"], "reason": reason}
 
     @app.get("/runs/{run_id}/events", dependencies=[Depends(ui)])
     async def events(run_id: str, last_event_id: str | None = Header(default=None)):
@@ -178,7 +223,7 @@ def create_app(db_path: str | Path | None = None, api_token: str | None = None, 
     @app.post("/providers", status_code=201, response_model=models.Provider, dependencies=[Depends(admin)])
     def register_provider(body: models.ProviderRegister):
         try:
-            store.add_provider(str(body.provider_id), _hex_key(body.signer_id))
+            store.add_provider(str(body.provider_id), _signing_key(body.signer_id))
         except Conflict as exc:
             raise HTTPException(409, str(exc)) from exc
         return {"provider_id": body.provider_id, "signer_id": body.signer_id, "provenance": "CONFIGURED"}
@@ -189,7 +234,7 @@ def create_app(db_path: str | Path | None = None, api_token: str | None = None, 
             "version": "1",
             "provider_id": str(grant.provider_id),
             "pool_id": str(grant.pool_id),
-            "worker_id": _hex_key(grant.worker_id),
+            "worker_id": _signing_key(grant.worker_id),
             "resource_class": RESOURCE_CLASS_CODE[grant.resource_class.value],
             "capacity": str(grant.capacity),
             "not_before": str(_unix(grant.not_before)),
@@ -209,10 +254,11 @@ def create_app(db_path: str | Path | None = None, api_token: str | None = None, 
     @app.post("/nodes/challenge", response_model=models.Challenge)
     def challenge(body: models.Enrolment):
         """Issue a one-time challenge to the holder of a valid provider enrolment grant."""
-        _enrolment_fields(body)
+        worker = _enrolment_fields(body)["worker_id"]
         value = secrets.token_bytes(32).hex()
-        expires = int(time.time()) + CHALLENGE_TTL_SECS
-        store.add_challenge(value, expires)
+        now = int(time.time())
+        expires = now + CHALLENGE_TTL_SECS
+        store.add_challenge(worker, value, expires, now)
         return {"challenge": value, "expires_at": datetime.fromtimestamp(expires, timezone.utc)}
 
     @app.post("/nodes/register", status_code=201, response_model=models.Worker)

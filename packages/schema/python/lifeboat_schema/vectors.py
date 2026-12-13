@@ -55,6 +55,7 @@ def base_fields() -> dict[str, tuple[dict[str, str], str | None]]:
         "future_slot_epoch": "3",
         "mint": pub("mint"),
         "verifier_id": pub("verifier"),
+        "controller_id": pub("controller"),
         "buyer_workload_sha256": sha("buyer-workload-manifest"),
         "seller_workload_sha256": sha("seller-workload-manifest"),
         "escrow_base_units": "50000000",
