@@ -194,6 +194,8 @@ def train(
     cfg = cfg or TrainConfig()
     if not 0 < target_step <= cfg.total_steps:
         raise ValueError("target_step out of range")
+    if chunk_steps < 1:
+        raise ValueError("chunk_steps must be positive")
     started = time.perf_counter()
     trainer = Trainer(cfg)
     restored = None
