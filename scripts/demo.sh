@@ -27,7 +27,7 @@ done
 VENV="${VENV:-.venv}"
 STATE="$ROOT/var/demo"
 LOGS="$STATE/logs"
-API_PORT="${LIFEBOAT_PORT:-8000}"
+API_PORT=8000   # fixed: the terminal's /api proxy (apps/web/vite.config.ts) targets this port
 WEB_PORT=5173
 RPC_PORT="${LIFEBOAT_RPC_PORT:-8899}"
 SOLANA_BIN="$HOME/.local/share/solana/install/active_release/bin"
@@ -178,7 +178,10 @@ if [ "$CHECK" = 1 ]; then
 fi
 say "Ctrl-C stops everything. Next step: DEMO.md, 'Run the demonstration'."
 # Stop everything as soon as any one service dies, so a half-running platform is never left up.
-wait -n "${PIDS[@]}" || true
-for pid in "${PIDS[@]}"; do
-  kill -0 "$pid" 2>/dev/null || { say "a service stopped unexpectedly; see $LOGS/"; exit 1; }
+# Polls rather than `wait -n`, which macOS's system Bash (3.2) does not have.
+while :; do
+  for pid in "${PIDS[@]}"; do
+    kill -0 "$pid" 2>/dev/null || { say "a service stopped unexpectedly; see $LOGS/"; exit 1; }
+  done
+  sleep 1
 done
