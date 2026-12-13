@@ -46,7 +46,7 @@ A missing or stale heartbeat never proves revocation and never frees capacity.
 
 ## Commands and acknowledgements
 
-The worker pulls commands for its slot; each command has a `command_id`, the `terms_hash`, the slot and the epoch it applies to. The saga advances only on the signed `ack` message that answers a command:
+The worker pulls commands for its slot; each command has a `command_id`, the `terms_hash`, the slot and the epoch it applies to. A worker acts on a command, and acknowledges it, only after `workers/lifeboat_worker/commands.py` verifies it: signed by the terms' `controller_id` (`lifeboat_schema.collateral.command_reject_reason` checks signer, strict Ed25519 signature, network, agreement, `terms_hash`, slot, epoch, kind and `respond_by <= expires_at`), issued at most 30 s ahead of the worker clock, still inside `respond_by`, and never seen before (ids kept durably in `<dir>/commands.seen`). The acknowledgement repeats the verified `command_id`. The CLI takes each command as a signed JSON file (`--checkpoint-command`, `--stop-command`, `--resume-command`); a command that fails verification exits 6 (`command_rejected`) before any work and signs nothing. The saga advances only on the signed `ack` message that answers a command:
 
 | kind | Signer | Meaning | `subject_sha256` | Saga effect |
 |---|---|---|---|---|

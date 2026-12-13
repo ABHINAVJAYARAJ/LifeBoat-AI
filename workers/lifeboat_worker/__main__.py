@@ -12,12 +12,13 @@ import os
 import sys
 import time
 import uuid
+from pathlib import Path
 
-from . import acks, checkpoint, risk, telemetry, training
+from . import acks, checkpoint, commands, risk, telemetry, training
 from .fence import Fenced, FileFence, Lease, LeaseUnverified, StaticFence
 from .identity import load_or_create
 
-EXIT_FENCED, EXIT_UNVERIFIED, EXIT_CORRUPT = 3, 4, 5
+EXIT_FENCED, EXIT_UNVERIFIED, EXIT_CORRUPT, EXIT_COMMAND_REJECTED = 3, 4, 5, 6
 
 
 def _emit(doc: dict) -> None:
@@ -82,6 +83,23 @@ def cmd_train(args) -> int:
     resume_ack: list[dict] = []
     signs_acks = bool(terms) and not args.no_lease
 
+    # A command is acted on and acknowledged only after it verifies against the terms' controller key.
+    verified: dict[str, str] = {}
+    given = {"checkpoint": args.checkpoint_command, "stop": args.stop_command, "resume": args.resume_command}
+    try:
+        seen = commands.SeenCommands(Path(args.dir) / "commands.seen")
+        for kind, path in given.items():
+            if not path:
+                continue
+            if not terms or args.no_lease:
+                raise commands.CommandRejected("commands need --terms and a lease")
+            doc = commands.load(path)
+            commands.verify(doc, terms=terms, slot_id=args.slot, lease_epoch=args.epoch, seen=seen, kind=kind)
+            verified[kind] = doc["fields"]["command_id"]
+    except commands.CommandRejected as exc:
+        _emit({**base, "outcome": "command_rejected", "reason": exc.reason, "acks": []})
+        return EXIT_COMMAND_REJECTED
+
     def ack(kind: str, command_id: str, subject: str) -> dict:
         return acks.build(
             ident,
@@ -96,8 +114,8 @@ def cmd_train(args) -> int:
 
     def on_chunk(record: dict) -> None:
         # The seller has resumed once its first chunk after restoring commits, not when training finishes.
-        if signs_acks and record["restored_sha256"] and args.resume_command and not resume_ack:
-            resume_ack.append(ack("resume", args.resume_command, record["restored_sha256"]))
+        if signs_acks and record["restored_sha256"] and "resume" in verified and not resume_ack:
+            resume_ack.append(ack("resume", verified["resume"], record["restored_sha256"]))
 
     try:
         result = training.train(
@@ -115,10 +133,9 @@ def cmd_train(args) -> int:
     signed = []
     if signs_acks:
         if result["stopped_by_command"]:
-            if args.checkpoint_command:
-                signed.append(ack("checkpoint", args.checkpoint_command, result["checkpoint_sha256"]))
-            if args.stop_command:
-                signed.append(ack("stop", args.stop_command, result["checkpoint_sha256"]))
+            for kind in ("checkpoint", "stop"):
+                if kind in verified:
+                    signed.append(ack(kind, verified[kind], result["checkpoint_sha256"]))
         signed.extend(resume_ack)
     _emit({**base, "outcome": "ok", "started_at": started_at, "ended_at": time.time(), **result, "acks": signed})
     return 0
@@ -188,9 +205,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--stop-at", type=int)
     p.add_argument("--chunk", type=int, default=10)
     p.add_argument("--terms", help="terms JSON (wire fields); required for signed acks")
-    p.add_argument("--checkpoint-command")
-    p.add_argument("--stop-command")
-    p.add_argument("--resume-command")
+    for kind in ("checkpoint", "stop", "resume"):
+        p.add_argument(f"--{kind}-command", help=f"controller-signed {kind} command JSON file")
     p.set_defaults(fn=cmd_train)
 
     p = sub.add_parser("risk", help="integer risk rows with fenced chunks")

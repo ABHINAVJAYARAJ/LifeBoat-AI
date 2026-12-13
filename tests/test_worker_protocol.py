@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from lifeboat_control.app import create_app
 from lifeboat_control.app import telemetry_sha256 as control_telemetry_sha256
 from lifeboat_schema import models, vectors, wire
-from lifeboat_worker import acks, telemetry, training
+from lifeboat_worker import acks, commands, telemetry, training
 from lifeboat_worker.client import ControlPlaneClient, ControlPlaneError, sign_enrolment, telemetry_sha256
 from lifeboat_worker.fence import (
     Fenced,
@@ -18,6 +18,7 @@ from lifeboat_worker.fence import (
     LeaseUnverified,
     write_lease_file,
 )
+from lifeboat_worker.g1 import write_command
 from lifeboat_worker.identity import load_or_create
 
 from .compute_helpers import run_cli, terms_now
@@ -297,7 +298,15 @@ def test_worker_process_signs_checkpoint_stop_and_resume_acks(tmp_path):
         "terms.json",
     ]
     rc, out = run_cli(
-        [*base, "--stop-at", "40", "--checkpoint-command", vectors.uid("c1"), "--stop-command", vectors.uid("c2")],
+        [
+            *base,
+            "--stop-at",
+            "40",
+            "--checkpoint-command",
+            write_command(tmp_path, "c1", "checkpoint", terms, SLOT, 7),
+            "--stop-command",
+            write_command(tmp_path, "c2", "stop", terms, SLOT, 7),
+        ],
         tmp_path,
     )
     assert rc == 0 and [a["fields"]["kind"] for a in out["acks"]] == ["1", "2"]
@@ -311,7 +320,7 @@ def test_worker_process_signs_checkpoint_stop_and_resume_acks(tmp_path):
             lease_epoch=7,
             subject_sha256=out["checkpoint_sha256"],
         )
-    rc, res = run_cli([*base, "--resume-command", vectors.uid("c3")], tmp_path)
+    rc, res = run_cli([*base, "--resume-command", write_command(tmp_path, "c3", "resume", terms, SLOT, 7)], tmp_path)
     assert rc == 0 and res["step"] == 100
     acks.verify(
         res["acks"][0],
@@ -323,3 +332,53 @@ def test_worker_process_signs_checkpoint_stop_and_resume_acks(tmp_path):
         command_id=vectors.uid("c3"),
         subject_sha256=out["checkpoint_sha256"],
     )
+
+
+def _forged_stop(tmp_path, terms, key=None, **changes):
+    now = int(time.time())
+    args = dict(
+        kind="stop",
+        terms=terms,
+        slot_id=SLOT,
+        lease_epoch=7,
+        command_id=vectors.uid("forged"),
+        issued_at=now,
+        respond_by=now + 30,
+    )
+    args.update(changes)
+    path = tmp_path / "forged.json"
+    path.write_text(json.dumps(commands.sign(key or vectors.key("buyer"), **args)))
+    return str(path)
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["wrong signer", "wrong epoch", "wrong kind", "replayed", "unsigned"],
+)
+def test_worker_refuses_an_unverified_command_before_acting(tmp_path, case):
+    terms = terms_now()
+    (tmp_path / "terms.json").write_text(json.dumps(terms))
+    ident = load_or_create(tmp_path / "w.key")
+    lease_file(tmp_path / "lease", 7, ident.public_hex)
+    base = ["train", "--key", "w.key", "--lease-file", "lease", "--slot", SLOT, "--epoch", "7"]
+    base += ["--dir", "c", "--terms", "terms.json", "--stop-at", "40"]
+    controller = vectors.key("controller")
+    if case == "wrong signer":
+        flag = ["--stop-command", _forged_stop(tmp_path, terms)]
+    elif case == "wrong epoch":
+        flag = ["--stop-command", _forged_stop(tmp_path, terms, controller, lease_epoch=6)]
+    elif case == "wrong kind":
+        flag = ["--stop-command", write_command(tmp_path, "c1", "resume", terms, SLOT, 7)]
+    elif case == "unsigned":
+        doc = json.loads(open(write_command(tmp_path, "c1", "stop", terms, SLOT, 7)).read())
+        (tmp_path / "unsigned.json").write_text(json.dumps({"fields": doc["fields"], "signature": ""}))
+        flag = ["--stop-command", "unsigned.json"]
+    else:
+        flag = ["--stop-command", write_command(tmp_path, "c1", "stop", terms, SLOT, 7)]
+        rc, out = run_cli([*base, *flag], tmp_path)
+        assert rc == 0 and len(out["acks"]) == 1
+        base[base.index("40")] = "50"
+    rc, out = run_cli([*base, *flag], tmp_path)
+    assert rc == 6 and out["outcome"] == "command_rejected" and out["acks"] == []
+    if case != "replayed":
+        assert training.checkpoint_name(40) not in [p.name for p in (tmp_path / "c").glob("*.ckpt")]

@@ -8,10 +8,13 @@ before. Anything else is refused; the worker keeps running its current lease.
 
 from __future__ import annotations
 
+import json
+import os
 import time
 from collections.abc import MutableSet
+from pathlib import Path
 
-from lifeboat_schema import wire
+from lifeboat_schema import collateral, wire
 
 from .acks import KIND, KIND_NAME
 
@@ -60,39 +63,61 @@ def verify(
     slot_id: str,
     lease_epoch: int,
     seen: MutableSet[str],
+    kind: str | None = None,
     now: int | None = None,
 ) -> str:
-    """Return the command kind name, or raise CommandRejected. Records the command id in `seen` on success."""
-    controller = terms.get(CONTROLLER_FIELD)
-    if not controller:
+    """Return the command kind name, or raise CommandRejected. Records the command id in `seen` on success.
+
+    Binding (controller key, signature, network, agreement, terms hash, slot, epoch, kind,
+    deadline within the terms) is `lifeboat_schema.collateral.command_reject_reason`; the
+    worker adds its clock, the response window and replay.
+    """
+    if not terms.get(CONTROLLER_FIELD):
         raise CommandRejected("terms bind no controller key")
-    f, sig = command.get("fields") or {}, command.get("signature", "")
-    if f.get("signer_id") != controller:
-        raise CommandRejected("not signed by the controller named in the terms")
+    f, sig = command.get("fields"), command.get("signature", "")
+    if not isinstance(f, dict) or not isinstance(sig, str):
+        raise CommandRejected("malformed command")
     try:
-        ok = wire.verify("command", f, sig)
+        want = str(KIND[kind]) if kind is not None else str(f.get("kind"))
+        reason = collateral.command_reject_reason(
+            f, sig, terms=terms, slot_id=slot_id, lease_epoch=lease_epoch, kind=want
+        )
     except (ValueError, KeyError, TypeError):
-        ok = False
-    if not ok:
-        raise CommandRejected("signature invalid")
-    expect = {
-        "network_id": terms["network_id"],
-        "agreement_id": terms["agreement_id"],
-        "terms_hash": wire.digest("terms", terms),
-        "slot_id": slot_id,
-    }
-    for name, value in expect.items():
-        if f[name] != value:
-            raise CommandRejected(f"{name} mismatch")
-    if int(f["lease_epoch"]) != lease_epoch:
-        raise CommandRejected("lease epoch is not the worker's current epoch")
+        reason = "malformed command"
+    if reason:
+        raise CommandRejected(reason)
     now = int(time.time()) if now is None else now
-    issued, respond_by = int(f["issued_at"]), int(f["respond_by"])
-    if issued > now + CLOCK_SKEW_SECS or respond_by <= issued:
-        raise CommandRejected("issued in the future or empty response window")
-    if now > respond_by:
+    if int(f["issued_at"]) > now + CLOCK_SKEW_SECS:
+        raise CommandRejected("issued in the future")
+    if now > int(f["respond_by"]):
         raise CommandRejected("response window has passed")
     if f["command_id"] in seen:
         raise CommandRejected("command replayed")
     seen.add(f["command_id"])
     return KIND_NAME[int(f["kind"])]
+
+
+def load(path: str | Path) -> dict:
+    try:
+        doc = json.loads(Path(path).read_text())
+    except (OSError, ValueError) as exc:
+        raise CommandRejected(f"unreadable command file: {exc}") from None
+    if not isinstance(doc, dict):
+        raise CommandRejected("malformed command")
+    return doc
+
+
+class SeenCommands(set):
+    """Command ids this worker has acted on, kept durably next to its checkpoints so a restart cannot replay one."""
+
+    def __init__(self, path: str | Path):
+        self.path = Path(path)
+        super().__init__(self.path.read_text().split() if self.path.exists() else ())
+
+    def add(self, command_id: str) -> None:
+        super().add(command_id)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with open(self.path, "a") as fh:
+            fh.write(command_id + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
