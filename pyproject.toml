@@ -12,13 +12,15 @@ dependencies = [
   "pydantic>=2.7,<3",
   "uvicorn>=0.30,<1",
   "cryptography>=42",
+  "numpy>=1.26",
+  "psutil>=5.9",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "hypothesis>=6.100", "httpx>=0.27", "ruff>=0.6"]
 
 [tool.setuptools.packages.find]
-where = ["packages/schema/python", "apps/control"]
+where = ["packages/schema/python", "apps/control", "workers"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

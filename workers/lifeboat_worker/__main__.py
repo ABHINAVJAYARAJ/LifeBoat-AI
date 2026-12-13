@@ -1,0 +1,215 @@
+"""Worker CLI. Each command prints one JSON document on stdout.
+
+Exit codes: 0 done, 3 fenced (newer epoch), 4 lease unverified (paused, fail safe),
+5 checkpoint corrupt, 2 usage error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+import uuid
+
+from . import acks, checkpoint, risk, telemetry, training
+from .fence import Fenced, FileFence, Lease, LeaseUnverified, StaticFence
+from .identity import load_or_create
+
+EXIT_FENCED, EXIT_UNVERIFIED, EXIT_CORRUPT = 3, 4, 5
+
+
+def _emit(doc: dict) -> None:
+    sys.stdout.write(json.dumps(doc, sort_keys=True) + "\n")
+    sys.stdout.flush()
+
+
+def _parse_rows(text: str) -> list[int]:
+    rows: list[int] = []
+    for part in text.split(","):
+        if "-" in part:
+            a, b = part.split("-")
+            rows.extend(range(int(a), int(b) + 1))
+        elif part:
+            rows.append(int(part))
+    return rows
+
+
+def _fence(args, identity):
+    if args.no_lease:
+        return StaticFence(Lease(args.slot or str(uuid.UUID(int=0)), args.epoch or 0)), "none (reference run)"
+    if not (args.lease_file and args.slot and args.epoch is not None):
+        raise SystemExit("--lease-file, --slot and --epoch are required unless --no-lease")
+    return FileFence(args.lease_file, Lease(args.slot, args.epoch), identity.public_hex), "lease file (single host)"
+
+
+class _Throttle:
+    """Test-only pacing so a harness can kill the process mid-run. Labelled in output."""
+
+    def __init__(self, fence, delay_ms: int):
+        self.inner, self.delay = fence, delay_ms / 1000
+        self.lease = fence.lease
+
+    def check(self) -> None:
+        if self.delay:
+            time.sleep(self.delay)
+        self.inner.check()
+
+
+def _common(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--key", required=True, help="worker Ed25519 seed file (created 0600 if absent)")
+    p.add_argument("--lease-file")
+    p.add_argument("--slot")
+    p.add_argument("--epoch", type=int)
+    p.add_argument("--no-lease", action="store_true")
+    p.add_argument("--delay-ms", type=int, default=0, help="test-only pause before each chunk")
+
+
+def cmd_keygen(args) -> int:
+    ident = load_or_create(args.key)
+    _emit({"worker_id_hex": ident.public_hex, "worker_id_b58": ident.public_b58})
+    return 0
+
+
+def cmd_train(args) -> int:
+    ident = load_or_create(args.key)
+    fence, fence_kind = _fence(args, ident)
+    fence = _Throttle(fence, args.delay_ms)
+    terms = json.load(open(args.terms)) if args.terms else None
+    started_at = time.time()
+    base = {"command": "train", "pid": os.getpid(), "worker_id": ident.public_hex, "fence": fence_kind}
+    resume_ack: list[dict] = []
+    signs_acks = bool(terms) and not args.no_lease
+
+    def ack(kind: str, command_id: str, subject: str) -> dict:
+        return acks.build(
+            ident,
+            kind=kind,
+            role="worker",
+            terms=terms,
+            slot_id=args.slot,
+            lease_epoch=args.epoch,
+            command_id=command_id,
+            subject_sha256=subject,
+        )
+
+    def on_chunk(record: dict) -> None:
+        # The seller has resumed once its first chunk after restoring commits, not when training finishes.
+        if signs_acks and record["restored_sha256"] and args.resume_command and not resume_ack:
+            resume_ack.append(ack("resume", args.resume_command, record["restored_sha256"]))
+
+    try:
+        result = training.train(
+            args.dir, args.target, fence, chunk_steps=args.chunk, stop_at_step=args.stop_at, on_chunk=on_chunk
+        )
+    except Fenced as exc:
+        _emit({**base, "outcome": "fenced", "reason": str(exc), "checkpoint": checkpoint.latest(args.dir)})
+        return EXIT_FENCED
+    except LeaseUnverified as exc:
+        _emit({**base, "outcome": "lease_unverified", "reason": str(exc), "checkpoint": checkpoint.latest(args.dir)})
+        return EXIT_UNVERIFIED
+    except checkpoint.CheckpointCorrupt as exc:
+        _emit({**base, "outcome": "checkpoint_corrupt", "reason": str(exc)})
+        return EXIT_CORRUPT
+    signed = []
+    if signs_acks:
+        if result["stopped_by_command"]:
+            if args.checkpoint_command:
+                signed.append(ack("checkpoint", args.checkpoint_command, result["checkpoint_sha256"]))
+            if args.stop_command:
+                signed.append(ack("stop", args.stop_command, result["checkpoint_sha256"]))
+        signed.extend(resume_ack)
+    _emit({**base, "outcome": "ok", "started_at": started_at, "ended_at": time.time(), **result, "acks": signed})
+    return 0
+
+
+def cmd_risk(args) -> int:
+    ident = load_or_create(args.key)
+    fence, fence_kind = _fence(args, ident)
+    fence = _Throttle(fence, args.delay_ms)
+    exposure, shocks = risk.read_inputs(args.inputs, args.inputs_sha256)
+    rows = _parse_rows(args.rows)
+    started_at = time.time()
+    base = {
+        "command": "risk",
+        "pid": os.getpid(),
+        "worker_id": ident.public_hex,
+        "fence": fence_kind,
+        "resource_class": "cpu",
+        "started_at": started_at,
+    }
+    try:
+        written = risk.execute(
+            args.agreement_id,
+            exposure,
+            shocks,
+            rows,
+            fence,
+            args.out,
+            chunk_rows=args.chunk_rows,
+            corrupt_rows=frozenset(args.corrupt_row or []),
+        )
+    except Fenced as exc:
+        _emit({**base, "outcome": "fenced", "reason": str(exc)})
+        return EXIT_FENCED
+    except LeaseUnverified as exc:
+        _emit({**base, "outcome": "lease_unverified", "reason": str(exc)})
+        return EXIT_UNVERIFIED
+    _emit(
+        {
+            **base,
+            "outcome": "ok",
+            "rows_written": written,
+            "ended_at": time.time(),
+            "fault_injected_rows": sorted(args.corrupt_row or []),
+        }
+    )
+    return 0
+
+
+def cmd_telemetry(args) -> int:
+    _emit(telemetry.sample())
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m lifeboat_worker")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("keygen")
+    p.add_argument("--key", required=True)
+    p.set_defaults(fn=cmd_keygen)
+
+    p = sub.add_parser("train", help="deterministic training with fenced chunks and durable checkpoints")
+    _common(p)
+    p.add_argument("--dir", required=True)
+    p.add_argument("--target", type=int, default=100)
+    p.add_argument("--stop-at", type=int)
+    p.add_argument("--chunk", type=int, default=10)
+    p.add_argument("--terms", help="terms JSON (wire fields); required for signed acks")
+    p.add_argument("--checkpoint-command")
+    p.add_argument("--stop-command")
+    p.add_argument("--resume-command")
+    p.set_defaults(fn=cmd_train)
+
+    p = sub.add_parser("risk", help="integer risk rows with fenced chunks")
+    _common(p)
+    p.add_argument("--inputs", required=True)
+    p.add_argument("--inputs-sha256")
+    p.add_argument("--out", required=True)
+    p.add_argument("--agreement-id", required=True)
+    p.add_argument("--rows", default="0-999")
+    p.add_argument("--chunk-rows", type=int, default=50)
+    p.add_argument("--corrupt-row", type=int, action="append", help="labelled fault injection")
+    p.set_defaults(fn=cmd_risk)
+
+    p = sub.add_parser("telemetry")
+    p.set_defaults(fn=cmd_telemetry)
+
+    args = parser.parse_args(argv)
+    return args.fn(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
