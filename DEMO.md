@@ -13,7 +13,7 @@ Update this table in the PR that changes a row. A row that says "not on main" mu
 | Control plane submits funding, metering and settlement to the chain | Works in `local-validator` and `devnet` mode (PR #37); `/health` reports the mode the adapter is connected in. In `offline` mode settlement stays simulated | - |
 | Lifecycle with real workers, verifier receipts and saga | Run by the control plane on `POST /demo/runs` (loopback only, `LIFEBOAT_DEMO_OPERATOR=1`). The run is driven by a script inside the control plane on one host: it starts the workers and plays buyer, seller and provider itself | PR #37 |
 | Run-scoped read token for the terminal | Controller side on main (PR #29); the terminal does not use it yet | PR #30 (terminal) |
-| One click in the terminal runs the lifecycle | Not at this commit; start a run with `POST /demo/runs` (section 5) and follow it in the terminal by id | Frontend |
+| One click in the terminal runs the lifecycle | **Start demonstration** in the terminal (PR #36) calls `POST /demo/runs` and follows the run. Checked on Linux in offline mode: started through the terminal's proxy and reached `CLOSED` (simulated). Not clicked in a browser by the author | - |
 | Devnet | Programme `DLJakY5aPt25HH2PZorWzYVLACr7cx1VFYFfSQaQte5H` is deployed and executable. Two controller-driven 100-unit runs settled there (section 5). Needs a funded payer keypair | - |
 | Featherless negotiation | Live when `FEATHERLESS_API_KEY` is set (one Devnet run used it); without the key the deterministic fallback negotiates. Deterministic policy decides in both cases | - |
 
@@ -63,17 +63,15 @@ Settings the script passes to the control plane: `LIFEBOAT_CHAIN_MODE` (`offline
 
 Target flow (definition of done): open the terminal, press the one primary action, and the lifecycle runs by itself: consent, future-slot lock, escrow funding, checkpoint at step 40, lease handover, 1,000 risk rows computed and independently verified with one corrupted row rejected, seller resumed to step 100 with exact reference weights, settlement 50 = 12 + 15 + 3 + 20.
 
-Until the rows above marked "not on main" land, the terminal can only follow a run that an operator starts:
+Start the platform with the demo runner enabled, in any chain mode:
 
 ```sh
-TOKEN=$(cat var/demo/ui-token)   # the terminal token is enough to start a run
-RUN=$(curl -fsS -X POST http://127.0.0.1:8000/runs -H "Authorization: Bearer $TOKEN" \
-  -H 'content-type: application/json' \
-  -d '{"scenario_id":"flex-swap-v1","idempotency_key":"demo-0001"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["run_id"])')
-echo "$RUN"
+LIFEBOAT_DEMO_OPERATOR=1 make demo
 ```
 
-In the terminal choose **Development replay**, enter the run id and the terminal token from `var/demo/ui-token`, and choose **Follow run**. Never paste the operator token (`api-token`) into a browser. The run stays in its first state (`OBSERVE`, `ledger: null`, no workers) because nothing on main drives it; the full lifecycle on main exists only as the integrated test in PR #26. Do not present the terminal's default view as live: it is a fixture and is labelled REPLAY.
+In the terminal press **Start demonstration**. It starts one run through the control plane's loopback-only `POST /demo/runs` and follows it with a five-minute read token; no token is typed. Fallback if the button fails: `curl -X POST http://127.0.0.1:8000/demo/runs`, then **Follow existing run** with the returned `run_id` and `token`. A second start while a run is active is refused (409). Never paste the operator token (`api-token`) into a browser.
+
+The run is script-driven on one host: the demo runner starts the workers and signs for buyer, seller and provider itself. Settlement is whatever the banner's `Settlement` line and `/health` report; in offline mode it is simulated.
 
 What to say about provenance, whatever the mode: one host, CPU only; throwaway keys; a test mint, not USDC; amounts are configured illustrative values.
 
@@ -136,7 +134,7 @@ LIFEBOAT_PAYER_KEYPAIR=<path outside the repository> \
 LIFEBOAT_DEMO_UNITS=100 LIFEBOAT_DEMO_OPERATOR=1 FEATHERLESS_API_KEY=<key> make demo
 ```
 
-The script refuses to start unless the endpoint answers healthy and the programme account is executable. Then `curl -X POST http://127.0.0.1:8000/demo/runs` starts one run and returns `run_id`, a five-minute read `token` and `expires_at`; a second call while a run is active returns 409.
+The script refuses to start unless the endpoint answers healthy and the programme account is executable. Then press **Start demonstration** in the terminal (section 2).
 
 ### Start on Windows (PowerShell)
 
@@ -174,7 +172,7 @@ curl.exe http://127.0.0.1:8000/health      # needs "status":"ok" and "settlement
 cd apps\web; npx vite --host 127.0.0.1 --port 5173
 ```
 
-Open http://127.0.0.1:5173, then start a run from a third window with `curl.exe -X POST http://127.0.0.1:8000/demo/runs`. The control plane must stay on port 8000, which the terminal's proxy targets. Stop each window with Ctrl-C.
+Open http://127.0.0.1:5173 and press **Start demonstration**. Fallback: `curl.exe -X POST http://127.0.0.1:8000/demo/runs`, then **Follow existing run** with the returned `run_id` and `token`. The control plane must stay on port 8000, which the terminal's proxy targets. Stop each window with Ctrl-C.
 
 If Devnet does not answer: remove `LIFEBOAT_CHAIN_MODE` (or set it to `offline`), restart the control plane and say "simulated ledger, no chain" (section 4).
 
