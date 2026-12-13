@@ -5,7 +5,7 @@ from itertools import product
 from uuid import UUID
 
 import pytest
-from lifeboat_control.market.finance import Attribution, CollateralPolicy, project_settlement
+from lifeboat_control.market.finance import CollateralPolicy, project_settlement
 from lifeboat_control.market.inventory import Market
 from lifeboat_control.market.policy import (
     MarketError,
@@ -19,6 +19,7 @@ from lifeboat_control.market.policy import (
     workload_hash,
 )
 from lifeboat_control.market.routing import best_route, candidates
+from lifeboat_schema.collateral import StepEvidence
 from lifeboat_schema.models import Agreement, Consent, Offer, Terms, Workload
 from lifeboat_schema.wire import base58_encode, private_key_from_seed, public_key_hex, sign
 
@@ -83,7 +84,18 @@ def work(party):
     )
 
 
-def draft(i, current, future, *, bonded=False, max_escrow=50_000_000, min_net=0, limit_ms=200_000):
+def draft(
+    i,
+    current,
+    future,
+    *,
+    bonded=False,
+    max_escrow=50_000_000,
+    min_net=0,
+    limit_ms=200_000,
+    late_rate=1_000_000,
+    min_response_secs=3,
+):
     buyer, seller = work(BUYER), work(SELLER)
     t = Terms(
         version=1,
@@ -110,13 +122,13 @@ def draft(i, current, future, *, bonded=False, max_escrow=50_000_000, min_net=0,
         bond_base_units=str(25_000_000 if bonded else 0),
         buyer_claim_cap_base_units=str(20_000_000 if bonded else 0),
         seller_claim_cap_base_units=str(5_000_000 if bonded else 0),
+        late_rate_base_units=str(late_rate if bonded else 0),
         funding_deadline=NOW + timedelta(seconds=5),
         handover_deadline=NOW + timedelta(seconds=10),
         resume_deadline=NOW + timedelta(seconds=100),
         expires_at=NOW + timedelta(minutes=10),
         dispute_window_secs=60,
-        min_response_secs=30,
-        late_rate_base_units=str(1_000_000 if bonded else 0),
+        min_response_secs=min_response_secs,
     )
     h = terms_hash(t)
     consents = []
@@ -316,6 +328,31 @@ def test_exclusive_durable_hold_and_idempotency(book):
     assert len(restarted.inventory(NOW)) == 2
 
 
+@pytest.mark.parametrize("with_direct_alternative", [False, True])
+def test_affordable_flex_with_economic_score_above_cash_limit(book, with_direct_alternative):
+    _, current, _, path, config = book
+    market = Market(path.with_name("flex.db"), **config)
+    future = quote(21, Route.FUTURE, start=70, opportunity=25_000_000)
+    market.publish(current, NOW)
+    market.publish(future, NOW)
+    if with_direct_alternative:
+        market.publish(quote(22, Route.SPOT, rate=12_000, opportunity=48_000_000), NOW)
+    agreement, args = draft(101, current, future)
+    plan = best_route(
+        candidates(
+            market.inventory(NOW),
+            args["buyer"],
+            seller=args["seller"],
+            now=NOW,
+            units=1000,
+            compensation=15_000_000,
+            fee=3_000_000,
+        )
+    )
+    assert (plan.current, plan.future, plan.cash, plan.economic) == (current, future, 30_000_000, 55_000_000)
+    assert market.reserve_flex(agreement, **args)
+
+
 def test_financial_grid_with_and_without_verified_funding(book):
     _, current, future, *_ = book
     t = draft(120, current, future, bonded=True)[0].terms
@@ -333,13 +370,28 @@ def test_financial_grid_with_and_without_verified_funding(book):
         == 24_500_000
     )
     funded = dict(funded_bond=25_000_000, verified_funding_terms_hash=terms_hash(t))
-    for count, delay, fault in product((0, 700, 1000), (0, 1, 60, 61, 901), Attribution):
+    handover, resume = (int(seconds(deadline)) for deadline in (t.handover_deadline, t.resume_deadline))
+    cases = (
+        (None, None, False, False),
+        (StepEvidence(handover), StepEvidence(resume), False, False),
+        (StepEvidence(handover, command_signed_at=handover - 5), None, False, False),
+        (StepEvidence(handover, ack_occurred_at=handover, ack_submitted_at=handover + 1), None, False, False),
+        (StepEvidence(handover, ack_occurred_at=handover + 1, ack_submitted_at=handover + 1), None, True, False),
+        (None, StepEvidence(resume, resume - 5, resume - 5, provider_seen_at=resume), False, True),
+    )
+    for count, delay, (handover_evidence, resume_evidence, handover_default, resume_default) in product(
+        (0, 700, 1000),
+        (0, 1, 60, 61, 901),
+        cases,
+    ):
         result = project_settlement(
             t,
             accepted=count,
             interrupted=True,
             verified_resumed_at=t.resume_deadline + timedelta(seconds=delay),
-            attribution=fault,
+            handover_evidence=handover_evidence,
+            resume_evidence=resume_evidence,
+            now=resume + max(delay, t.dispute_window_secs + 1),
             replacement_rate=20_000,
             **funded,
         )
@@ -347,14 +399,60 @@ def test_financial_grid_with_and_without_verified_funding(book):
         assert result.buyer.total == 50_000_000
         assert result.buyer.fee == (count * 3000 if not delay else 0)
         assert result.buyer_claim + result.seller_claim + result.provider_bond_return == 25_000_000
-        if fault == Attribution.PROVIDER_RESUME:
-            assert result.seller_claim == min(5, (delay + 59) // 60) * 1_000_000
-        elif fault == Attribution.PROVIDER_HANDOVER:
-            assert result.buyer_claim == min(20_000_000, 15_000_000 + (1000 - count) * 8000)
-        else:
-            assert result.buyer_claim == result.seller_claim == 0
+        assert result.seller_claim == (min(5, (delay + 59) // 60) * 1_000_000 if resume_default else 0)
+        assert result.buyer_claim == (min(20_000_000, 15_000_000 + (1000 - count) * 8000) if handover_default else 0)
     assert project_settlement(t, accepted=0, interrupted=False).buyer.refund == 50_000_000
     with pytest.raises(MarketError, match="signed terms"):
         project_settlement(t, accepted=0, interrupted=False, funded_bond=25_000_000)
     with pytest.raises(MarketError, match="collateral terms"):
-        project_settlement(t, accepted=0, interrupted=False, collateral=CollateralPolicy(500, 400, 100, 20))
+        project_settlement(t, accepted=0, interrupted=False, collateral=CollateralPolicy(500, 400, 100))
+
+
+@pytest.mark.parametrize(
+    ("replacement_rate", "late_secs", "expected"),
+    [
+        (None, 120, (15_000_000, 2_000_000, 8_000_000)),
+        (14_000, 301, (17_000_000, 5_000_000, 3_000_000)),
+        (20_000, 301, (20_000_000, 5_000_000, 0)),
+    ],
+)
+def test_financial_grid_pays_both_defaults_without_double_charging_replacement(
+    book,
+    replacement_rate,
+    late_secs,
+    expected,
+):
+    _, current, future, *_ = book
+    t = draft(122, current, future, bonded=True)[0].terms
+    handover, resume = (int(seconds(deadline)) for deadline in (t.handover_deadline, t.resume_deadline))
+    result = project_settlement(
+        t,
+        accepted=0,
+        interrupted=True,
+        verified_resumed_at=t.resume_deadline + timedelta(seconds=late_secs),
+        funded_bond=25_000_000,
+        verified_funding_terms_hash=terms_hash(t),
+        replacement_rate=replacement_rate,
+        handover_evidence=StepEvidence(handover, handover - 5, handover - 5, provider_seen_at=handover),
+        resume_evidence=StepEvidence(resume, ack_occurred_at=resume + late_secs, ack_submitted_at=resume + late_secs),
+        now=resume + late_secs,
+    )
+    assert (result.buyer_claim, result.seller_claim, result.provider_bond_return) == expected
+
+
+@pytest.mark.parametrize(("min_response_secs", "claim"), [(5, 1_500_000), (6, 0)])
+def test_claims_use_signed_late_rate_and_minimum_response_window(book, min_response_secs, claim):
+    _, current, future, *_ = book
+    t = draft(123, current, future, bonded=True, late_rate=750_000, min_response_secs=min_response_secs)[0].terms
+    resume = int(seconds(t.resume_deadline))
+    result = project_settlement(
+        t,
+        accepted=0,
+        interrupted=True,
+        verified_resumed_at=t.resume_deadline + timedelta(seconds=61),
+        funded_bond=25_000_000,
+        verified_funding_terms_hash=terms_hash(t),
+        resume_evidence=StepEvidence(resume, resume - 5, resume - 5, provider_seen_at=resume),
+        now=resume + 61,
+    )
+    assert result.seller_claim == claim
