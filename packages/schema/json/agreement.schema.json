@@ -143,10 +143,21 @@
           "title": "Handover Deadline",
           "type": "string"
         },
+        "late_rate_base_units": {
+          "pattern": "^(0|[1-9][0-9]{0,18})$",
+          "title": "Late Rate Base Units",
+          "type": "string"
+        },
         "max_units": {
           "maximum": 9007199254740991,
           "minimum": 0,
           "title": "Max Units",
+          "type": "integer"
+        },
+        "min_response_secs": {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "title": "Min Response Secs",
           "type": "integer"
         },
         "mint": {
@@ -238,11 +249,13 @@
         "bond_base_units",
         "buyer_claim_cap_base_units",
         "seller_claim_cap_base_units",
+        "late_rate_base_units",
         "funding_deadline",
         "handover_deadline",
         "resume_deadline",
         "expires_at",
-        "dispute_window_secs"
+        "dispute_window_secs",
+        "min_response_secs"
       ],
       "title": "Terms",
       "type": "object"

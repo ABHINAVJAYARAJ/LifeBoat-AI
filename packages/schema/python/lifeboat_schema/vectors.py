@@ -63,14 +63,16 @@ def base_fields() -> dict[str, tuple[dict[str, str], str | None]]:
         "seller_comp_base_units": "15000000",
         "fee_rate_base_units": "3000",
         "fee_cap_base_units": "3000000",
-        "bond_base_units": "0",
-        "buyer_claim_cap_base_units": "0",
-        "seller_claim_cap_base_units": "0",
+        "bond_base_units": "25000000",
+        "buyer_claim_cap_base_units": "20000000",
+        "seller_claim_cap_base_units": "5000000",
+        "late_rate_base_units": "1000000",
         "funding_deadline": str(T0 + 60),
         "handover_deadline": str(T0 + 180),
         "resume_deadline": str(T0 + 660),
         "expires_at": str(T0 + 960),
         "dispute_window_secs": "300",
+        "min_response_secs": "30",
     }
     terms_hash = wire.digest("terms", terms)
     receipt = {

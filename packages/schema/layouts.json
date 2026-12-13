@@ -30,11 +30,13 @@
         ["bond_base_units", "u64"],
         ["buyer_claim_cap_base_units", "u64"],
         ["seller_claim_cap_base_units", "u64"],
+        ["late_rate_base_units", "u64"],
         ["funding_deadline", "i64"],
         ["handover_deadline", "i64"],
         ["resume_deadline", "i64"],
         ["expires_at", "i64"],
-        ["dispute_window_secs", "u32"]
+        ["dispute_window_secs", "u32"],
+        ["min_response_secs", "u32"]
       ]
     },
     "receipt": {

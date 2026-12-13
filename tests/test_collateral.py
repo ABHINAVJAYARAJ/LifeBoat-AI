@@ -19,10 +19,15 @@ def test_missing_acknowledgement_alone_is_never_provider_default():
     assert cause(command_signed_at=T - 60, command_anchored_at=T - 5) is Cause.NETWORK_PARTITION
 
 
-def test_provider_default_needs_a_deliverable_command_and_a_closed_window():
+def test_provider_default_needs_a_deliverable_command_a_closed_window_and_a_reachable_provider():
     delivered = {"command_signed_at": T - 60, "command_anchored_at": T - 40}
-    assert cause(now=T + WINDOW, **delivered) is Cause.PENDING
-    assert cause(now=T + WINDOW + 1, **delivered) is Cause.PROVIDER_DEFAULT
+    assert cause(now=T + WINDOW, **delivered, provider_seen_at=T) is Cause.PENDING
+    assert cause(**delivered, provider_seen_at=T - 40) is Cause.PROVIDER_DEFAULT
+    assert cause(**delivered, provider_seen_at=T + WINDOW) is Cause.PROVIDER_DEFAULT
+    # Silent throughout, or only seen outside the window: possibly cut off from controller and chain.
+    assert cause(**delivered) is Cause.UNATTRIBUTED
+    assert cause(**delivered, provider_seen_at=T - 41) is Cause.UNATTRIBUTED
+    assert cause(**delivered, provider_seen_at=T + WINDOW + 1) is Cause.UNATTRIBUTED
 
 
 def test_acknowledgement_timing():
@@ -51,7 +56,15 @@ def test_demo_claims_with_funded_bond():
 
 
 @pytest.mark.parametrize(
-    "other", [Cause.CONTROLLER_FAILURE, Cause.NETWORK_PARTITION, Cause.DELAYED_SUBMISSION, Cause.PENDING, Cause.NONE]
+    "other",
+    [
+        Cause.UNATTRIBUTED,
+        Cause.CONTROLLER_FAILURE,
+        Cause.NETWORK_PARTITION,
+        Cause.DELAYED_SUBMISSION,
+        Cause.PENDING,
+        Cause.NONE,
+    ],
 )
 def test_only_provider_default_opens_a_claim(other):
     out = settle_bond(DEMO, funded=True, handover=other, resume=other, seller_comp_paid=15_000_000,

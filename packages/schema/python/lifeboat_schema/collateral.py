@@ -23,6 +23,7 @@ class Cause(str, Enum):
     CONTROLLER_FAILURE = "CONTROLLER_FAILURE"
     NETWORK_PARTITION = "NETWORK_PARTITION"
     DELAYED_SUBMISSION = "DELAYED_SUBMISSION"
+    UNATTRIBUTED = "UNATTRIBUTED"  # silent provider with no proof it was reachable
 
 
 @dataclass(frozen=True)
@@ -36,6 +37,10 @@ class StepEvidence:
     respond_by: the deadline inside the signed command.
     ack_occurred_at: time inside the provider's signed acknowledgement, or None.
     ack_submitted_at: chain time at which the acknowledgement landed, or None.
+    provider_seen_at: time inside any provider-signed message (heartbeat or
+        acknowledgement of another step) submitted for this agreement, or None.
+        It counts as proof the provider was reachable only when it falls
+        between the command becoming readable and the dispute window closing.
     """
 
     respond_by: int
@@ -43,6 +48,7 @@ class StepEvidence:
     command_anchored_at: int | None = None
     ack_occurred_at: int | None = None
     ack_submitted_at: int | None = None
+    provider_seen_at: int | None = None
 
 
 def attribute(evidence: StepEvidence, *, now: int, dispute_window_secs: int, min_response_secs: int) -> Cause:
@@ -61,7 +67,11 @@ def attribute(evidence: StepEvidence, *, now: int, dispute_window_secs: int, min
         return Cause.CONTROLLER_FAILURE  # no command, or one that left the provider too little time
     if e.command_anchored_at is None or e.command_anchored_at > e.respond_by - min_response_secs:
         return Cause.NETWORK_PARTITION  # issued, but no proof the provider could have read it in time
-    return Cause.PROVIDER_DEFAULT if now > closes else Cause.PENDING
+    if now <= closes:
+        return Cause.PENDING
+    reachable = e.provider_seen_at is not None and e.command_anchored_at <= e.provider_seen_at <= closes
+    # A provider that was silent throughout may have been cut off from controller and chain alike.
+    return Cause.PROVIDER_DEFAULT if reachable else Cause.UNATTRIBUTED
 
 
 @dataclass(frozen=True)

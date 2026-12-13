@@ -26,7 +26,7 @@ Two program-derived accounts per agreement with separate conservation:
 | Buyer escrow | Buyer | Provider, seller, platform fee, buyer refund | payouts + refund + still locked = escrow |
 | Provider bond | Provider | Buyer claim, seller claim, return to provider | claims + return + still locked = bond |
 
-No instruction moves value between the vaults. The bond terms are fields of the agreement terms (`bond_base_units`, `buyer_claim_cap_base_units`, `seller_claim_cap_base_units`), so they are covered by `terms_hash` and by every party's consent signature. `bond_base_units = 0` means no collateral.
+No instruction moves value between the vaults. The bond terms are fields of the agreement terms (`bond_base_units`, `buyer_claim_cap_base_units`, `seller_claim_cap_base_units`, `late_rate_base_units`, `min_response_secs`), so they are covered by `terms_hash` and by every party's consent signature. `bond_base_units = 0` means no collateral.
 
 ## Default attribution
 
@@ -39,12 +39,13 @@ A missing acknowledgement is an observation, not a verdict. For each provider-ow
 | No signed command, or one issued less than `min_response_secs` before `respond_by` | CONTROLLER_FAILURE | no |
 | Signed command exists but was not readable on-chain at least `min_response_secs` before `respond_by` | NETWORK_PARTITION | no |
 | Command readable on-chain in time, no acknowledgement, dispute window still open | PENDING | no |
-| Command readable on-chain in time, no acknowledgement when the dispute window closes | PROVIDER_DEFAULT | yes |
+| Command readable on-chain in time, no acknowledgement when the window closes, and no provider-signed message of any kind dated inside the window | UNATTRIBUTED | no |
+| Command readable on-chain in time, no acknowledgement when the window closes, but a provider-signed message (heartbeat, or acknowledgement of another step) dated between the command becoming readable and the window closing | PROVIDER_DEFAULT | yes |
 | Acknowledgement whose own signed time is after `respond_by`, or that lands after the window | PROVIDER_DEFAULT | yes |
 
 Anchoring the command on-chain is what separates a provider that did not act from one that could not be reached: the provider can read the chain and submit its acknowledgement there without the controller. A controller attestation alone never triggers a claim.
 
-Limits, stated plainly: a provider cut off from both the controller and the chain for longer than the dispute window is attributed PROVIDER_DEFAULT, because the terms it signed make the chain the channel of record. Chain time is the clock. Degraded performance cannot be attributed. `min_response_secs` is a new parameter (30 s proposed) that is not yet a field of the terms.
+Limits, stated plainly: a provider that goes completely silent for the whole window is UNATTRIBUTED and pays no claim, because silence cannot be told apart from being cut off from both the controller and the chain. A provider can therefore avoid its bond by going dark; closing that gap needs an independent liveness witness, which does not exist yet. Chain time is the clock. Degraded performance cannot be attributed.
 
 ## Claims
 
@@ -69,5 +70,5 @@ Two agreements are demonstrated: one with `bond_base_units = 25000000` funded, a
 
 ## Open items
 
-1. The late-resumption rate (1.000000 per started minute) and `min_response_secs` are not fields of the 400-byte terms layout. Adding them changes `terms_hash` for every agreement, so it is proposed for the G3 layout revision rather than done silently in G1.
+1. An independent liveness witness, so that a provider cannot avoid a claim by going silent.
 2. A premium, if one is introduced later, needs a payer, a recipient and an eligibility condition.
