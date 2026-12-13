@@ -1,6 +1,6 @@
 # Settlement terms
 
-Status: the numbers and the proportional fee were approved by Abhinav on 2026-12-13 as **illustrative** terms. Items marked OPEN below are proposals that still need his approval. Every number is a CONFIGURED parameter of the demo agreement, not a market price.
+Status: the numbers and the proportional fee were approved by Abhinav on 2026-12-13 as **illustrative** terms. The fee condition and timeouts were approved the same day; the dispute rule is still a proposal. Every number is a CONFIGURED parameter of the demo agreement, not a market price.
 
 Reference implementations: `packages/schema/python/lifeboat_schema/settlement.py` and `packages/schema/rust/src/settlement.rs`. Vectors: `packages/schema/vectors/settlement_v1.json`.
 
@@ -42,7 +42,7 @@ if not INTERRUPTED:                      # abort before interruption
 else:
     provider = accepted × rate
     seller   = seller_comp
-    fee      = min(accepted × fee_rate, fee_cap) if RESUMED else 0     # see OPEN 1
+    fee      = min(accepted × fee_rate, fee_cap) if RESUMED else 0     # approved
     refund   = escrow − provider − seller − fee
 ```
 
@@ -71,9 +71,12 @@ Integer arithmetic only. Amounts are paid at most once, and the escrow program t
 
 Not yet tested, because they need the escrow program (Blockchain, G1): settle and expire-refund cannot both succeed; amounts already paid are never paid again.
 
-## Open items for Abhinav
+## Decisions (Abhinav, 2026-12-13)
 
-1. **OPEN 1 — fee eligibility.** The code charges the platform fee only when the seller has resumed (`RESUMED`). The approved terms give the rate and the cap but do not say whether resumption is a condition. Without the condition, the "not resumed" rows above carry the same fee as the "resumed" rows.
-2. **OPEN 2 — who bears seller compensation when the buyer receives nothing.** Buyer escrow pays it. With no funded provider collateral, the buyer's maximum loss on a failed handover is the seller compensation (15), which the mandate must disclose before signing. With collateral, see `docs/completion-guarantee.md`.
-3. **OPEN 3 — timeouts.** Proposed demo-scale deadlines: quote 30 s, consent 60 s, funding 60 s, handover 120 s after funding, seller maximum interruption 600 s, agreement expiry 900 s after funding, dispute window 300 s. They are fields of the terms, not constants in code. Re-tune from measured timings at G2.
-4. **OPEN 4 — disputes.** Proposed: only the contested amount is frozen; it is resolved by a valid receipt or acknowledgement submitted inside the window, and returns to the buyer if none arrives.
+1. **Fee eligibility: approved.** LifeBoat receives its proportional fee only when the seller's resumption is verified at or before `resume_deadline`. `RESUMED` means exactly that; a later resumption pays no fee.
+2. **Seller compensation when the buyer receives nothing.** Buyer escrow pays it. Without a funded provider bond the buyer's maximum loss on a failed handover is the seller compensation (15), which the mandate must disclose before signing. With a funded bond see `docs/completion-guarantee.md`. Both kinds of agreement are demonstrated.
+3. **Timeouts: approved as initial development parameters**, to be recalibrated from measured experiments: quote 30 s, consent 60 s, funding 60 s, handover 120 s after funding, seller maximum interruption 600 s, agreement expiry 900 s after funding, dispute window 300 s. They are fields of the terms, not constants in code.
+
+## Still open
+
+- **Disputes.** Proposed: only the contested amount is frozen; it is resolved by a valid receipt or acknowledgement submitted inside the window, and returns to the buyer if none arrives.

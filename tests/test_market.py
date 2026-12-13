@@ -1,0 +1,358 @@
+from base64 import b64encode
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from itertools import product
+from uuid import UUID
+
+import pytest
+from lifeboat_control.market.finance import Attribution, CollateralPolicy, project_settlement
+from lifeboat_control.market.inventory import Market
+from lifeboat_control.market.policy import (
+    MarketError,
+    Policy,
+    Quote,
+    Route,
+    policy_bytes,
+    quote_bytes,
+    seconds,
+    terms_hash,
+    workload_hash,
+)
+from lifeboat_control.market.routing import best_route, candidates
+from lifeboat_schema.models import Agreement, Consent, Offer, Terms, Workload
+from lifeboat_schema.wire import base58_encode, private_key_from_seed, public_key_hex, sign
+
+NOW = datetime(2030, 1, 1, tzinfo=timezone.utc)
+BUYER, SELLER, PROVIDER = (UUID(int=i) for i in range(1, 4))
+ROLES = {"buyer": BUYER, "seller": SELLER, "provider": PROVIDER}
+SEEDS = {role: private_key_from_seed(bytes([i]) * 32) for i, role in enumerate(ROLES, 1)}
+KEYS = {(role, party): base58_encode(bytes.fromhex(public_key_hex(SEEDS[role]))) for role, party in ROLES.items()}
+KEY = KEYS["provider", PROVIDER]
+ZERO = b64encode(bytes(64)).decode()
+
+
+def quote(
+    i,
+    route,
+    *,
+    rate=0,
+    start=0,
+    end=600,
+    opportunity=0,
+    seller_cost=0,
+    signer="provider",
+    epoch=1,
+    qty=1,
+    quote_offset=0,
+):
+    owner = {Route.FLEX: SELLER, Route.SPOT: PROVIDER}.get(route, BUYER)
+    offer = Offer(
+        offer_id=UUID(int=i + 10_000 + quote_offset),
+        provider_id=PROVIDER,
+        slot_id=UUID(int=i),
+        resource_class="cpu",
+        quantity=qty,
+        start_at=NOW + timedelta(seconds=start),
+        end_at=NOW + timedelta(seconds=end),
+        owner_id=owner,
+        lease_epoch=epoch,
+        transfer_allowed=route in {Route.FLEX, Route.FUTURE},
+        expires_at=NOW + timedelta(seconds=min(end, 300)),
+        rate_base_units=str(rate),
+        billing_unit="accepted_unit",
+        signature=ZERO,
+    )
+    q = Quote(offer=offer, route=route, opportunity=opportunity, seller_cost=seller_cost)
+    offer.signature = b64encode(SEEDS[signer].sign(quote_bytes(q))).decode()
+    return q
+
+
+def work(party):
+    return Workload(
+        workload_id=UUID(int=party.int + 10),
+        tenant_id=party,
+        resource_class="cpu",
+        quantity=1,
+        max_delay_ms=200_000,
+        deadline_at=NOW + timedelta(minutes=10),
+        estimated_remaining_ms=60_000,
+        input_sha256="aa" * 32,
+        checkpoint_sha256="bb" * 32 if party == SELLER else None,
+        verification_policy="recompute_all",
+        max_spend_base_units="50000000",
+    )
+
+
+def draft(i, current, future, *, bonded=False, max_escrow=50_000_000, min_net=0, limit_ms=200_000):
+    buyer, seller = work(BUYER), work(SELLER)
+    t = Terms(
+        version=1,
+        network_id=0,
+        program_id=KEY,
+        agreement_id=UUID(int=i),
+        buyer_id=BUYER,
+        seller_id=SELLER,
+        provider_id=PROVIDER,
+        current_slot_id=current.offer.slot_id,
+        current_slot_epoch=current.offer.lease_epoch,
+        future_slot_id=future.offer.slot_id,
+        future_slot_epoch=future.offer.lease_epoch,
+        mint=KEY,
+        verifier_id=KEY,
+        buyer_workload_sha256=workload_hash(buyer),
+        seller_workload_sha256=workload_hash(seller),
+        escrow_base_units="50000000",
+        rate_base_units="12000",
+        max_units=1000,
+        seller_comp_base_units="15000000",
+        fee_rate_base_units="3000",
+        fee_cap_base_units="3000000",
+        bond_base_units=str(25_000_000 if bonded else 0),
+        buyer_claim_cap_base_units=str(20_000_000 if bonded else 0),
+        seller_claim_cap_base_units=str(5_000_000 if bonded else 0),
+        funding_deadline=NOW + timedelta(seconds=5),
+        handover_deadline=NOW + timedelta(seconds=10),
+        resume_deadline=NOW + timedelta(seconds=100),
+        expires_at=NOW + timedelta(minutes=10),
+        dispute_window_secs=60,
+    )
+    h = terms_hash(t)
+    consents = []
+    for index, (role, party) in enumerate(ROLES.items(), 1):
+        fields = {
+            "version": "1",
+            "network_id": "0",
+            "role": str(index),
+            "party_id": str(party),
+            "agreement_id": str(t.agreement_id),
+            "terms_hash": h,
+            "expires_at": seconds(t.expires_at),
+            "signer_id": public_key_hex(SEEDS[role]),
+        }
+        sig = b64encode(bytes.fromhex(sign("consent", fields, SEEDS[role]))).decode()
+        consents.append(
+            Consent(
+                role=role,
+                party_id=party,
+                agreement_id=t.agreement_id,
+                terms_hash=h,
+                expires_at=t.expires_at,
+                signer_id=KEYS[role, party],
+                signature=sig,
+            )
+        )
+    agreement = Agreement(
+        agreement_id=t.agreement_id, run_id=t.agreement_id, terms=t, terms_hash=h, consents=consents, state="draft"
+    )
+    policies = []
+    for role in ("buyer", "seller"):
+        policy = Policy(
+            role=role,
+            party_id=ROLES[role],
+            agreement_id=t.agreement_id,
+            terms_hash=h,
+            expires_at=t.expires_at,
+            eligible_providers=(PROVIDER,),
+            maximum_escrow=max_escrow,
+            maximum_rate=12_000,
+            minimum_net_compensation=min_net,
+            maximum_interruption_ms=limit_ms,
+            signature=ZERO,
+        )
+        policies.append(
+            policy.model_copy(update={"signature": b64encode(SEEDS[role].sign(policy_bytes(policy))).decode()})
+        )
+    params = dict(
+        buyer=buyer,
+        seller=seller,
+        mandate=policies[0],
+        seller_policy=policies[1],
+        current_offer_id=current.offer.offer_id,
+        future_offer_id=future.offer.offer_id,
+        now=NOW,
+    )
+    return agreement, params
+
+
+@pytest.fixture
+def book(tmp_path):
+    current = quote(20, Route.FLEX, rate=12_000, seller_cost=2_000_000)
+    future = quote(21, Route.FUTURE, start=70, opportunity=8_000_000)
+    spot = quote(22, Route.SPOT, rate=40_000, opportunity=20_000_000)
+    path = tmp_path / "market.db"
+    config = dict(
+        keys=KEYS,
+        slots={q.offer.slot_id: PROVIDER for q in (current, future, spot)},
+        program_id=KEY,
+        mint=KEY,
+        verifier_id=KEY,
+    )
+    market = Market(path, **config)
+    for q in (current, future, spot):
+        market.publish(q, NOW)
+    return market, current, future, path, config
+
+
+def test_route_comparison_and_determinism(book):
+    market, current, future, *_ = book
+    args = dict(now=NOW, units=1000, seller=work(SELLER), compensation=15_000_000, fee=3_000_000)
+    offers = (
+        *market.inventory(NOW),
+        quote(23, Route.RESERVE, rate=31_000, opportunity=15_000_000),
+        quote(24, Route.EXISTING, rate=32_000, opportunity=10_000_000),
+    )
+    p = best_route(candidates(offers, work(BUYER), **args))
+    assert p == best_route(candidates(reversed(offers), work(BUYER), **args))
+    assert (p.current, p.future, p.cash, p.economic, p.seller_net) == (
+        current,
+        future,
+        30_000_000,
+        38_000_000,
+        13_000_000,
+    )
+    assert best_route(candidates((*offers, quote(25, Route.SPOT, rate=20_000)), work(BUYER), **args)).future is None
+    assert best_route(candidates((current, future), work(BUYER), **(args | {"seller": None}))) is None
+    assert (
+        best_route(
+            candidates((current, future), work(BUYER), **(args | {"resume_deadline": NOW + timedelta(seconds=65)}))
+        )
+        is None
+    )
+    assert (
+        best_route(
+            candidates(
+                (current, future), work(BUYER), **(args | {"seller": work(SELLER).model_copy(update={"quantity": 2})})
+            )
+        )
+        is None
+    )
+
+
+def test_forged_quotes_and_stale_epochs(book):
+    market, current, *_ = book
+    with pytest.raises(MarketError, match="signature"):
+        market.publish(quote(20, Route.FLEX, rate=12_000, signer="seller"), NOW)
+    with pytest.raises(MarketError, match="signature"):
+        market.publish(current.model_copy(update={"risk": 100}), NOW)
+    with pytest.raises(MarketError, match="unauthorised"):
+        market.publish(quote(99, Route.SPOT), NOW)
+    with pytest.raises(MarketError, match="epoch"):
+        market.publish(quote(20, Route.FLEX, epoch=0, quote_offset=200), NOW)
+    assert market.inventory(NOW + timedelta(seconds=300)) == ()
+
+
+def test_direct_outside_option_does_not_wait_for_flex_handover(book):
+    _, current, future, *_ = book
+    short_spot = quote(27, Route.SPOT, rate=20_000, end=61)
+    plans = tuple(
+        candidates(
+            (current, future, short_spot),
+            work(BUYER),
+            now=NOW,
+            units=1000,
+            seller=work(SELLER),
+            compensation=15_000_000,
+            fee=3_000_000,
+            handover_at=NOW + timedelta(seconds=10),
+        )
+    )
+    assert len(plans) == 1
+    assert plans[0].current == short_spot and plans[0].buyer_start == NOW
+
+
+@pytest.mark.parametrize("variant", ["escrow", "minimum", "interruption", "consent", "workload", "stale", "forged"])
+def test_denials_leave_slots_available(book, variant):
+    market, current, future, *_ = book
+    flags = {
+        "escrow": {"max_escrow": 49_999_999},
+        "minimum": {"min_net": 13_000_001},
+        "interruption": {"limit_ms": 99_999},
+    }
+    agreement, args = draft(100, current, future, **flags.get(variant, {}))
+    if variant == "consent":
+        agreement.consents.pop()
+    if variant == "workload":
+        args["buyer"].quantity = 2
+    if variant == "stale":
+        args["now"] += timedelta(seconds=5)
+    if variant == "forged":
+        args["mandate"] = args["mandate"].model_copy(update={"maximum_rate": 1_000_000})
+    with pytest.raises(MarketError):
+        market.reserve_flex(agreement, **args)
+    assert len(market.inventory(NOW)) == 3
+
+
+def test_exclusive_durable_hold_and_idempotency(book):
+    market, current, future, path, config = book
+    contenders = [draft(i, current, future) for i in (100, 101)]
+
+    def reserve(pair):
+        agreement, args = pair
+        try:
+            return market.reserve_flex(agreement, **args)
+        except MarketError as exc:
+            assert "unavailable" in str(exc)
+            return None
+
+    with ThreadPoolExecutor(2) as executor:
+        outcomes = list(executor.map(reserve, contenders))
+    assert sorted(outcome is True for outcome in outcomes) == [False, True]
+    agreement, args = contenders[outcomes.index(True)]
+    restarted = Market(path, **config)
+    assert restarted.reserve_flex(agreement, **args) is False
+    with pytest.raises(MarketError, match="already used"):
+        restarted.reserve_flex(agreement, **(args | {"future_offer_id": UUID(int=999)}))
+    assert len(restarted.inventory(NOW)) == 1
+    assert restarted.release_reconciled(agreement.agreement_id)
+    assert not restarted.release_reconciled(agreement.agreement_id)
+    assert len(restarted.inventory(NOW)) == 1
+    with pytest.raises(MarketError, match="released"):
+        restarted.reserve_flex(agreement, **args)
+    with pytest.raises(MarketError, match="epoch"):
+        restarted.publish(quote(20, Route.FLEX, quote_offset=200), NOW)
+    restarted.publish(quote(20, Route.FLEX, epoch=2, quote_offset=200), NOW)
+    assert len(restarted.inventory(NOW)) == 2
+
+
+def test_financial_grid_with_and_without_verified_funding(book):
+    _, current, future, *_ = book
+    t = draft(120, current, future, bonded=True)[0].terms
+    timely = project_settlement(t, accepted=1000, interrupted=True, verified_resumed_at=t.resume_deadline)
+    assert (timely.buyer.provider, timely.buyer.seller, timely.buyer.fee, timely.buyer.refund) == (
+        12_000_000,
+        15_000_000,
+        3_000_000,
+        20_000_000,
+    )
+    assert timely.collateral_status == "no collateral"
+    unbonded = draft(121, current, future)[0].terms
+    assert (
+        project_settlement(unbonded, accepted=700, interrupted=True, verified_resumed_at=t.resume_deadline).buyer.refund
+        == 24_500_000
+    )
+    funded = dict(funded_bond=25_000_000, verified_funding_terms_hash=terms_hash(t))
+    for count, delay, fault in product((0, 700, 1000), (0, 1, 60, 61, 901), Attribution):
+        result = project_settlement(
+            t,
+            accepted=count,
+            interrupted=True,
+            verified_resumed_at=t.resume_deadline + timedelta(seconds=delay),
+            attribution=fault,
+            replacement_rate=20_000,
+            **funded,
+        )
+        assert result.collateral_status == "funded"
+        assert result.buyer.total == 50_000_000
+        assert result.buyer.fee == (count * 3000 if not delay else 0)
+        assert result.buyer_claim + result.seller_claim + result.provider_bond_return == 25_000_000
+        if fault == Attribution.PROVIDER_RESUME:
+            assert result.seller_claim == min(5, (delay + 59) // 60) * 1_000_000
+        elif fault == Attribution.PROVIDER_HANDOVER:
+            assert result.buyer_claim == min(20_000_000, 15_000_000 + (1000 - count) * 8000)
+        else:
+            assert result.buyer_claim == result.seller_claim == 0
+    assert project_settlement(t, accepted=0, interrupted=False).buyer.refund == 50_000_000
+    with pytest.raises(MarketError, match="signed terms"):
+        project_settlement(t, accepted=0, interrupted=False, funded_bond=25_000_000)
+    with pytest.raises(MarketError, match="collateral terms"):
+        project_settlement(t, accepted=0, interrupted=False, collateral=CollateralPolicy(500, 400, 100, 20))

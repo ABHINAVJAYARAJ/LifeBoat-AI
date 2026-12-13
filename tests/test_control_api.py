@@ -41,7 +41,7 @@ def test_token_required_and_must_be_configured(client, tmp_path):
     for method, path in [
         ("get", f"/runs/{uuid.uuid4()}"),
         ("get", f"/runs/{uuid.uuid4()}/events"),
-        ("post", "/nodes/challenge"),
+        ("post", "/providers"),
         ("get", "/market/offers"),
     ]:
         assert getattr(client, method)(path, headers=bad).status_code == 403
@@ -135,30 +135,67 @@ def b64(sig_hex):
     return base64.b64encode(bytes.fromhex(sig_hex)).decode()
 
 
-def registration(client, key=KEY, challenge=None, issued=None):
-    challenge = challenge or client.post("/nodes/challenge", headers=AUTH).json()["challenge"]
-    issued = issued or int(time.time())
-    pub = wire.public_key_hex(key)
-    body = {
-        "provider_id": vectors.uid("provider"),
-        "pool_id": vectors.uid("pool"),
-        "resource_class": "cpu",
-        "capacity": 1,
-        "challenge": challenge,
-        "issued_at": iso(issued),
-        "signer_id": wire.base58_encode(bytes.fromhex(pub)),
-    }
+PROVIDER_KEY = vectors.key("provider")
+PROVIDER_ID = vectors.uid("provider")
+
+
+def add_provider(client, key=PROVIDER_KEY, provider_id=PROVIDER_ID):
+    signer = wire.base58_encode(bytes.fromhex(wire.public_key_hex(key)))
+    return client.post("/providers", headers=AUTH, json={"provider_id": provider_id, "signer_id": signer})
+
+
+def enrolment(worker=KEY, provider=PROVIDER_KEY, capacity=1, not_before=None, expires=None, **changes):
+    now = int(time.time())
+    not_before, expires = not_before or now - 60, expires or now + 3600
     fields = {
         "version": "1",
-        "provider_id": body["provider_id"],
-        "pool_id": body["pool_id"],
+        "provider_id": PROVIDER_ID,
+        "pool_id": vectors.uid("pool"),
+        "worker_id": wire.public_key_hex(worker),
         "resource_class": "1",
+        "capacity": str(capacity),
+        "not_before": str(not_before),
+        "expires_at": str(expires),
+        "signer_id": wire.public_key_hex(provider),
+    }
+    body = {
+        "provider_id": PROVIDER_ID,
+        "pool_id": fields["pool_id"],
+        "worker_id": wire.base58_encode(bytes.fromhex(fields["worker_id"])),
+        "resource_class": "cpu",
+        "capacity": capacity,
+        "not_before": iso(not_before),
+        "expires_at": iso(expires),
+        "signer_id": wire.base58_encode(bytes.fromhex(fields["signer_id"])),
+        "signature": b64(wire.sign("enrolment", fields, provider)),
+    }
+    return {**body, **changes}, fields
+
+
+def registration(client, key=KEY, challenge=None, issued=None, grant=None):
+    add_provider(client)
+    body_grant, fields_grant = grant or enrolment(worker=key)
+    challenge = challenge or client.post("/nodes/challenge", json=body_grant).json()["challenge"]
+    issued = issued or int(time.time())
+    pub = wire.public_key_hex(key)
+    fields = {
+        "version": "1",
+        "provider_id": fields_grant["provider_id"],
+        "pool_id": fields_grant["pool_id"],
+        "resource_class": fields_grant["resource_class"],
+        "capacity": fields_grant["capacity"],
+        "enrolment_sha256": wire.digest("enrolment", fields_grant),
         "challenge": challenge,
         "issued_at": str(issued),
         "signer_id": pub,
     }
-    body["signature"] = b64(wire.sign("registration", fields, key))
-    return body
+    return {
+        "enrolment": body_grant,
+        "challenge": challenge,
+        "issued_at": iso(issued),
+        "signer_id": wire.base58_encode(bytes.fromhex(pub)),
+        "signature": b64(wire.sign("registration", fields, key)),
+    }
 
 
 def heartbeat(sequence, epoch=0, slot=None, key=KEY, sent=None, telemetry=None):
@@ -194,8 +231,6 @@ def test_worker_registers_with_signed_challenge(client):
 
 def test_registration_rejections(client):
     body = registration(client)
-    tampered = {**body, "capacity": 1, "pool_id": str(uuid.uuid4())}
-    assert client.post("/nodes/register", json=tampered).status_code == 403
     other = vectors.key("seller")
     forged = {**body, "signer_id": wire.base58_encode(bytes.fromhex(wire.public_key_hex(other)))}
     assert client.post("/nodes/register", json=forged).status_code == 403
@@ -204,6 +239,67 @@ def test_registration_rejections(client):
     assert client.post("/nodes/register", json=body).status_code == 201
     assert client.post("/nodes/register", json=body).status_code == 409  # challenge replay
     assert client.post("/nodes/register", json=registration(client)).status_code == 409  # same key again
+
+
+def test_worker_needs_a_grant_from_a_registered_provider(client):
+    grant, _ = enrolment()
+    assert client.post("/nodes/challenge", json=grant).status_code == 403  # provider unknown
+    add_provider(client)
+    assert client.post("/nodes/challenge", json=grant).status_code == 200
+    # A grant signed by anyone but the provider's registered key is refused, including self-signed.
+    for signer in (KEY, vectors.key("seller")):
+        assert client.post("/nodes/challenge", json=enrolment(provider=signer)[0]).status_code == 403
+    now = int(time.time())
+    assert client.post("/nodes/challenge", json=enrolment(expires=now - 1)[0]).status_code == 403
+    assert client.post("/nodes/challenge", json=enrolment(not_before=now + 600)[0]).status_code == 403
+
+
+def test_worker_cannot_change_what_the_provider_granted(client):
+    add_provider(client)
+    grant, fields = enrolment(capacity=1)
+    # Declared capacity and pool are covered by the provider's signature.
+    assert client.post("/nodes/challenge", json={**grant, "capacity": 64}).status_code == 403
+    assert client.post("/nodes/challenge", json={**grant, "pool_id": str(uuid.uuid4())}).status_code == 403
+    assert client.post("/nodes/challenge", json={**grant, "resource_class": "gpu"}).status_code == 403
+    # A grant for one worker key cannot enrol another.
+    other = vectors.key("seller")
+    assert (
+        client.post("/nodes/register", json=registration(client, key=other, grant=(grant, fields))).status_code == 403
+    )
+
+
+def test_provider_registry_is_admin_only_and_keys_are_exclusive(client):
+    signer = wire.base58_encode(bytes.fromhex(wire.public_key_hex(PROVIDER_KEY)))
+    payload = {"provider_id": PROVIDER_ID, "signer_id": signer}
+    assert client.post("/providers", json=payload).status_code == 403
+    assert add_provider(client).status_code == 201
+    assert add_provider(client).status_code == 201  # idempotent
+    assert add_provider(client, key=vectors.key("seller")).status_code == 409
+    assert add_provider(client, provider_id=str(uuid.uuid4())).status_code == 409
+
+
+def test_ui_token_reads_and_starts_runs_but_nothing_else(tmp_path):
+    ui = {"Authorization": "Bearer ui-token-0123456789"}
+    with TestClient(create_app(tmp_path / "ui.sqlite3", TOKEN, "ui-token-0123456789")) as c:
+        made = c.post("/runs", headers=ui, json={"scenario_id": "flex-swap-v1", "idempotency_key": "idem-key-ui01"})
+        assert made.status_code == 202
+        run_id = made.json()["run_id"]
+        assert c.get(f"/runs/{run_id}", headers=ui).status_code == 200
+        c.app.state.store.append_event(run_id, "run.rejected", "control", "CONFIGURED", {})
+        assert [e[1] for e in parse_sse(c.get(f"/runs/{run_id}/events", headers=ui).text)] == [
+            "run.created",
+            "run.rejected",
+        ]
+        assert c.get("/market/offers", headers=ui).status_code == 501
+        signer = wire.base58_encode(bytes.fromhex(wire.public_key_hex(PROVIDER_KEY)))
+        assert (
+            c.post("/providers", headers=ui, json={"provider_id": PROVIDER_ID, "signer_id": signer}).status_code == 403
+        )
+        assert c.post(f"/runs/{run_id}/inject-failure", headers=ui, json={}).status_code == 403
+        assert c.post("/mandates", headers=ui, json={}).status_code == 403
+    for bad in ("short", TOKEN):
+        with pytest.raises(RuntimeError):
+            create_app(tmp_path / "bad.sqlite3", TOKEN, bad)
 
 
 def test_heartbeat_sequence_signature_and_fencing(client):

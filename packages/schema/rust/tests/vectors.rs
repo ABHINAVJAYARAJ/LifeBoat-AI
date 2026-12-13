@@ -139,10 +139,13 @@ fn message_lengths() {
     let layouts = load("../layouts.json");
     let doc = load("../vectors/wire_v1.json");
     for (message, length) in [
-        ("terms", 400),
+        ("terms", 412),
         ("receipt", 302),
         ("consent", 127),
         ("ack", 180),
+        ("registration", 165),
+        ("enrolment", 140),
+        ("command", 159),
     ] {
         let case = doc["cases"]
             .as_array()

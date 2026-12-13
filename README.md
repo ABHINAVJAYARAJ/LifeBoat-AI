@@ -11,7 +11,7 @@ Autonomous compute liquidity, workload continuity and programmable settlement.
 - `TASKS.md` — six role briefs, dependencies and fallback schedule.
 - `TESTING.md` — independent acceptance and release gates.
 - `DEMO.md` — five-minute presentation and fallback.
-- `docs/ROADMAP.md` — gates, dependencies and proposed specialist assignments. `docs/settlement-terms.md`, `docs/worker-protocol.md`, `docs/completion-guarantee.md`, `docs/saga-transitions.md`, `docs/adr/`.
+- `docs/ROADMAP.md` — gates, dependencies and specialist assignments. `docs/settlement-terms.md`, `docs/worker-protocol.md`, `docs/completion-guarantee.md`, `docs/saga-transitions.md`, `docs/adr/`.
 - `packages/schema/` — canonical byte layouts, golden vectors, JSON Schemas, OpenAPI and the Python, TypeScript and Rust encoders.
 - `apps/control/` — FastAPI control-plane skeleton on SQLite WAL.
 - `reference/` — previous CPU worker, local results, integer accounting model and labelled UI replay. These are not a production implementation.
@@ -28,7 +28,7 @@ make check       # fail if generated files are stale
 LIFEBOAT_API_TOKEN=<16+ characters> make run   # control plane on 127.0.0.1:8000
 ```
 
-`GET /health` is public. Every other endpoint needs `Authorization: Bearer $LIFEBOAT_API_TOKEN`. The skeleton creates runs, serves snapshots and replays events over SSE, and registers workers and verifies their heartbeats. It runs no market, worker or chain; endpoints that are not built answer 501. Evidence for this gate: `docs/evidence/foundation-gate.md`.
+`GET /health` is public. Worker registration is authorised by a provider-signed grant. Every other endpoint needs `Authorization: Bearer $LIFEBOAT_API_TOKEN`; set `LIFEBOAT_UI_TOKEN` to give the terminal a second token that can only start and read runs. The skeleton creates runs, serves snapshots and replays events over SSE, and registers workers and verifies their heartbeats. It runs no market, worker or chain; endpoints that are not built answer 501. Evidence: `docs/evidence/`.
 
 ## Reference checks
 Python 3 with NumPy: `python reference/reference_worker.py` (writes new `reference/results.json`, CPU-only, legacy simulated accounting; the committed earlier runs are `reference/reference_results.json`). `python reference/meter_model.py` (stdlib only, integer settlement model). Open `reference/market-terminal.html` in a browser to inspect the replay. The new production-path implementation must integrate computation, verification, authorisation and actual test-network/local-validator settlement separately.

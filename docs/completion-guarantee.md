@@ -1,6 +1,6 @@
 # Completion Guarantee and provider collateral
 
-Status: architecture for the foundation gate. Nothing here is implemented, and no number here is approved; the amounts are proposals marked OPEN. The Completion Guarantee is a conditional protocol backed by collateral that a provider has actually funded. It is not insurance and not an unconditional SLA.
+Status: the parameters below were approved by Abhinav on 2026-12-13 as **illustrative, configurable development parameters**. The attribution rule and claim arithmetic have a tested Python reference (`lifeboat_schema.collateral`); no vault or claim exists on-chain yet (G3). The Completion Guarantee is a conditional protocol backed by collateral that a provider has actually funded. It is not insurance and not an unconditional SLA. No premium is charged for it at present.
 
 ## What is guaranteed
 
@@ -26,26 +26,38 @@ Two program-derived accounts per agreement with separate conservation:
 | Buyer escrow | Buyer | Provider, seller, platform fee, buyer refund | payouts + refund + still locked = escrow |
 | Provider bond | Provider | Buyer claim, seller claim, return to provider | claims + return + still locked = bond |
 
-No instruction moves value between the vaults. The bond terms are fields of the agreement terms (`bond_base_units`, `buyer_claim_cap_base_units`, `seller_claim_cap_base_units`), so they are covered by `terms_hash` and by every party's consent signature. `bond_base_units = 0` means no collateral.
+No instruction moves value between the vaults. The bond terms are fields of the agreement terms (`bond_base_units`, `buyer_claim_cap_base_units`, `seller_claim_cap_base_units`, `late_rate_base_units`, `min_response_secs`), so they are covered by `terms_hash` and by every party's consent signature. `bond_base_units = 0` means no collateral.
 
-## Default evidence
+## Default attribution
 
-`PROVIDER_DEFAULT` requires all of:
-- a deadline in the terms that the provider owns has passed (`handover_deadline` for isolation and swap, `resume_deadline` for returning the slot to the seller);
-- the provider's signed acknowledgement for that step (`ack` kind 3, 4, or the slot grant needed for kind 5) is absent on-chain at the deadline;
-- the dispute window has elapsed without the provider submitting that acknowledgement.
+A missing acknowledgement is an observation, not a verdict. For each provider-owned step (lease revocation and isolation before `handover_deadline`, slot grant for resumption before `resume_deadline`) the controller issues a signed `command` message carrying `respond_by`. The step is then attributed from signed, timestamped evidence only (`collateral.attribute`):
 
-The absence of a signature is checked by the program from its own state and the clock. A controller attestation alone never triggers a claim. This limits fault attribution to steps that have a signed acknowledgement; it cannot attribute degraded performance.
+| Evidence | Cause | Bond claim |
+|---|---|---|
+| Acknowledgement signed and on-chain by `respond_by` | NONE | no |
+| Acknowledgement signed by `respond_by`, on-chain later but inside the dispute window | DELAYED_SUBMISSION | no |
+| No signed command, or one issued less than `min_response_secs` before `respond_by` | CONTROLLER_FAILURE | no |
+| Signed command exists but was not readable on-chain at least `min_response_secs` before `respond_by` | NETWORK_PARTITION | no |
+| Command readable on-chain in time, no acknowledgement, dispute window still open | PENDING | no |
+| Command readable on-chain in time, no acknowledgement when the window closes, and no provider-signed message of any kind dated inside the window | UNATTRIBUTED | no |
+| Command readable on-chain in time, no acknowledgement when the window closes, but a provider-signed message (heartbeat, or acknowledgement of another step) dated between the command becoming readable and the window closing | PROVIDER_DEFAULT | yes |
+| Acknowledgement whose own signed time is after `respond_by`, or that lands after the window | PROVIDER_DEFAULT | yes |
 
-## Claims (amounts OPEN)
+Anchoring the command on-chain is what separates a provider that did not act from one that could not be reached: the provider can read the chain and submit its acknowledgement there without the controller. A controller attestation alone never triggers a claim.
 
-| Claim | Condition | Amount | Cap (proposed) |
+Limits, stated plainly: a provider that goes completely silent for the whole window is UNATTRIBUTED and pays no claim, because silence cannot be told apart from being cut off from both the controller and the chain. A provider can therefore avoid its bond by going dark; closing that gap needs an independent liveness witness, which does not exist yet. Chain time is the clock. Degraded performance cannot be attributed.
+
+## Claims
+
+| Claim | Condition | Amount | Cap |
 |---|---|---|---|
-| Buyer: seller compensation reimbursement | `INTERRUPTED` and `PROVIDER_DEFAULT` on handover | Seller compensation actually paid from the buyer's escrow | Included in the buyer cap |
-| Buyer: replacement cost | `PROVIDER_DEFAULT` and units undelivered | `(replacement_rate − rate) × (max_units − accepted)`, where `replacement_rate` comes from the signed alternate-capacity quote actually used | Buyer cap 20.000000 in total (15 + 5) |
-| Seller: late resumption | `PROVIDER_DEFAULT` on resume | 1.000000 per started 60 s past `resume_deadline` | Seller cap 5.000000 |
+| Buyer: seller compensation reimbursement | `INTERRUPTED` and PROVIDER_DEFAULT on handover | Seller compensation actually paid from the buyer's escrow | Included in the buyer cap |
+| Buyer: replacement cost | PROVIDER_DEFAULT on handover and units undelivered | `max(replacement_rate − rate, 0) × undelivered units`, where `replacement_rate` comes from the signed alternate-capacity quote actually used | Buyer cap 20.000000 in total |
+| Seller: late resumption | PROVIDER_DEFAULT on resume | 1.000000 per started 60 s past `resume_deadline` | Seller cap 5.000000 |
 
-Proposed bond for the demo agreement: 25.000000 (buyer cap 20 + seller cap 5), so both caps can be paid in full and no ranking between claimants is needed. Unclaimed bond returns to the provider when the agreement closes.
+Bond for the demo agreement: 25.000000 (buyer cap 20 + seller cap 5). Terms are rejected unless the bond covers both caps, so no ranking between claimants is needed. Unclaimed bond returns to the provider when the agreement closes.
+
+Two agreements are demonstrated: one with `bond_base_units = 25000000` funded, and one with `bond_base_units = 0`, labelled "no collateral", where a provider default pays no claim. A bond that is in the terms but was never funded pays nothing either.
 
 ## Failover and failback
 
@@ -56,9 +68,7 @@ Proposed bond for the demo agreement: 25.000000 (buyer cap 20 + seller cap 5), s
 
 `fund_bond`, `claim_default` (buyer or seller, checks the conditions above), `return_bond`. They are specified here for the Blockchain Engineer and are not part of G1; G3 implements them.
 
-## Open items for Abhinav
+## Open items
 
-1. Bond size and both caps.
-2. Whether a premium is charged for the guarantee, who receives it and under which eligibility condition. None is proposed here.
-3. The seller late-resumption rate.
-4. Whether the demo should show an agreement with collateral, without, or both.
+1. An independent liveness witness, so that a provider cannot avoid a claim by going silent.
+2. A premium, if one is introduced later, needs a payer, a recipient and an eligibility condition.

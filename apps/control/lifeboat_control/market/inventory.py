@@ -1,0 +1,278 @@
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Iterator, Mapping
+from contextlib import closing, contextmanager
+from datetime import datetime, timedelta
+from hashlib import sha256
+from pathlib import Path
+from uuid import UUID
+
+from lifeboat_schema.models import Agreement, Workload
+from lifeboat_schema.settlement import MAX_RATE, SettlementTerms
+
+from .finance import DEFAULT_COLLATERAL, CollateralPolicy
+from .policy import (
+    MarketError,
+    Policy,
+    Quote,
+    quote_bytes,
+    utc,
+    validate_consents,
+    validate_policy,
+    verify_market_signature,
+    workload_hash,
+)
+from .routing import Plan, candidates
+
+
+class Market:
+    def __init__(
+        self,
+        db_path: str | Path,
+        *,
+        keys: Mapping[tuple[str, UUID], str],
+        slots: Mapping[UUID, UUID],
+        program_id: str,
+        mint: str,
+        verifier_id: str,
+        collateral: CollateralPolicy = DEFAULT_COLLATERAL,
+    ):
+        self.path = Path(db_path)
+        self.keys = dict(keys)
+        self.slots = dict(slots)
+        self.context = (0, program_id, mint, verifier_id)
+        self.collateral = collateral
+        with closing(self._connect()) as db:
+            db.executescript("""
+                PRAGMA journal_mode = WAL;
+                CREATE TABLE IF NOT EXISTS market_quotes (
+                    offer TEXT PRIMARY KEY, slot TEXT NOT NULL, payload TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS market_slots (
+                    slot TEXT PRIMARY KEY, offer TEXT NOT NULL REFERENCES market_quotes(offer),
+                    active INTEGER NOT NULL DEFAULT 1
+                );
+                CREATE TABLE IF NOT EXISTS market_reservations (
+                    agreement TEXT PRIMARY KEY, request TEXT NOT NULL, released INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS market_holds (
+                    slot TEXT PRIMARY KEY, agreement TEXT NOT NULL REFERENCES market_reservations(agreement)
+                );
+            """)
+
+    def _connect(self) -> sqlite3.Connection:
+        db = sqlite3.connect(self.path, timeout=5)
+        db.execute("PRAGMA foreign_keys = ON")
+        return db
+
+    @contextmanager
+    def _write(self) -> Iterator[sqlite3.Connection]:
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+
+    def _validate_quote(self, quote: Quote) -> None:
+        o = quote.offer
+        key = self.keys.get(("provider", o.provider_id))
+        if (
+            key is None
+            or self.slots.get(o.slot_id) != o.provider_id
+            or o.quantity <= 0
+            or not utc(o.start_at) < utc(o.end_at)
+            or not utc(o.expires_at) <= utc(o.end_at)
+            or int(o.rate_base_units) > MAX_RATE
+        ):
+            raise MarketError("invalid or unauthorised slot quote")
+        verify_market_signature(quote_bytes(quote), o.signature, key)
+
+    def publish(self, quote: Quote, now: datetime) -> None:
+        self._validate_quote(quote)
+        o = quote.offer
+        offer, slot = str(o.offer_id), str(o.slot_id)
+        with self._write() as db:
+            prior = db.execute("SELECT payload FROM market_quotes WHERE offer = ?", (offer,)).fetchone()
+            if prior:
+                if Quote.model_validate_json(prior[0]) != quote:
+                    raise MarketError("quote id already used with a different payload")
+                return
+            if utc(now) >= utc(o.expires_at):
+                raise MarketError("quote expired")
+            if db.execute("SELECT 1 FROM market_holds WHERE slot = ?", (slot,)).fetchone():
+                raise MarketError("slot is held")
+            last = db.execute(
+                """
+                SELECT q.payload, s.active FROM market_slots s JOIN market_quotes q ON q.offer = s.offer
+                WHERE s.slot = ?
+            """,
+                (slot,),
+            ).fetchone()
+            if last:
+                previous = Quote.model_validate_json(last[0])
+                p = previous.offer
+                if o.lease_epoch < p.lease_epoch or (
+                    o.lease_epoch == p.lease_epoch
+                    and (
+                        not last[1]
+                        or utc(o.expires_at) <= utc(p.expires_at)
+                        or (o.provider_id, o.owner_id, o.resource_class, o.quantity, o.transfer_allowed, quote.route)
+                        != (p.provider_id, p.owner_id, p.resource_class, p.quantity, p.transfer_allowed, previous.route)
+                        or (o.start_at, o.end_at) != (p.start_at, p.end_at)
+                    )
+                ):
+                    raise MarketError("stale or conflicting quote epoch")
+            db.execute("INSERT INTO market_quotes VALUES (?, ?, ?)", (offer, slot, quote.model_dump_json()))
+            db.execute(
+                """
+                INSERT INTO market_slots (slot, offer) VALUES (?, ?)
+                ON CONFLICT(slot) DO UPDATE SET offer = excluded.offer, active = 1
+            """,
+                (slot, offer),
+            )
+
+    def _available(self, db: sqlite3.Connection, now: datetime) -> Iterator[Quote]:
+        for (payload,) in db.execute("""
+            SELECT q.payload FROM market_slots s JOIN market_quotes q ON q.offer = s.offer
+            LEFT JOIN market_holds h ON h.slot = s.slot WHERE s.active = 1 AND h.slot IS NULL ORDER BY s.slot
+        """):
+            q = Quote.model_validate_json(payload)
+            if utc(now) < utc(q.offer.expires_at):
+                try:
+                    self._validate_quote(q)
+                except MarketError:
+                    continue
+                yield q
+
+    def inventory(self, now: datetime) -> tuple[Quote, ...]:
+        with closing(self._connect()) as db:
+            return tuple(self._available(db, now))
+
+    def reserve_flex(
+        self,
+        agreement: Agreement,
+        *,
+        buyer: Workload,
+        seller: Workload,
+        mandate: Policy,
+        seller_policy: Policy,
+        current_offer_id: UUID,
+        future_offer_id: UUID,
+        now: datetime,
+    ) -> bool:
+        """Reserve both whole slots, or neither; False is an exact retry of a successful hold."""
+        t = agreement.terms
+        key = str(agreement.agreement_id)
+        request = sha256(
+            "\0".join(
+                (
+                    agreement.model_dump_json(),
+                    workload_hash(buyer),
+                    workload_hash(seller),
+                    mandate.model_dump_json(),
+                    seller_policy.model_dump_json(),
+                    str(current_offer_id),
+                    str(future_offer_id),
+                )
+            ).encode()
+        ).hexdigest()
+        with self._write() as db:
+            previous = db.execute(
+                "SELECT request, released FROM market_reservations WHERE agreement = ?",
+                (key,),
+            ).fetchone()
+            if previous:
+                if previous != (request, 0):
+                    raise MarketError("agreement id already used or released")
+                return False
+            validate_consents(agreement, self.keys, now)
+            validate_policy(mandate, "buyer", agreement, self.keys)
+            validate_policy(seller_policy, "seller", agreement, self.keys)
+            funds = SettlementTerms(
+                int(t.escrow_base_units),
+                int(t.rate_base_units),
+                t.max_units,
+                int(t.seller_comp_base_units),
+                int(t.fee_rate_base_units),
+                int(t.fee_cap_base_units),
+            )
+            funds.validate()
+            self.collateral.validate_terms(t)
+            if (
+                (t.network_id, t.program_id, t.mint, t.verifier_id) != self.context
+                or (t.buyer_id, t.seller_id) != (buyer.tenant_id, seller.tenant_id)
+                or (t.buyer_workload_sha256, t.seller_workload_sha256) != (workload_hash(buyer), workload_hash(seller))
+                or funds.escrow > int(buyer.max_spend_base_units)
+                or utc(t.resume_deadline) - utc(now) > timedelta(milliseconds=seller_policy.maximum_interruption_ms)
+            ):
+                raise MarketError("agreement defeats workload, settlement or interruption limits")
+            eligible = frozenset(mandate.eligible_providers)
+            plans = candidates(
+                (q for q in self._available(db, now) if int(q.offer.rate_base_units) <= mandate.maximum_rate),
+                buyer,
+                now=now,
+                units=t.max_units,
+                seller=seller,
+                compensation=funds.seller_comp,
+                fee=min(funds.fee_cap, funds.fee_rate * funds.max_units),
+                handover_at=t.handover_deadline,
+                resume_deadline=t.resume_deadline,
+                eligible_providers=eligible,
+            )
+            selected = next(
+                (
+                    p
+                    for p in plans
+                    if p.future
+                    and p.current.offer.offer_id == current_offer_id
+                    and p.future.offer.offer_id == future_offer_id
+                ),
+                None,
+            )
+            if not self._matches(selected, agreement, seller_policy):
+                raise MarketError("quotes unavailable or terms do not authorise the selected route")
+            db.execute("INSERT INTO market_reservations (agreement, request) VALUES (?, ?)", (key, request))
+            db.executemany(
+                "INSERT INTO market_holds VALUES (?, ?)",
+                (
+                    (str(t.current_slot_id), key),
+                    (str(t.future_slot_id), key),
+                ),
+            )
+            return True
+
+    @staticmethod
+    def _matches(plan: Plan | None, agreement: Agreement, policy: Policy) -> bool:
+        if plan is None or plan.future is None:
+            return False
+        o, f, t = plan.current.offer, plan.future.offer, agreement.terms
+        return (
+            (o.slot_id, f.slot_id) == (t.current_slot_id, t.future_slot_id)
+            and (o.lease_epoch, f.lease_epoch) == (t.current_slot_epoch, t.future_slot_epoch)
+            and o.provider_id == t.provider_id
+            and o.rate_base_units == t.rate_base_units
+            and utc(o.expires_at) >= utc(t.funding_deadline)
+            and utc(f.expires_at) >= utc(t.funding_deadline)
+            and plan.buyer_start == utc(t.handover_deadline)
+            and plan.seller_net >= policy.minimum_net_compensation
+        )
+
+    def release_reconciled(self, agreement_id: UUID) -> bool:
+        """Trusted saga call only: invalidate both quotes before releasing a reconciled hold."""
+        key = str(agreement_id)
+        with self._write() as db:
+            updated = db.execute(
+                "UPDATE market_reservations SET released = 1 WHERE agreement = ? AND released = 0",
+                (key,),
+            )
+            if not updated.rowcount:
+                return False
+            db.execute(
+                """
+                UPDATE market_slots SET active = 0 WHERE slot IN (
+                    SELECT slot FROM market_holds WHERE agreement = ?
+                )
+            """,
+                (key,),
+            )
+            db.execute("DELETE FROM market_holds WHERE agreement = ?", (key,))
+            return True

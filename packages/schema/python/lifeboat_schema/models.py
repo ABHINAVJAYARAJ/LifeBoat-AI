@@ -118,11 +118,13 @@ class Terms(Model):
     bond_base_units: BaseUnits
     buyer_claim_cap_base_units: BaseUnits
     seller_claim_cap_base_units: BaseUnits
+    late_rate_base_units: BaseUnits
     funding_deadline: datetime
     handover_deadline: datetime
     resume_deadline: datetime
     expires_at: datetime
     dispute_window_secs: Annotated[int, Field(ge=0, le=2**32 - 1)]
+    min_response_secs: Annotated[int, Field(ge=0, le=2**32 - 1)]
 
 
 class Consent(Model):
@@ -261,11 +263,35 @@ class Challenge(Model):
     expires_at: datetime
 
 
-class NodeRegister(Model):
+class ProviderRegister(Model):
+    """Admin-only: record the key a provider signs enrolment grants with."""
+
+    provider_id: UUID
+    signer_id: PubkeyB58
+
+
+class Provider(Model):
+    provider_id: UUID
+    signer_id: PubkeyB58
+    provenance: Provenance
+
+
+class Enrolment(Model):
+    """Provider-signed grant authorising one worker key for one pool."""
+
     provider_id: UUID
     pool_id: UUID
+    worker_id: PubkeyB58
     resource_class: ResourceClass
-    capacity: Count
+    capacity: Annotated[int, Field(ge=1, le=2**32 - 1)]
+    not_before: datetime
+    expires_at: datetime
+    signer_id: PubkeyB58
+    signature: SignatureB64
+
+
+class NodeRegister(Model):
+    enrolment: Enrolment
     challenge: Sha256Hex
     issued_at: datetime
     signer_id: PubkeyB58
