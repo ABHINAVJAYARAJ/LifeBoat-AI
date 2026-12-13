@@ -1,8 +1,10 @@
 # Assurance report: G1 contracts, security boundaries and invariants
 
-Author: Assurance Engineer. Base: `main` at `cf7b9a8` (foundation gate). Date: 2026-12-13.
+Author: Assurance Engineer. Base: `main` at `6fd4318` (foundation gate plus the G1 contract decisions, PR #5). Date: 2026-12-13. First issued against `cf7b9a8`; re-run and revised after PR #5 changed onboarding, credentials and default attribution.
 
-**Recommendation: G1 is not releasable.** Seven P1 findings are open. The shared contracts are sound enough to build on once ASR-01, ASR-05 and ASR-06 are fixed in the shared code; the other P1s are requirements on lanes that have not delivered yet.
+**Recommendation: G1 is not releasable.** Five P1 findings are open: ASR-01, ASR-05 and ASR-06 are defects in the shared code; ASR-10 waits on verifiers that do not exist yet; ASR-09 blocks any bond claim (G3). ASR-02 and ASR-03 are closed, re-verified against PR #5. ASR-04 is reduced to P2.
+
+`main` itself is red: 9 tests in `tests/test_market.py` fail at `6fd4318` because the Market fixtures lack the two terms fields PR #5 added (`late_rate_base_units`, `min_response_secs`). That is the Market lane's fix; this branch does not touch those files.
 
 Scope of this report is what exists on `main`: the schema package (Python, TypeScript, Rust), the settlement arithmetic, the saga reducer and the control-plane skeleton. No worker, receipt verifier, market, escrow program or terminal exists yet, so nothing is claimed about them.
 
@@ -12,12 +14,13 @@ Measured on one Linux host: Python 3.10.12, `cryptography` 51.0.1 (OpenSSL 4.1.1
 
 | Command | Result |
 |---|---|
-| `make test` (Python) | 246 passed, 16 xfailed, 0 skipped. Foundation: 162 passed. Assurance: 84 passed, 16 xfailed |
-| `make test` (TypeScript) | 101 passed |
+| `pytest -q` | 9 failed (all `tests/test_market.py`, failing on `main` without this branch), 304 passed, 19 xfailed, 0 skipped |
+| `pytest tests/assurance -q` | 94 passed, 19 xfailed |
+| `make test` (TypeScript) | 132 passed |
 | `make test` (Rust) | 3 passed |
 | `make lint`, `make check` | clean |
 
-Each of the 16 expected failures reproduces an open finding below and was confirmed to fail on the stated assertion (`pytest tests/assurance --runxfail`: 16 failed, 84 passed). They are `xfail(strict=True)`: the build fails when the defect is fixed, until the marker is removed and the finding closed.
+Each of the 19 expected failures reproduces an open finding below and was confirmed to fail on the stated assertion (`pytest tests/assurance --runxfail`: 19 failed, 94 passed). They are `xfail(strict=True)`: the build fails when the defect is fixed, until the marker is removed and the finding closed.
 
 | Suite (`tests/assurance/`) | Method | Size |
 |---|---|---|
@@ -34,7 +37,7 @@ Each of the 16 expected failures reproduces an open finding below and was confir
 - **Canonical encoding.** No malformed value is encoded by one of Python and TypeScript and refused by the other. Domain tags are distinct and none is a prefix of another. Receipt is 302 bytes.
 - **Signature malleability.** All three verifiers reject a non-canonical `S` (`S + L`).
 - **Saga reducer.** For every event sequence: flags never revert; interruption needs a verified checkpoint; abort (full refund) is unreachable after interruption; settlement is confirmed at most once and always precedes close; terminal states accept nothing; no reachable configuration is a dead end.
-- **Control plane.** Every route except `/health` and the two signed worker calls requires the bearer token; ten malformed credential forms and tokens in the query string are refused; heartbeat replay, reordering, cross-worker posting and clock skew are refused; a fenced heartbeat never changes the controller's epoch; events do not leak between runs; the event log refuses illegal and post-terminal events.
+- **Control plane.** Every route except `/health` and the three grant- or signature-authenticated worker calls requires a bearer token, and each admin route refuses the UI token; ten malformed credential forms and tokens in the query string are refused; heartbeat replay, reordering, cross-worker posting and clock skew are refused; a fenced heartbeat never changes the controller's epoch; events do not leak between runs; the event log refuses illegal and post-terminal events.
 
 ## Findings
 
@@ -44,34 +47,29 @@ P0 and P1 block release. Reproduction for every finding with a test: `.venv/bin/
 
 - Component: `packages/schema/python/lifeboat_schema/wire.py::verify`, and through it `/nodes/register` and `/nodes/{id}/heartbeat`. Owner: Principal.
 - Cause: `Ed25519PublicKey.verify` accepts small-order public keys. With the identity point as the key, the fixed signature `R = identity, S = 0` verifies for every message. Rust (`verify_strict`) and Node reject the same input.
-- Evidence: `test_keyless_signature_verifies_for_every_message_in_python` (200 of 200 messages accepted). `test_worker_cannot_register_without_a_private_key`: the control plane returns 201 for the registration and 200 for a heartbeat with arbitrary telemetry; no private key is used. `test_three_verifiers_agree`: Python true, TypeScript false, Rust false.
+- Evidence: `test_keyless_signature_verifies_for_every_message_in_python` (200 of 200 messages accepted). `test_three_verifiers_agree`: Python true, TypeScript false, Rust false.
 - Impact: a worker identity that anyone can speak for; signed telemetry and acknowledgements under that identity mean nothing. An off-chain component accepts what the on-chain verifier rejects, which turns into a settlement dispute. Receipts are exposed only if an agreement's terms name such a key as `verifier_id`; nothing rejects that today. The Node behaviour is a property of its OpenSSL build and is not pinned by any test on `main`.
 - Remediation: in `wire.verify`, reject the small-order encodings (and any non-canonical point encoding) before verifying; reject them wherever a key is stored (`signer_id`, `verifier_id` in terms). Add these cases to `packages/schema/vectors/wire_v1.json` so all three implementations are held to them in CI.
 - Regression: remove the `ASR01` markers; the seven tests must pass.
+- After PR #5 the impact is wider: enrolment grants are verified by the same function. A provider registered with a small-order key (`POST /providers` accepts it: 201) lets anyone forge grants for that provider; with no private key at all, a worker with capacity 4096 is challenged, registered and heartbeating (200, 201, 200). `test_a_small_order_provider_key_is_refused`, `test_grants_cannot_be_forged_under_a_small_order_provider_key`, `test_a_provider_cannot_enrol_a_small_order_worker_key`.
 
-### ASR-02 (P2, open): declared capacity is unsigned and labelled MEASURED
+### ASR-02 (P2, closed in PR #5, re-verified): declared capacity was unsigned and labelled MEASURED
 
-- Component: registration layout and `apps/control/lifeboat_control/app.py::register`. Owner: Principal, Compute.
-- Cause: `capacity` is in the request but not in the signed `registration` bytes; the worker view is returned with `provenance: "MEASURED"`.
-- Evidence: `test_declared_capacity_is_covered_by_the_signature` (capacity changed from 1 to 4096 under the same signature: 201). `test_declared_capacity_is_not_labelled_measured`.
-- Impact: anyone on the path can change the inventory a worker declares; the terminal would show self-declared capacity as measured, against the truth rules in `AGENTS.md`.
-- Remediation: registration v2 that signs capacity, or drop capacity from registration and take it from provider-signed offers. Label it `CONFIGURED` until independently measured.
+Capacity is now inside the provider-signed enrolment grant and the worker-signed registration, and is served as `CONFIGURED`. `test_declared_capacity_is_covered_by_both_signatures`: capacity changed from 1 to 4096 is refused (403). Residual, stated in `docs/worker-protocol.md`: nothing measures the capacity; it is the provider's declaration.
 
-### ASR-03 (P1, open): no provider approval in worker onboarding (decision 8)
+### ASR-03 (P1, closed in PR #5, re-verified): no provider approval in worker onboarding (decision 8)
 
-- Component: `/nodes/challenge`, `/nodes/register`. Owner: Compute, Principal.
-- Cause: a challenge names no provider, pool or key. The signature proves possession of the worker key only.
-- Evidence: `test_registration_needs_provider_approval`: an unrelated key enrols under a random `provider_id`: 201.
-- Impact: anyone who obtains one challenge can enrol as a worker of any provider. Combined with ASR-01, no key is needed either.
-- Remediation: bind the challenge to `(provider_id, pool_id, worker key)` when it is minted, and require a provider-signed enrolment over the worker key, or an allow-list per provider. Add key rotation and revocation, which `docs/worker-protocol.md` lists as not covered.
+A worker now needs an enrolment grant signed by the key an admin registered for the provider, naming the worker key, pool, class, capacity and validity window. Re-verified with tests written against the protocol text, not the implementation: self-signed grant, unregistered provider, grant issued to another key, grant moved to another provider, expired and not-yet-valid grants, reused challenge: all refused (`test_a_key_cannot_enrol_without_the_providers_grant`, `test_a_grant_cannot_be_moved_to_another_provider_or_reused_after_expiry`, `test_a_challenge_is_single_use_and_bound_to_nothing_weaker_than_the_grant`).
 
-### ASR-04 (P1, open): one shared admin token is the only credential (decision 7)
+Residual: the guarantee is only as strong as signature verification, see ASR-01. Grant and provider-key revocation do not exist; a leaked grant is usable until it expires. `/nodes/challenge` is now unauthenticated and unbounded for anyone holding a valid grant (challenges accumulate; not measured).
 
-- Component: `app.py::authed`. Owner: Principal, Frontend.
-- Cause: `LIFEBOAT_API_TOKEN` opens the event stream and also creates runs, mints worker challenges and will gate `inject-failure`. There is no read-only or run-scoped credential.
-- Evidence: `test_the_credential_that_reads_the_stream_cannot_issue_commands`.
-- Impact: the terminal cannot read `/runs/{id}/events` without holding the admin credential in the browser. Not yet violated, because no terminal exists; it will be the moment one connects.
-- Remediation: short-lived, read-only, single-run stream credentials issued by an authenticated backend call and sent in the `Authorization` header of a fetch-based stream; never in the URL (already refused, and tested).
+### ASR-04 (P2, partly fixed in PR #5): the browser credential is one static secret for all runs (decision 7)
+
+- Component: `app.py::ui`. Owner: Principal, Frontend.
+- Fixed and re-verified: a separate `LIFEBOAT_UI_TOKEN` reads runs and events and starts a run; it is refused on every admin route (`/providers`, `/mandates`, `inject-failure`), must differ from the admin token, and neither token is accepted in a URL (`test_the_ui_credential_cannot_reach_any_admin_route`, `test_token_in_the_url_is_never_accepted`). The admin token no longer needs to be in the browser.
+- Still open: the UI token is static, never expires, is shared by every browser and reads every run; it can also start runs. Anything shipped to a browser can be extracted. `test_the_ui_credential_is_scoped_to_one_run` (expected failure).
+- Impact: acceptable for a single-operator demo on localhost; not for more than one tenant, where it leaks every run's events and ledger to every viewer.
+- Remediation: per-run, expiring stream credentials issued by an authenticated backend call; fetch-based stream with the `Authorization` header.
 
 ### ASR-05 (P1, open): the buyer can start without confirmed isolation
 
@@ -98,23 +96,33 @@ P0 and P1 block release. Reproduction for every finding with a test: `.venv/bin/
 
 `Store.heartbeat` refreshes `last_seen_at` for a heartbeat it has just classified as fenced, and `_status` derives `healthy` from `last_seen_at` alone. No endpoint lists workers yet, so there is no test. A scheduler must not read `healthy` as assignable.
 
-### ASR-09 (P1 for G3, open, design review): provider default is inferred from absence (decision 6)
+### ASR-09 (P1 for G3, open): default attribution still charges the provider for the controller's failure (decision 6)
 
-- Component: `docs/completion-guarantee.md`, "Default evidence". Owner: Principal, Blockchain.
-- Cause: `PROVIDER_DEFAULT` = deadline passed + acknowledgement absent on-chain + dispute window elapsed. All three hold equally when the provider signed in time and the controller crashed, the network partitioned, or the transaction was submitted late. The provider's only defence is the dispute window, and no path lets the provider submit its own acknowledgement.
-- Remediation, before any `claim_default` is written: (1) the provider can submit its acknowledgement on-chain itself; an acknowledgement signed before the deadline defeats the claim whenever it lands inside the dispute window; (2) a claim also needs positive evidence that the command reached the provider before the deadline (provider-signed command receipt, or the command posted on-chain early enough); (3) three outcomes, `PROVIDER_DEFAULT`, `CONTROLLER_FAULT`, `UNATTRIBUTED`; only the first pays from the bond, the other two return it.
-- Regression required in G3: controller killed after the provider signed; partition during the acknowledgement; transaction delayed past the deadline. None may pay a claim.
+- Component: `packages/schema/python/lifeboat_schema/collateral.py::attribute`. Owner: Principal, Blockchain.
+- Fixed in PR #5 and re-verified over 20,000+ evidence combinations (`test_default_attribution.py`): a missing acknowledgement alone never yields `PROVIDER_DEFAULT`; nothing is decided while the dispute window is open; an acknowledgement signed and landed in time always clears the provider.
+- Still wrong: the acknowledgement branch runs before the command checks. A provider that answers one second late is `PROVIDER_DEFAULT` even when the command was never issued, was issued too late to act on, or was never anchored. The same provider staying silent would be `CONTROLLER_FAILURE`. Answering is punished; silence is not.
+- Reproduction: `test_command_issued_one_second_before_the_deadline` (command at t=99 for t=100, answer at t=101: `PROVIDER_DEFAULT`, buyer claim paid from the bond); `test_a_provider_is_never_in_default_for_a_command_it_could_not_act_on` (31,104 such combinations on the grid).
+- Remediation: establish that the command was deliverable (signed and anchored at least `min_response_secs` before `respond_by`) before judging the provider's timing in any branch.
+- Design points, by reading, no test: `provider_seen_at` is a message to the controller, which shows the provider could reach the controller, not the chain; a worker heartbeat is signed by the worker key, not the provider's. The terms bind no controller key, so nothing in `terms_hash` says whose signature makes a `command` valid.
 
-### ASR-10 (P1, open, specification gap): receipt acceptance across a lease-epoch change is undefined (decision 5)
+### ASR-14 (P2 for G3, open): a late provider can backdate its acknowledgement
 
-- Component: `CONTRACTS.md`, `docs/worker-protocol.md`, `docs/settlement-terms.md`. Owner: Principal; implemented by Compute and Blockchain.
-- Cause: the terms fix `current_slot_epoch` and `future_slot_epoch` inside `terms_hash`. Failover re-routes "at a new lease epoch", and the verifier must reject "any receipt whose `lease_epoch` is not the agreement's current epoch". Nothing says where the current epoch lives after a failover, who may advance it, or whether the cumulative count and sequence continue.
-- Impact: either post-failover work can never be billed, or an implementer drops the epoch check and stale workers stay billable.
-- Proposed rule, executable in `tests/assurance/receipt_rules.py`: the agreement holds a current epoch that only increases and is advanced by a provider-signed lease transition; a receipt is accepted only at exactly that epoch; cumulative count, sequence and accepted job ids carry over; a receipt signed under the old epoch and delivered after the change is rejected.
+`attribute` trusts `ack_occurred_at`, a time the provider writes itself. A provider that acts at the last second of the dispute window (300 s in the demo terms) and signs `occurred_at = respond_by` is `DELAYED_SUBMISSION`: no claim. Only the chain submission time is independent. `test_a_backdated_acknowledgement_does_not_clear_a_late_provider`. Together with the documented rule that a silent provider is `UNATTRIBUTED`, a provider can always avoid the bond; the bond is not yet a deterrent. Remediation: an independent witness for the action time (the isolation or slot-grant event itself on-chain), or treat the submission time as the action time with a small, stated tolerance.
+
+### ASR-15 (P2 for G3, open): the bond is returned while attribution is still pending
+
+`settle_bond(handover=Cause.PENDING)` returns the whole bond to the provider; `tests/test_collateral.py::test_only_provider_default_opens_a_claim` asserts this. If settlement runs before the window closes, the claim the window later establishes has nothing to draw on. `test_the_bond_is_not_released_while_a_step_is_still_pending`. Remediation: refuse to settle a bond while any step is `PENDING`.
+
+### ASR-10 (P1, open, specified but not implemented): receipt acceptance across a lease-epoch change (decision 5)
+
+- Component: Compute verifier and escrow program (neither exists). Owner: Compute, Blockchain; rule owned by the Principal.
+- Rule approved by the Principal for G1 on 2026-12-13: accept only if signed by the terms' verifier key; terms hash, agreement, provider, buyer and slot match; lease epoch equals the active epoch of the slot, so older epochs are rejected after failover; sequence strictly increases; cumulative count is monotonic and within the cap; job id unused; not expired. After failover the new lease takes a higher epoch and the cumulative count carries over.
+- This is the rule `tests/assurance/receipt_rules.py` already models; 25 attacks, the failover case and a 4,000-step adversarial stream pass against the model.
+- Still open: the rule is not yet written in `CONTRACTS.md`, and no implementation exists to test. Closing requires both verifiers to pass `ATTACKS` and the failover test.
 
 ### ASR-11 (P2, open): `resumed` means two different things
 
-`saga.RunState.resumed` is set by any `workload.resumed`, at any time. `settlement.settle(resumed=...)` means resumed before `resume_deadline`. Passing the first into the second charges the platform fee for a late resumption, against decision 1. The saga should record `resumed_in_time`, decided from the signed acknowledgement's time against the terms.
+`docs/settlement-terms.md` now defines `RESUMED` as verified at or before `resume_deadline` (PR #5). `saga.RunState.resumed` is still set by any `workload.resumed`, at any time. Passing it to `settlement.settle(resumed=...)` charges the platform fee for a late resumption, against decision 1. The saga should record `resumed_in_time`, decided from the signed acknowledgement's time against the terms.
 
 ### ASR-12 (P3, open): the telemetry digest is defined by Python's `json.dumps`
 
@@ -128,6 +136,7 @@ Floats, large integers and non-ASCII keys serialise differently in other languag
 - The saga model covers the reducer only: no deadlines, epochs, amounts or concurrency. Crash-recovery of the store was not tested.
 - The settlement differential covers u64 inputs. Python and Rust agreeing does not prove the on-chain program will.
 - The Ed25519 cases cover the identity, an order-two key, a non-canonical identity encoding and `S + L`; not all eight small-order points and not mixed-order keys.
+- Default attribution is tested on a discrete time grid around one deadline, against a Python reference only; there are no commands, anchoring or claims on any chain.
 - In CI the differential tests need `cargo` and Node >= 22.18 in the Python job; without them they are skipped, not passed.
 
 ## Integration instructions

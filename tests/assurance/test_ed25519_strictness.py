@@ -13,13 +13,12 @@ from __future__ import annotations
 
 import base64
 import time
-from datetime import datetime, timezone
 
 import pytest
-from lifeboat_control.app import telemetry_sha256
 from lifeboat_schema import vectors, wire
 
 from ..conftest import AUTH
+from ..test_control_api import PROVIDER_ID, PROVIDER_KEY, add_provider, iso
 from .conftest import finding
 
 L = 2**252 + 27742317777372353535851937790883648493  # order of the Ed25519 base point
@@ -130,36 +129,81 @@ def test_keyless_signature_verifies_for_every_message_in_python():
         pytest.fail(f"ASR-01 may be fixed: {accepted}/200 accepted; update the finding")
 
 
-def _iso(ts: int) -> str:
-    return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+SMALL_ORDER_B58 = wire.base58_encode(IDENTITY)
 
 
 @ASR01
-def test_worker_cannot_register_without_a_private_key(client):
-    """No private key is used below, yet the control plane registers the worker and accepts its heartbeat."""
-    challenge = client.post("/nodes/challenge", headers=AUTH).json()["challenge"]
-    signer = wire.base58_encode(IDENTITY)
-    body = {
-        "provider_id": vectors.uid("provider"),
+def test_a_small_order_provider_key_is_refused(client):
+    """With this key on file, anyone can issue enrolment grants for the provider."""
+    body = {"provider_id": PROVIDER_ID, "signer_id": SMALL_ORDER_B58}
+    assert client.post("/providers", headers=AUTH, json=body).status_code in (403, 422)
+
+
+@ASR01
+def test_grants_cannot_be_forged_under_a_small_order_provider_key(client):
+    """Impact: no private key is used below, yet a worker identity ends up registered and heartbeating."""
+    client.post("/providers", headers=AUTH, json={"provider_id": PROVIDER_ID, "signer_id": SMALL_ORDER_B58})
+    now = int(time.time())
+    keyless = base64.b64encode(KEYLESS_SIGNATURE).decode()
+    grant = {
+        "provider_id": PROVIDER_ID,
         "pool_id": vectors.uid("pool"),
+        "worker_id": SMALL_ORDER_B58,
         "resource_class": "gpu",
-        "capacity": 8,
-        "challenge": challenge,
-        "issued_at": _iso(int(time.time())),
-        "signer_id": signer,
-        "signature": base64.b64encode(KEYLESS_SIGNATURE).decode(),
+        "capacity": 4096,
+        "not_before": iso(now - 60),
+        "expires_at": iso(now + 3600),
+        "signer_id": SMALL_ORDER_B58,
+        "signature": keyless,
     }
-    registered = client.post("/nodes/register", json=body)
-    telemetry = {"gpu_util": 99}
+    challenge = client.post("/nodes/challenge", json=grant)
+    register = {
+        "enrolment": grant,
+        "challenge": challenge.json().get("challenge", "00" * 32),
+        "issued_at": iso(now),
+        "signer_id": SMALL_ORDER_B58,
+        "signature": keyless,
+    }
+    registered = client.post("/nodes/register", json=register)
     beat = {
         "slot_id": None,
         "lease_epoch": 0,
         "sequence": 1,
-        "sent_at": _iso(int(time.time())),
-        "telemetry": telemetry,
-        "signer_id": signer,
-        "signature": base64.b64encode(KEYLESS_SIGNATURE).decode(),
+        "sent_at": iso(now),
+        "telemetry": {"gpu_util": 99},
+        "signer_id": SMALL_ORDER_B58,
+        "signature": keyless,
     }
-    assert telemetry_sha256(telemetry)
-    heartbeat = client.post(f"/nodes/{signer}/heartbeat", json=beat)
-    assert (registered.status_code, heartbeat.status_code) == (403, 403)
+    heartbeat = client.post(f"/nodes/{SMALL_ORDER_B58}/heartbeat", json=beat)
+    assert (challenge.status_code, registered.status_code, heartbeat.status_code) == (403, 403, 403)
+
+
+@ASR01
+def test_a_provider_cannot_enrol_a_small_order_worker_key(client):
+    """An honest provider key, but the worker identity it names is one anyone can speak for."""
+    add_provider(client)
+
+    now = int(time.time())
+    fields = {
+        "version": "1",
+        "provider_id": PROVIDER_ID,
+        "pool_id": vectors.uid("pool"),
+        "worker_id": IDENTITY.hex(),
+        "resource_class": "1",
+        "capacity": "1",
+        "not_before": str(now - 60),
+        "expires_at": str(now + 3600),
+        "signer_id": wire.public_key_hex(PROVIDER_KEY),
+    }
+    grant = {
+        "provider_id": PROVIDER_ID,
+        "pool_id": fields["pool_id"],
+        "worker_id": SMALL_ORDER_B58,
+        "resource_class": "cpu",
+        "capacity": 1,
+        "not_before": iso(now - 60),
+        "expires_at": iso(now + 3600),
+        "signer_id": wire.base58_encode(bytes.fromhex(fields["signer_id"])),
+        "signature": base64.b64encode(bytes.fromhex(wire.sign("enrolment", fields, PROVIDER_KEY))).decode(),
+    }
+    assert client.post("/nodes/challenge", json=grant).status_code == 403
