@@ -7,6 +7,7 @@ from uuid import UUID
 import pytest
 from lifeboat_control.market.finance import CollateralPolicy, project_settlement, verified_step_evidence
 from lifeboat_control.market.inventory import Market
+from lifeboat_control.market.negotiation import FALLBACK_LABEL, SignedTier, negotiate
 from lifeboat_control.market.policy import (
     MarketError,
     Policy,
@@ -101,6 +102,7 @@ def draft(
     late_rate=1_000_000,
     min_response_secs=3,
     controller_id=CONTROLLER_KEY,
+    seller_compensation=15_000_000,
 ):
     buyer, seller = work(BUYER), work(SELLER)
     t = Terms(
@@ -123,7 +125,7 @@ def draft(
         escrow_base_units="50000000",
         rate_base_units="12000",
         max_units=1000,
-        seller_comp_base_units="15000000",
+        seller_comp_base_units=str(seller_compensation),
         fee_rate_base_units="3000",
         fee_cap_base_units="3000000",
         bond_base_units=str(25_000_000 if bonded else 0),
@@ -843,3 +845,79 @@ def test_signed_option_a_commands_slashing_disputed_and_duplicate_claims(book):
             claimed=frozenset({claim_id(h, str(h_cmd_id))}),
             **funded,
         )
+
+
+def negotiation_tiers(book, **limits):
+    market, current, future, *_ = book
+    drafts = [
+        draft(150, current, future, seller_compensation=price, **limits)
+        for price in (20_000_000, 10_000_000, 15_000_000)
+    ]
+    tiers = [SignedTier(agreement, args["mandate"], args["seller_policy"]) for agreement, args in drafts]
+    fields = ("buyer", "seller", "current_offer_id", "future_offer_id")
+    return market, tiers, {field: drafts[0][1][field] for field in fields}, drafts[2]
+
+
+def test_fallback_splits_signed_bargaining_interval_without_reserving(book):
+    market, tiers, args, (selected, reserve_args) = negotiation_tiers(book)
+    result = negotiate(market, tiers, **args, clock=lambda: NOW)
+    assert result.mode == FALLBACK_LABEL
+    assert result.proposal.terms_hash == selected.terms_hash
+    assert result.proposal.seller_compensation == 15_000_000
+    assert negotiate(market, tiers[::-1], **args, clock=lambda: NOW) == result
+    assert len(market.inventory(NOW)) == 3
+    assert market.reserve_flex(selected, **reserve_args)
+
+
+def test_negotiation_returns_approved_package_when_terms_hash_is_shared(book):
+    market, tiers, args, _ = negotiation_tiers(book)
+    _, current, future, *_ = book
+    rejected, rejected_args = draft(150, current, future, max_escrow=49_999_999)
+    rejected_tier = SignedTier(rejected, rejected_args["mandate"], rejected_args["seller_policy"])
+    assert rejected.terms_hash == tiers[2].agreement.terms_hash
+    packages = [rejected_tier, *tiers]
+    result = negotiate(market, packages, **args, clock=lambda: NOW)
+    assert result.proposal.terms_hash == rejected.terms_hash
+    package = result.signed_tier
+    assert package == tiers[2]
+    assert market.reserve_flex(
+        package.agreement,
+        **args,
+        mandate=package.buyer_mandate,
+        seller_policy=package.seller_policy,
+        now=NOW,
+    )
+
+
+@pytest.mark.parametrize("limits", [{"min_net": 18_000_001}, {"max_escrow": 49_999_999}])
+def test_fallback_declines_without_feasible_signed_surplus(book, limits):
+    market, tiers, args, _ = negotiation_tiers(book, **limits)
+    assert negotiate(market, tiers, **args, clock=lambda: NOW).proposal is None
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"seller_compensation": 50_000_001},
+        {"current_offer_id": str(UUID(int=987))},
+        {"terms_hash": "f" * 64},
+    ],
+)
+def test_negotiation_rejects_over_limit_or_fabricated_counter(book, changes):
+    market, tiers, args, _ = negotiation_tiers(book)
+
+    class Manipulator:
+        def propose(self, round_):
+            return round_.previous._replace(**changes)
+
+    with pytest.raises(MarketError, match="unapproved proposal"):
+        negotiate(market, tiers, **args, clock=lambda: NOW, seller_agent=Manipulator())
+    assert len(market.inventory(NOW)) == 3
+
+
+def test_negotiation_revalidates_reply_against_fresh_clock(book):
+    market, tiers, args, _ = negotiation_tiers(book)
+    times = iter([NOW] * len(tiers) + [NOW + timedelta(seconds=5)])
+    with pytest.raises(MarketError, match="inconsistent draft"):
+        negotiate(market, tiers, **args, clock=lambda: next(times))
+    assert len(market.inventory(NOW)) == 3

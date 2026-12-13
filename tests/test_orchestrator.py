@@ -269,11 +269,12 @@ def test_agreement_with_funded_collateral_shows_the_locked_bond(client, parties)
     assert send(client, other, "escrow.funded", detail={**FUND, "bond_funded": True}).status_code == 409
 
 
-def test_seller_is_paid_after_verified_interruption_even_if_handover_fails(client, parties):
+def test_seller_is_paid_after_verified_interruption_even_if_handover_fails(client, parties, monkeypatch):
     f = terms_fields()
     run_id = advance(client, f, "workload.interrupted")
     assert send(client, run_id, "run.aborting").status_code == 409  # not a full refund any more
     ok(client, run_id, "run.recovering")
+    monkeypatch.setattr(time, "time", lambda: float(int(f["resume_deadline"]) + 1))
     ok(client, run_id, "settlement.confirmed")
     snapshot = client.get(f"/runs/{run_id}", headers=AUTH).json()
     assert split(snapshot) == (0, 15_000_000, 0, 35_000_000, 0)
@@ -285,6 +286,43 @@ def test_abort_before_interruption_refunds_in_full(client, parties):
     ok(client, run_id, "run.aborting")
     ok(client, run_id, "settlement.confirmed")
     assert split(client.get(f"/runs/{run_id}", headers=AUTH).json()) == (0, 0, 0, 50_000_000, 0)
+
+
+def test_settlement_waits_for_the_resume_deadline_while_the_seller_has_not_resumed(client, parties, monkeypatch):
+    f = terms_fields()
+    run_id = advance(client, f, "workload.started")
+    deliver(client, run_id, f, 1000)
+    ok(client, run_id, "delivery.accepted")
+    deadline = int(f["resume_deadline"])
+    for now in (int(time.time()), deadline):
+        monkeypatch.setattr(time, "time", lambda now=now: float(now))
+        early = send(client, run_id, "settlement.confirmed")
+        assert early.status_code == 409 and "resume_deadline" in early.text
+    assert client.get(f"/runs/{run_id}", headers=AUTH).json()["state"] == "DELIVERY_ACCEPTED"
+    # A resumption in time is still accepted afterwards and earns the fee.
+    monkeypatch.undo()
+    monkeypatch.setattr(time, "time", lambda: float(deadline))
+    ok(client, run_id, "workload.resumed", ack=ack(f, "workload.resumed", occurred_at=str(deadline)))
+    ok(client, run_id, "settlement.confirmed")
+    assert split(client.get(f"/runs/{run_id}", headers=AUTH).json()) == (
+        12_000_000,
+        15_000_000,
+        3_000_000,
+        20_000_000,
+        0,
+    )
+
+    # Never resumed: settlement is allowed once the deadline has passed, with no fee.
+    g = terms_fields("other")
+    other = advance(client, g, "workload.started", run_key="idem-key-0002")
+    deliver(client, other, g, 1000)
+    ok(client, other, "delivery.accepted")
+    ok(client, other, "run.recovering")
+    early = send(client, other, "settlement.confirmed")
+    assert early.status_code == 409 and "resume_deadline" in early.text
+    monkeypatch.setattr(time, "time", lambda: float(int(g["resume_deadline"]) + 1))
+    ok(client, other, "settlement.confirmed")
+    assert split(client.get(f"/runs/{other}", headers=AUTH).json()) == (12_000_000, 15_000_000, 0, 23_000_000, 0)
 
 
 def test_late_resumption_pays_no_platform_fee(client, parties, monkeypatch):
@@ -615,23 +653,29 @@ def test_settlement_records_the_handover_attribution(client, parties, monkeypatc
     monkeypatch.setattr(time, "time", lambda: float(late))
     ok(client, run_id, "lease.revoked", ack=ack(f, "lease.revoked", occurred_at=str(late - 10)))
     ok(client, run_id, "run.recovering")
+    monkeypatch.setattr(time, "time", lambda: float(int(f["resume_deadline"]) + 1))
     ok(client, run_id, "settlement.confirmed")
     settled = client.app.state.store.events_after(run_id, 0)[-1]["payload"]
     assert settled["attribution"] == {"handover": "CONTROLLER_FAILURE", "provider_seen_at": late}
-    on_time = advance(client, terms_fields("second"), "lease.revoked", run_key="idem-key-0002")
+    monkeypatch.undo()
+    g = terms_fields("second")
+    on_time = advance(client, g, "lease.revoked", run_key="idem-key-0002")
     ok(client, on_time, "run.recovering")
+    monkeypatch.setattr(time, "time", lambda: float(int(g["resume_deadline"]) + 1))
     ok(client, on_time, "settlement.confirmed")
     assert client.app.state.store.events_after(on_time, 0)[-1]["payload"]["attribution"]["handover"] == "NONE"
 
 
-def test_a_revocation_stored_without_a_receipt_time_is_not_attributed(client, parties):
+def test_a_revocation_stored_without_a_receipt_time_is_not_attributed(client, parties, monkeypatch):
     """Events written before receipt times were recorded still settle; their timing is unknown."""
-    run_id = advance(client, terms_fields(), "lease.revoked")
+    f = terms_fields()
+    run_id = advance(client, f, "lease.revoked")
     db = sqlite3.connect(client.app.state.store.path)
     db.execute("UPDATE events SET payload=json_remove(payload, '$.observed_at') WHERE type='lease.revoked'")
     db.commit()
     db.close()
     ok(client, run_id, "run.recovering")
+    monkeypatch.setattr(time, "time", lambda: float(int(f["resume_deadline"]) + 1))
     ok(client, run_id, "settlement.confirmed")
     settled = client.app.state.store.events_after(run_id, 0)[-1]["payload"]
     assert settled["attribution"] == {"handover": None, "provider_seen_at": None}

@@ -15,3 +15,5 @@ Baseline for comparison, main `6fd4318`, fresh checkout: `pytest -q` 213 passed,
 What the tests exercise: the whole lifecycle over HTTP with signed consents, acknowledgements and receipts (1,000 and 700 accepted units), abort before interruption, compensation after interruption with a failed handover, late resumption, failover to a higher lease epoch, cross-run evidence, and rejection of forged, replayed, stale and mismatched evidence.
 
 Not exercised: any chain, any real worker or workload, a second host, controller crash between steps. Funding and settlement events are recorded as declared with `verified_on_chain: false`.
+
+Settlement timing (Principal decision, 2026-12-13): after a verified interruption, `settlement.confirmed` is refused with 409 until the seller has resumed or `resume_deadline` has passed, because the platform fee and any late-resumption compensation are only known then. Tested in `test_settlement_waits_for_the_resume_deadline_while_the_seller_has_not_resumed`.
