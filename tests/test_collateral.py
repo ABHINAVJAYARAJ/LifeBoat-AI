@@ -1,7 +1,7 @@
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
-from lifeboat_schema.collateral import BondTerms, Cause, StepEvidence, attribute, settle_bond
+from lifeboat_schema.collateral import VERDICT, BondTerms, Cause, StepEvidence, Verdict, attribute, settle_bond
 from lifeboat_schema.settlement import TermsError
 
 DEMO = BondTerms(bond=25_000_000, buyer_cap=20_000_000, seller_cap=5_000_000, late_rate=1_000_000)
@@ -76,7 +76,28 @@ def test_demo_claims_with_funded_bond():
 def test_only_provider_default_opens_a_claim(other):
     out = settle_bond(DEMO, funded=True, handover=other, resume=other, seller_comp_paid=15_000_000,
                       rate=12_000, replacement_rate=20_000, undelivered_units=1_000, late_secs=600)  # fmt: skip
-    assert (out.buyer, out.seller, out.returned) == (0, 0, 25_000_000)
+    # Nothing is paid; the bond goes back only when the provider is established not to be at fault.
+    released = other in (Cause.NONE, Cause.CONTROLLER_FAILURE)
+    assert (VERDICT[other] is Verdict.RELEASE) == released
+    assert (out.buyer, out.seller) == (0, 0)
+    assert (out.returned, out.held) == ((25_000_000, 0) if released else (0, 25_000_000))
+
+
+def test_a_backdated_answer_never_gets_the_bond_back():
+    """Assurance ASR-14: deadline 100, answered at 120 but signed 100. Fault is undetermined, so the bond is held."""
+    delivered = dict(command_signed_at=50, command_anchored_at=50)
+    kwargs = dict(dispute_window_secs=300, min_response_secs=10)
+    for received, seen in ((101, None), (120, None), (400, None), (401, None), (120, 120)):
+        e = StepEvidence(100, **delivered, ack_occurred_at=100, ack_submitted_at=received, provider_seen_at=seen)
+        got = attribute(e, now=1000, **kwargs)
+        assert VERDICT[got] in (Verdict.DISPUTED, Verdict.SLASH), received
+        out = settle_bond(DEMO, funded=True, handover=got, resume=Cause.NONE, seller_comp_paid=15_000_000)
+        assert out.returned == 0 or got is Cause.PROVIDER_DEFAULT
+        assert out.total == 25_000_000
+    # A default still pays its capped claim while an undetermined step holds the rest.
+    out = settle_bond(DEMO, funded=True, handover=Cause.PROVIDER_DEFAULT, resume=Cause.UNATTRIBUTED,
+                      seller_comp_paid=15_000_000)  # fmt: skip
+    assert (out.buyer, out.seller, out.returned, out.held) == (15_000_000, 0, 0, 10_000_000)
 
 
 def test_unfunded_bond_pays_nothing():

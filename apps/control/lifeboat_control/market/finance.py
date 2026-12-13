@@ -47,6 +47,7 @@ class FinancialGrid:
     buyer_claim: int
     seller_claim: int
     provider_bond_return: int
+    provider_bond_held: int = 0  # locked while a step's fault is undetermined
 
     @property
     def collateral_status(self) -> str:
@@ -118,4 +119,4 @@ def project_settlement(
         undelivered_units=funds.max_units - accepted,
         late_secs=delay.days * 86400 + delay.seconds + bool(delay.microseconds),
     )
-    return FinancialGrid(split, funded_bond, bond.buyer, bond.seller, bond.returned)
+    return FinancialGrid(split, funded_bond, bond.buyer, bond.seller, bond.returned, bond.held)

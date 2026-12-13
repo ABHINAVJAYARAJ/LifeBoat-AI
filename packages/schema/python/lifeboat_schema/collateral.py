@@ -26,6 +26,26 @@ class Cause(str, Enum):
     UNATTRIBUTED = "UNATTRIBUTED"  # silent provider with no proof it was reachable
 
 
+class Verdict(str, Enum):
+    """What an attributed step does to the bond."""
+
+    RELEASE = "RELEASE"  # the provider is not at fault for this step
+    SLASH = "SLASH"  # proven default: the step opens a capped claim
+    DISPUTED = "DISPUTED"  # fault cannot be established: the bond is held, neither returned nor paid
+    PENDING = "PENDING"  # the dispute window is still open
+
+
+VERDICT = {
+    Cause.NONE: Verdict.RELEASE,
+    Cause.CONTROLLER_FAILURE: Verdict.RELEASE,  # no command, or one that left too little time to answer
+    Cause.DELAYED_SUBMISSION: Verdict.DISPUTED,
+    Cause.NETWORK_PARTITION: Verdict.DISPUTED,  # a command whose publication cannot be verified
+    Cause.UNATTRIBUTED: Verdict.DISPUTED,
+    Cause.PROVIDER_DEFAULT: Verdict.SLASH,
+    Cause.PENDING: Verdict.PENDING,
+}
+
+
 @dataclass(frozen=True)
 class StepEvidence:
     """What is verifiably known about one provider-owned step. Times are unix seconds.
@@ -100,10 +120,11 @@ class BondSettlement:
     buyer: int
     seller: int
     returned: int
+    held: int = 0  # locked while a step is DISPUTED; released or slashed only by an explicit resolution
 
     @property
     def total(self) -> int:
-        return self.buyer + self.seller + self.returned
+        return self.buyer + self.seller + self.returned + self.held
 
 
 def settle_bond(
@@ -120,6 +141,8 @@ def settle_bond(
 ) -> BondSettlement:
     """Split a provider bond. Only Cause.PROVIDER_DEFAULT on a step opens a claim.
 
+    A step whose fault cannot be established (Verdict.DISPUTED) keeps the rest of the bond
+    held: it is neither paid out nor returned until an explicit resolution, which does not exist yet.
     An unfunded bond pays nothing and returns nothing: the agreement has no collateral.
     """
     terms.validate()
@@ -139,4 +162,7 @@ def settle_bond(
     if resume is Cause.PROVIDER_DEFAULT:
         periods = -(-late_secs // LATE_PERIOD_SECS)
         seller = min(periods * terms.late_rate, terms.seller_cap)
-    return BondSettlement(buyer, seller, terms.bond - buyer - seller)
+    rest = terms.bond - buyer - seller
+    if Verdict.DISPUTED in (VERDICT[handover], VERDICT[resume]):
+        return BondSettlement(buyer, seller, 0, rest)
+    return BondSettlement(buyer, seller, rest)

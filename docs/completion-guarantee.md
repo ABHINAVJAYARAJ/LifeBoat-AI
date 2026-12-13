@@ -32,20 +32,22 @@ No instruction moves value between the vaults. The bond terms are fields of the 
 
 A missing acknowledgement is an observation, not a verdict. For each provider-owned step (lease revocation and isolation before `handover_deadline`, slot grant for resumption before `resume_deadline`) the controller issues a signed `command` message carrying `respond_by`. The step is then attributed from signed, timestamped evidence only (`collateral.attribute`):
 
-| Evidence | Cause | Bond claim |
-|---|---|---|
-| Acknowledgement signed and on-chain by `respond_by` | NONE | no |
-| Command readable on-chain in time, acknowledgement signed by `respond_by` but received later, inside the dispute window | UNATTRIBUTED (a slow submission and a backdated answer look the same; `DELAYED_SUBMISSION` is no longer returned) | no |
-| No signed command, or one issued less than `min_response_secs` before `respond_by` | CONTROLLER_FAILURE | no |
-| Signed command exists but was not readable on-chain at least `min_response_secs` before `respond_by` | NETWORK_PARTITION | no |
-| Command readable on-chain in time, no acknowledgement, dispute window still open | PENDING | no |
-| Command readable on-chain in time, no acknowledgement when the window closes, and no provider-signed message of any kind dated inside the window | UNATTRIBUTED | no |
-| Command readable on-chain in time, no acknowledgement when the window closes, but a message signed by the provider's registered key (an acknowledgement of another step; a worker heartbeat does not count) dated between the command becoming readable and the window closing | PROVIDER_DEFAULT | yes |
-| Command readable on-chain in time, and an acknowledgement whose own signed time is after `respond_by` or that lands after the window | PROVIDER_DEFAULT | yes |
+| Evidence | Cause | Bond claim | Rest of the bond |
+|---|---|---|---|
+| Acknowledgement signed and on-chain by `respond_by` | NONE | no | returned |
+| Command readable on-chain in time, acknowledgement signed by `respond_by` but received later, inside the dispute window | UNATTRIBUTED (a slow submission and a backdated answer look the same; `DELAYED_SUBMISSION` is no longer returned) | no | held (DISPUTED) |
+| No signed command, or one issued less than `min_response_secs` before `respond_by` | CONTROLLER_FAILURE | no | returned |
+| Signed command exists but was not readable on-chain at least `min_response_secs` before `respond_by` | NETWORK_PARTITION | no | held (DISPUTED) |
+| Command readable on-chain in time, no acknowledgement, dispute window still open | PENDING | no | not settled yet |
+| Command readable on-chain in time, no acknowledgement when the window closes, and no provider-signed message of any kind dated inside the window | UNATTRIBUTED | no | held (DISPUTED) |
+| Command readable on-chain in time, no acknowledgement when the window closes, but a message signed by the provider's registered key (an acknowledgement of another step; a worker heartbeat does not count) dated between the command becoming readable and the window closing | PROVIDER_DEFAULT | yes | returned after the claim |
+| Command readable on-chain in time, and an acknowledgement whose own signed time is after `respond_by` or that lands after the window | PROVIDER_DEFAULT | yes | returned after the claim |
 
 Anchoring the command on-chain is what separates a provider that did not act from one that could not be reached: the provider can read the chain and submit its acknowledgement there without the controller. A controller attestation alone never triggers a claim.
 
-Limits, stated plainly: a provider that goes completely silent for the whole window is UNATTRIBUTED and pays no claim, because silence cannot be told apart from being cut off from both the controller and the chain. A provider can therefore avoid its bond by going dark; closing that gap needs an independent liveness witness, which does not exist yet. Chain time is the clock. Degraded performance cannot be attributed.
+Where fault cannot be established the bond is held, never returned or paid automatically: `settle_bond` reports it as `held`. Releasing or slashing a held bond needs an explicit resolution step, which is not implemented and waits on the arbitration design. A backdated answer (acted at 120, signed 100 against a deadline of 100) is therefore held, not released.
+
+Limits, stated plainly: a provider that goes completely silent for the whole window is UNATTRIBUTED: it pays no claim but its bond stays held, because silence cannot be told apart from being cut off from both the controller and the chain. A provider can therefore avoid a claim by going dark, though it does not get its bond back; closing that gap needs an independent liveness witness, which does not exist yet. Chain time is the clock. Degraded performance cannot be attributed.
 
 ## Claims
 

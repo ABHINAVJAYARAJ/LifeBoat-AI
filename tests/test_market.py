@@ -407,7 +407,17 @@ def test_financial_grid_with_and_without_verified_funding(book):
         assert result.collateral_status == "funded"
         assert result.buyer.total == 50_000_000
         assert result.buyer.fee == (count * 3000 if not delay else 0)
-        assert result.buyer_claim + result.seller_claim + result.provider_bond_return == 25_000_000
+        claims = result.buyer_claim + result.seller_claim
+        assert claims + result.provider_bond_return + result.provider_bond_held == 25_000_000
+        # Fault is undetermined, so the rest is held rather than returned, when a step has no evidence
+        # at all or an authentic command whose publication is unverifiable.
+        undetermined = handover_evidence is None or resume_evidence is None
+        undetermined = undetermined or (
+            handover_evidence.command_signed_at is not None and handover_evidence.command_anchored_at is None
+        )
+        assert (result.provider_bond_return, result.provider_bond_held) == (
+            (0, 25_000_000 - claims) if undetermined else (25_000_000 - claims, 0)
+        )
         assert result.seller_claim == (min(5, (delay + 59) // 60) * 1_000_000 if resume_default else 0)
         assert result.buyer_claim == (min(20_000_000, 15_000_000 + (1000 - count) * 8000) if handover_default else 0)
     assert project_settlement(t, accepted=0, interrupted=False).buyer.refund == 50_000_000
