@@ -5,8 +5,8 @@ from __future__ import annotations
 import uuid
 
 import pytest
-from lifeboat_chain import instructions as ix
 from lifeboat_chain import AgreementClient, MeteringStalled, Outcome, Recipient, State
+from lifeboat_chain import instructions as ix
 from solders.keypair import Keypair
 
 from .harness import NETWORK_ID, TOKEN, Deal, raw_public
