@@ -78,8 +78,26 @@ Public `Market.validate_flex` is read-only. Binding runs only after negotiation 
 trusted clock after acquiring the write lock.
 Distinct eligible packages with the same terms hash are ordered by their serialized package, not input order.
 Expected policy denials are reported in `rejections`; clock, agent and unexpected validator errors propagate.
-The prototype has no external model, credentials, API calls, or agent-owned keys.
-An eventual Featherless adapter should run outside the trusted policy process and treat replies as untrusted data.
+The prototype has no agent-owned keys and never lets an LLM sign, reserve capacity, or invent prices.
+
+## Config-only Featherless negotiation and saga wiring
+
+- **Configuration (`market/featherless.py`)**: `FeatherlessConfig.from_env()` reads `FEATHERLESS_API_KEY` from the
+  process environment only (never hardcoded, logged, or included in `repr` or event payloads). Optional overrides:
+  `FEATHERLESS_BASE_URL` (default `https://api.featherless.ai/v1`; `https://` or localhost `http://` only),
+  `FEATHERLESS_MODEL` (default `meta-llama/Meta-Llama-3.1-8B-Instruct`), and `FEATHERLESS_TIMEOUT_SECS` (default `10.0`).
+- **Deterministic policy gating & NOT LIVE fallback**: `FeatherlessNegotiator` sends only the read-only `Round` of
+  pre-validated `SignedTier` hashes/prices and treats every model reply as untrusted data. Any unapproved hash,
+  malformed JSON, reservation-price breach, or network/timeout error falls back to `DeterministicFallback` and sets
+  `NegotiationResult.mode` to an explicit `NOT LIVE / deterministic fallback (...)` label. `negotiate(...)` then
+  re-validates the winning tier through `Market.validate_flex` before binding.
+- **Saga wiring (`market/saga.py`, `orchestrator._quote`)**: `quote_and_negotiate(...)` runs bounded negotiation,
+  verifies the winning flex pair against live `Market.inventory(now)` via `routing.candidates`/`best_route`, and
+  returns `MarketQuoteResult` containing a `models.Evidence(type="offer.quoted", terms=..., detail=...)` plus the
+  signed consents. Pass `quote_result.evidence` to `POST /runs/{run_id}/evidence` (or call `submit_quoted_offer`)
+  to advance the saga from `OBSERVE` to `QUOTED`; `orchestrator._quote` validates and records the allowlisted
+  `market` summary (including `negotiation_mode` and `negotiation_live`) in the `offer.quoted` event payload without
+  changing any frozen schema or breaking existing saga callers.
 
 ## SIMULATED — bounded reservation exchanges
 
