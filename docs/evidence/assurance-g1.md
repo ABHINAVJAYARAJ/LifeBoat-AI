@@ -1,10 +1,10 @@
 # Assurance report: G1 contracts, security boundaries and invariants
 
-Author: Assurance Engineer. Base: `main` at `6fd4318` (foundation gate plus the G1 contract decisions, PR #5). Date: 2026-12-13. First issued against `cf7b9a8`; re-run and revised after PR #5 changed onboarding, credentials and default attribution.
+Author: Assurance Engineer. Base: `main` at `d4f4c8d` (foundation gate, the G1 contract decisions of PR #5 and the Market integration of PR #9). Date: 2026-12-13. First issued against `cf7b9a8`; re-run and revised after PR #5 changed onboarding, credentials and default attribution, and re-run after PR #9.
 
 **Recommendation: G1 is not releasable.** Five P1 findings are open: ASR-01, ASR-05 and ASR-06 are defects in the shared code; ASR-10 waits on verifiers that do not exist yet; ASR-09 blocks any bond claim (G3). ASR-02 and ASR-03 are closed, re-verified against PR #5. ASR-04 is reduced to P2.
 
-`main` itself is red: 9 tests in `tests/test_market.py` fail at `6fd4318` because the Market fixtures lack the two terms fields PR #5 added (`late_rate_base_units`, `min_response_secs`). That is the Market lane's fix; this branch does not touch those files.
+At `6fd4318`, 9 tests in `tests/test_market.py` failed on `main` because the Market fixtures lacked the two terms fields PR #5 added. PR #9 fixed them; at `d4f4c8d` the full suite has no failures. The Market code of PR #9 was not reviewed in this report beyond running its tests.
 
 Scope of this report is what exists on `main`: the schema package (Python, TypeScript, Rust), the settlement arithmetic, the saga reducer and the control-plane skeleton. No worker, receipt verifier, market, escrow program or terminal exists yet, so nothing is claimed about them.
 
@@ -14,7 +14,7 @@ Measured on one Linux host: Python 3.10.12, `cryptography` 51.0.1 (OpenSSL 4.1.1
 
 | Command | Result |
 |---|---|
-| `pytest -q` | 9 failed (all `tests/test_market.py`, failing on `main` without this branch), 307 passed, 19 xfailed, 0 skipped |
+| `pytest -q` | 323 passed, 19 xfailed, 0 failed, 0 skipped |
 | `pytest tests/assurance -q` | 94 passed, 19 xfailed |
 | `make test` (TypeScript) | 132 passed |
 | `make test` (Rust) | 3 passed |
