@@ -9,6 +9,8 @@ import { journey, journeyPhases } from './journey.ts';
 import { metricSamples, short, stale, time } from './model.ts';
 import { emptyRun, followRun } from './stream.ts';
 import type { Connection } from './stream.ts';
+import { parseRunReadToken } from './readToken.ts';
+import type { RunReadToken } from './readToken.ts';
 
 const labels: Record<string, string> = {
   OBSERVE: 'Observing capacity', QUOTED: 'Quote received', CONSENTED: 'Consent recorded', FUTURE_LOCKED: 'Future slot held',
@@ -38,16 +40,21 @@ export default function App() {
   const [connection, setConnection] = useState<Connection>('closed');
   const [error, setError] = useState('');
   const [runId, setRunId] = useState('');
-  const [session, setSession] = useState<{ runId: string; token: string } | null>(null);
+  const [session, setSession] = useState<RunReadToken | null>(null);
+  const [formError, setFormError] = useState('');
   const [drawer, setDrawer] = useState<{ title: string; data?: unknown; connect?: boolean } | null>(null);
   const [filter, setFilter] = useState<'all' | 'cpu' | 'gpu'>('all');
   const [now, setNow] = useState(Date.now());
   const [lastRefresh, setLastRefresh] = useState<number | null>(null);
   const tokenRef = useRef<HTMLInputElement>(null);
+  const runRef = useRef(run);
+  const activeRead = useRef<AbortController | null>(null);
   const retryRef = useRef(0);
   const [retry, setRetry] = useState(0);
   const snapshot = mode === 'live' ? run.snapshot : null;
   const replay = mode === 'replay';
+  const tokenExpired = !!session && now >= session.expiresAt;
+  const renewSoon = !!session && session.expiresAt - now <= 60_000;
   const frames = fixtureStages.map((frame, index) => index === 7 && outcome === 'disputed' ? disputedFixture : frame);
   const fixture = frames[stage];
   const ledger = replay ? fixtureLedger(stage, outcome === 'disputed' && stage === 7) : snapshot?.ledger ?? null;
@@ -71,6 +78,7 @@ export default function App() {
   const epochs = replay ? { seller: 1, buyer: stage >= 4 ? 2 : null, accepted: stage >= 5 ? 2 : null, matches: null } : epochEvidence;
   const epochLabel = (value: number | null) => value === null ? '—' : String(value);
   const open = (title: string, data: unknown) => setDrawer({ title, data });
+  const openConnection = () => { setFormError(''); setDrawer({ title: session ? 'Replace token or change run' : 'Connect to a controller run', connect: true }); };
 
   useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 1_000); return () => clearInterval(timer); }, []);
   useEffect(() => {
@@ -82,10 +90,11 @@ export default function App() {
   useEffect(() => {
     if (!session || mode !== 'live') return;
     const abort = new AbortController();
-    setRun(emptyRun()); setLastRefresh(null); setError('');
-    void followRun({ ...session, signal: abort.signal,
-      onData: data => { setRun(data); setLastRefresh(Date.now()); },
-      onConnection: (value, message) => { setConnection(value); setError(message ?? ''); },
+    activeRead.current = abort;
+    setError('');
+    void followRun({ ...session, initialState: runRef.current, signal: abort.signal,
+      onData: data => { if (!abort.signal.aborted) { runRef.current = data; setRun(data); setLastRefresh(data.snapshot ? Date.now() : null); } },
+      onConnection: (value, message) => { if (!abort.signal.aborted) { setConnection(value); setError(message ?? ''); } },
     });
     return () => abort.abort();
   }, [session, mode, retry]);
@@ -93,11 +102,15 @@ export default function App() {
   function connect(event: FormEvent) {
     event.preventDefault();
     const token = tokenRef.current?.value.trim() ?? '';
-    if (!token) return;
-    setSession({ runId: runId.trim(), token }); setPlaying(false); setMode('live'); setDrawer(null);
-    if (tokenRef.current) tokenRef.current.value = '';
+    try {
+      const next = parseRunReadToken(token, runId);
+      activeRead.current?.abort();
+      if (session?.runId !== next.runId) { runRef.current = emptyRun(); setRun(runRef.current); setLastRefresh(null); }
+      if (tokenRef.current) tokenRef.current.value = '';
+      setRunId(next.runId); setSession(next); setPlaying(false); setMode('live'); setDrawer(null); setFormError('');
+    } catch (error) { setFormError((error as Error).message); }
   }
-  function disconnect() { setSession(null); setMode('replay'); setRun(emptyRun()); setPlaying(false); setStage(0); setError(''); }
+  function disconnect() { activeRead.current?.abort(); runRef.current = emptyRun(); setSession(null); setMode('replay'); setRun(runRef.current); setLastRefresh(null); setPlaying(false); setStage(0); setError(''); }
   function inspectOffer(offer: Offer) { open('Capacity offer · signed fields', { received_in_snapshot: lastRefresh && new Date(lastRefresh).toISOString(), offer }); }
 
   return <div className={`app ${reduced ? 'reduced-motion' : ''}`}>
@@ -105,14 +118,14 @@ export default function App() {
     <a className="skip" href="#continuity">Skip to workload continuity</a>
     <a className="skip" href="#settlement">Skip to settlement balances</a>
     <a className="skip" href="#events">Skip to execution evidence</a>
-    <p className="sr-only" role="status" aria-atomic="true">{replay ? `Development replay. ${playing ? 'Playing.' : 'Paused.'} ${labels[state!]}.` : error || `${connection}. ${state ? labels[state] : 'Waiting for controller state'}.`}</p>
+    <p className="sr-only" role="status" aria-atomic="true">{replay ? `Development replay. ${playing ? 'Playing.' : 'Paused.'} ${labels[state!]}.` : tokenExpired ? 'Read token expired. Replace it to resume updates.' : error || `${connection}. ${state ? labels[state] : 'Waiting for controller state'}.${renewSoon ? ' Read token expires soon. Ask the operator for a replacement.' : ''}`}</p>
     <header className="topbar"><a className="brand" href="#terminal" aria-label="LifeBoat compute exchange">
       <svg width="25" height="25" viewBox="0 0 28 28" fill="none" aria-hidden="true"><path d="M4 9h20l-5 13H9L4 9Z" stroke="currentColor" strokeWidth="1.6"/><path d="M9 9 14 3l5 6M9 15h10" stroke="currentColor" strokeWidth="1.6"/></svg>
       LifeBoat<span className="brand-rule" /> <span className="brand-sub">COMPUTE EXCHANGE</span></a>
       <div className="header-controls"><span className="environment">G1 / LOCAL DEVELOPMENT</span>
-        <button className="connection-button" onClick={() => setDrawer({ title: 'Connect to a controller run', connect: true })}>
+        <button className="connection-button" onClick={openConnection}>
           <span className={`dot ${replay ? 'purple-dot' : connection === 'following' ? 'neutral-dot' : 'amber-dot'}`} />
-          {replay ? 'Development replay' : connection === 'following' ? 'Controller connected' : connection === 'closed' ? 'Stream complete' : connection}</button>
+          {replay ? 'Development replay' : tokenExpired ? 'Read token expired' : connection === 'following' ? 'Controller connected' : connection === 'closed' ? 'Stream complete' : connection}</button>
       </div></header>
 
     <main id="terminal" tabIndex={-1}><section className="intro"><div><div className="eyebrow">{!replay && snapshot ? <>Run <span className="mono">{snapshot.run_id}</span> · {snapshot.scenario_id}</> : 'A market for scheduling flexibility'}</div>
@@ -121,13 +134,13 @@ export default function App() {
     </div><div className="primary-controls">{replay ? <><button className="primary" onClick={() => {
       if (stage === 7) setStage(0); setPlaying(value => !value);
     }}>{playing ? 'Pause replay' : stage > 0 && stage < 7 ? 'Continue replay' : 'Run market incident'}<span aria-hidden="true">{playing ? 'Ⅱ' : '↗'}</span></button>
-      <button className="text-button" disabled={stage === 0 && !playing} onClick={() => { setStage(0); setPlaying(false); }}>Reset replay</button></> : <><button className="primary" onClick={() => setDrawer({ title: 'Connect to a controller run', connect: true })}>Change run <span aria-hidden="true">↗</span></button>
+      <button className="text-button" disabled={stage === 0 && !playing} onClick={() => { setStage(0); setPlaying(false); }}>Reset replay</button></> : <><button className="primary" onClick={openConnection}>{renewSoon ? 'Replace read token' : 'Change run / token'} <span aria-hidden="true">↗</span></button>
       <button className="text-button" onClick={disconnect}>Disconnect</button></>}</div></section>
 
-    <div className={`truth-strip ${!replay && error ? 'warning-strip' : ''}`}>
-      <div><Source value={replay ? 'REPLAY' : error || snapshot?.error ? 'UNKNOWN' : 'MEASURED'} /><span>{replay ? 'Presentation fixtures only. No workers, verifier, provider or blockchain connected.' : error || snapshot?.error || 'Authenticated observer. UI credential permits start/read; this terminal only reads.'}</span></div>
+    <div className={`truth-strip ${!replay && (error || renewSoon) ? 'warning-strip' : ''}`}>
+      <div><Source value={replay ? 'REPLAY' : error || tokenExpired || snapshot?.error ? 'UNKNOWN' : 'MEASURED'} /><span>{replay ? 'Presentation fixtures only. No workers, verifier, provider or blockchain connected.' : tokenExpired ? 'Read token expired. Snapshot retained; replace the token to resume updates.' : error || snapshot?.error || (renewSoon ? 'Read token expires soon. Ask the operator for a replacement.' : 'Run-scoped observer. Reads only this run; no start or signing authority.')}</span></div>
       {replay ? <div className="replay-options"><label className="sr-only" htmlFor="replay-outcome">Replay outcome</label><select id="replay-outcome" value={outcome} onChange={event => { setOutcome(event.target.value); setStage(0); setPlaying(false); }}><option value="complete">Completion scenario</option><option value="disputed">Disputed scenario</option></select><label className="bond-toggle"><input type="checkbox" checked={bond} onChange={event => setBond(event.target.checked)} />Illustrate funded bond</label></div> :
-        <span className="mono">{lastRefresh ? `Snapshot ${Math.max(0, Math.floor((now - lastRefresh) / 1_000))}s ago · seq ${snapshot?.latest_seq}` : 'Waiting for snapshot'}{connection === 'stale' || connection === 'error' ? <button onClick={() => setRetry(++retryRef.current)}>Retry</button> : null}</span>}
+        <span className="mono">{session && <span title={`Token expiry reported in its scope; controller verifies it: ${new Date(session.expiresAt).toISOString()}`}>{tokenExpired ? 'Expired' : `Token ${Math.max(0, Math.ceil((session.expiresAt - now) / 1_000))}s`} · </span>}{lastRefresh ? `Snapshot ${Math.max(0, Math.floor((now - lastRefresh) / 1_000))}s ago · seq ${snapshot?.latest_seq}` : 'Waiting for snapshot'}{connection === 'stale' && !tokenExpired ? <button onClick={() => setRetry(++retryRef.current)}>Retry</button> : null}</span>}
     </div>
 
     <section className="summary" aria-label="Exchange summary"><div><span className="eyebrow">Current state</span><strong className={dangerous ? 'amber' : 'accent'}>{state ? labels[state] : 'Not connected'}</strong><small>{replay ? 'Illustrative saga' : 'Controller-confirmed state'}</small></div>
@@ -208,11 +221,13 @@ export default function App() {
     <footer className="footer"><span>{replay ? 'DEVELOPMENT REPLAY' : 'READ-ONLY CONTROLLER VIEW'}<span className="footer-separator">/</span>CPU is CPU. No connected-provider or production claims.</span><label><input type="checkbox" checked={reduced} onChange={event => setReduced(event.target.checked)} />Reduced motion</label><span className="mono">UTC · G1 / 0.1</span></footer>
     </main>
     {drawer && <Drawer title={drawer.title} connection={!!drawer.connect} close={() => setDrawer(null)}>{drawer.connect ? <form className="connect-form" onSubmit={connect}>
-      <p id="drawer-description">Follow an existing run using the dedicated UI token. This controller credential can start and read runs; this terminal sends only read requests. Start incidents from the authorised controller.</p>
+      <p id="drawer-description">An operator mints a read token outside this browser. It reads only the selected run and expires. This terminal cannot mint or automatically renew credentials.</p>
       <label>Run identifier<input required name="run_id" placeholder="00000000-0000-0000-0000-000000000000" pattern="[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}" value={runId} onChange={event => setRunId(event.target.value)} autoComplete="off" spellCheck={false} /></label>
-      <label>UI session token · start/read scope<input required ref={tokenRef} type="password" name="read_token" aria-describedby="token-policy" autoComplete="off" placeholder="Runtime only · never stored" /></label>
-      <p id="token-policy" className="form-note">Sent only to this origin’s /api gateway. Kept in memory until disconnect or reload. Never enter an admin, worker or signing credential.</p>
-      <button className="primary" type="submit">Follow run <span aria-hidden="true">↗</span></button>{session && <button type="button" onClick={() => { disconnect(); setDrawer(null); }}>Disconnect & forget token</button>}
+      <label>Run read token · read-only<input required ref={tokenRef} type="password" name="read_token" aria-describedby="read-token-policy" autoComplete="off" placeholder="lbr1… · runtime only" /></label>
+      <p id="read-token-policy" className="form-note">Paste only the token field, never an admin, legacy UI, worker or signing credential. Sent only to this origin’s /api gateway; held in memory until disconnect or reload. Before expiry, ask the operator for a fresh token and replace it here. Same-run replacement preserves observed history and resumes from its event cursor.</p>
+      {session && <p className="form-note">Current token expires {new Date(session.expiresAt).toISOString()}. The controller verifies scope and expiry.</p>}
+      {formError && <p role="alert" className="amber">{formError}</p>}
+      <button className="primary" type="submit">{session ? 'Apply read token' : 'Follow run'} <span aria-hidden="true">↗</span></button>{session && <button type="button" onClick={() => { disconnect(); setDrawer(null); }}>Disconnect & forget token</button>}
     </form> : <><p id="drawer-description" className="inspector-note">{replay ? 'REPLAY · presentation fixture, not signed evidence.' : 'Raw fields from the controller. The browser does not independently verify signatures.'} Amounts are integer base units. No private keys are present.</p><Json value={drawer.data} /></>}</Drawer>}
   </div>;
 }

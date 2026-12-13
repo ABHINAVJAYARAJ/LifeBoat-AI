@@ -8,6 +8,7 @@ import { metricSamples, stale } from '../src/model.ts';
 import { emptyRun, followRun, readSSE, receiveEvent, receiveSnapshot } from '../src/stream.ts';
 
 const id = 'abcdef01-1111-4111-8111-111111111111';
+const readToken = `lbr1.${id}.${Math.floor(Date.now() / 1_000) + 300}.${'a'.repeat(64)}`;
 const stamp = '2026-12-13T08:00:00Z';
 const snapshot = (seq = 0): Snapshot => ({ run_id: id, scenario_id: 'flex-swap-v1', state: 'OBSERVE',
   interrupted: false, resumed: false, latest_seq: seq, workers: [], offers: [], agreement: null,
@@ -80,7 +81,7 @@ test('transport canonicalizes uppercase UUIDs, authenticates fetch and completes
   const states: string[] = [];
   const snapshots: Snapshot[] = [];
   let reads = 0;
-  await followRun({ runId: id.toUpperCase(), token: 'runtime-read-token', signal: new AbortController().signal,
+  await followRun({ runId: id.toUpperCase(), token: readToken, signal: new AbortController().signal,
     onData: state => { if (state.snapshot) snapshots.push(state.snapshot); },
     onConnection: state => states.push(state),
     fetcher: (async (url: string | URL | Request, init?: RequestInit) => {
@@ -93,24 +94,24 @@ test('transport canonicalizes uppercase UUIDs, authenticates fetch and completes
   assert.equal(snapshots.at(-1)?.state, 'CLOSED');
   assert.equal(calls.length, 3);
   for (const call of calls) {
-    assert.ok(call.url.startsWith(`/api/runs/${id}`)); assert.ok(!call.url.includes('runtime-read-token'));
-    assert.equal((call.init!.headers as Record<string, string>).Authorization, 'Bearer runtime-read-token');
+    assert.ok(call.url.startsWith(`/api/runs/${id}`)); assert.ok(!call.url.includes(readToken));
+    assert.equal((call.init!.headers as Record<string, string>).Authorization, `Bearer ${readToken}`);
     assert.equal(call.init!.redirect, 'error'); assert.equal(call.init!.credentials, 'omit');
   }
   assert.equal((calls[1].init!.headers as Record<string, string>)['Last-Event-ID'], '0');
 });
 test('403 fails closed without retrying or leaking server content / token', async () => {
   let calls = 0; let message = '';
-  await followRun({ runId: id, token: 'sensitive', signal: new AbortController().signal,
-    onData: () => assert.fail('No data expected'),
+  await followRun({ runId: id, token: readToken, signal: new AbortController().signal,
+    onData: state => assert.equal(state.snapshot, null),
     onConnection: (_, error) => { message = error ?? ''; },
     fetcher: (async () => { calls++; return new Response('secret server diagnostics', { status: 403 }); }) as typeof fetch,
   });
-  assert.equal(calls, 1); assert.match(message, /denied/); assert.ok(!message.includes('secret')); assert.ok(!message.includes('sensitive'));
+  assert.equal(calls, 1); assert.match(message, /denied/); assert.ok(!message.includes('secret')); assert.ok(!message.includes(readToken));
 });
 test('wrong-run snapshot fails closed and never opens a stream', async () => {
   let calls = 0; let errorMessage = '';
-  await followRun({ runId: id, token: 'read-token', signal: new AbortController().signal,
+  await followRun({ runId: id, token: readToken, signal: new AbortController().signal,
     onData: () => assert.fail('Wrong run must not display'), onConnection: (_, error) => { errorMessage = error ?? ''; },
     fetcher: (async () => { calls++; return Response.json({ ...snapshot(), run_id: '22222222-2222-4222-8222-222222222222' }); }) as typeof fetch,
   });
