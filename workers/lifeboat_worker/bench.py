@@ -105,16 +105,19 @@ def bench_verification(work: Path, reps: int) -> dict:
     slot, epoch = terms["current_slot_id"], int(terms["current_slot_epoch"]) + 1
     exposure, shocks = risk.generate_inputs()
     inputs = RiskInputs(exposure, shocks)
-    out = work / "results.jsonl"
-    produce_ms, _ = timed(
-        lambda: risk.execute(
-            terms["agreement_id"], exposure, shocks, list(range(1000)), StaticFence(Lease(slot, epoch)), out
+    fence = StaticFence(Lease(slot, epoch))
+    produce = []
+    for i in range(reps):
+        out = work / f"results-{i}.jsonl"
+        produce.append(
+            timed(lambda out=out: risk.execute(terms["agreement_id"], exposure, shocks, list(range(1000)), fence, out))[
+                0
+            ]
         )
-    )
     results = risk.read_results(out)
     rows = [r["row"] for r in results]
     claimed = np.array([r["output"] for r in results], dtype=np.int64)
-    res: dict = {"worker_compute_1000_rows_in_process": stats([produce_ms]), "rows": len(results)}
+    res: dict = {"worker_compute_1000_rows_in_process": stats(produce), "rows": len(results)}
     for policy in ("full", "freivalds"):
         arith, checks, batch = [], [], []
         for i in range(reps):
