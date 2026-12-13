@@ -662,6 +662,8 @@ class EscrowChainAdapter:
             balances_before = self.balances(ag.address)
 
             if not interrupted:
+                if self.config.seller is None and self.chain_time() <= int(terms["handover_deadline"]):
+                    raise ChainError("expire_refund is not eligible before handover_deadline without seller signature")
                 signers = [self.config.seller] if self.config.seller is not None else []
                 seller_pub = self.config.seller.pubkey() if self.config.seller is not None else None
                 refund_intent = self._require_confirmed(
@@ -675,6 +677,9 @@ class EscrowChainAdapter:
                     ),
                 )
                 state = ag.state()
+                if state is not None and state.bond_deposited > state.bond_returned:
+                    self._require_confirmed(f"{run_id}:return_bond", ag.return_bond(self.tokens["provider"]))
+                    state = ag.state()
                 balances_after = self.balances(ag.address)
                 if state is None or state.state is not State.CLOSED or state.remaining_locked != 0:
                     raise ChainError(
