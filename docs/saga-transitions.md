@@ -69,7 +69,7 @@ Any pair not listed is rejected with HTTP 409. CLOSED and REJECTED are terminal.
 | SETTLED | run.closed | CLOSED |  |
 | ABORTING | settlement.confirmed | SETTLED |  |
 | ABORTING | run.disputed | DISPUTED |  |
-| RECOVERING | workload.started | BUYER_RUNNING |  |
+| RECOVERING | workload.started | BUYER_RUNNING | isolation confirmed earlier and seller not resumed |
 | RECOVERING | workload.resumed | SELLER_RESUMED |  |
 | RECOVERING | settlement.confirmed | SETTLED |  |
 | RECOVERING | run.disputed | DISPUTED |  |

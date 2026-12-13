@@ -1,0 +1,556 @@
+{
+  "$defs": {
+    "Ack": {
+      "additionalProperties": false,
+      "description": "Signed acknowledgement the saga waits for (docs/worker-protocol.md).",
+      "properties": {
+        "agreement_id": {
+          "format": "uuid",
+          "title": "Agreement Id",
+          "type": "string"
+        },
+        "command_id": {
+          "format": "uuid",
+          "title": "Command Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "checkpoint",
+            "stop",
+            "revoke",
+            "isolation",
+            "resume"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "lease_epoch": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Lease Epoch",
+          "type": "integer"
+        },
+        "occurred_at": {
+          "format": "date-time",
+          "title": "Occurred At",
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "worker",
+            "provider"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "signature": {
+          "pattern": "^[A-Za-z0-9+/]{86}==$",
+          "title": "Signature",
+          "type": "string"
+        },
+        "signer_id": {
+          "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$",
+          "title": "Signer Id",
+          "type": "string"
+        },
+        "slot_id": {
+          "format": "uuid",
+          "title": "Slot Id",
+          "type": "string"
+        },
+        "subject_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Subject Sha256",
+          "type": "string"
+        },
+        "terms_hash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Terms Hash",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "role",
+        "agreement_id",
+        "terms_hash",
+        "slot_id",
+        "lease_epoch",
+        "command_id",
+        "subject_sha256",
+        "occurred_at",
+        "signer_id",
+        "signature"
+      ],
+      "title": "Ack",
+      "type": "object"
+    },
+    "Consent": {
+      "additionalProperties": false,
+      "description": "Mandate (buyer), consent (seller) or authorisation (provider) over one terms_hash.",
+      "properties": {
+        "agreement_id": {
+          "format": "uuid",
+          "title": "Agreement Id",
+          "type": "string"
+        },
+        "expires_at": {
+          "format": "date-time",
+          "title": "Expires At",
+          "type": "string"
+        },
+        "party_id": {
+          "format": "uuid",
+          "title": "Party Id",
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "buyer",
+            "seller",
+            "provider"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "signature": {
+          "pattern": "^[A-Za-z0-9+/]{86}==$",
+          "title": "Signature",
+          "type": "string"
+        },
+        "signer_id": {
+          "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$",
+          "title": "Signer Id",
+          "type": "string"
+        },
+        "terms_hash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Terms Hash",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "party_id",
+        "agreement_id",
+        "terms_hash",
+        "expires_at",
+        "signer_id",
+        "signature"
+      ],
+      "title": "Consent",
+      "type": "object"
+    },
+    "Receipt": {
+      "additionalProperties": false,
+      "properties": {
+        "agreement_id": {
+          "format": "uuid",
+          "title": "Agreement Id",
+          "type": "string"
+        },
+        "buyer_id": {
+          "format": "uuid",
+          "title": "Buyer Id",
+          "type": "string"
+        },
+        "cumulative_accepted_units": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Cumulative Accepted Units",
+          "type": "integer"
+        },
+        "expires_at": {
+          "format": "date-time",
+          "title": "Expires At",
+          "type": "string"
+        },
+        "input_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Input Sha256",
+          "type": "string"
+        },
+        "issued_at": {
+          "format": "date-time",
+          "title": "Issued At",
+          "type": "string"
+        },
+        "job_id": {
+          "format": "uuid",
+          "title": "Job Id",
+          "type": "string"
+        },
+        "lease_epoch": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Lease Epoch",
+          "type": "integer"
+        },
+        "network_id": {
+          "enum": [
+            0,
+            1
+          ],
+          "title": "Network Id",
+          "type": "integer"
+        },
+        "output_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Output Sha256",
+          "type": "string"
+        },
+        "program_id": {
+          "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$",
+          "title": "Program Id",
+          "type": "string"
+        },
+        "provider_id": {
+          "format": "uuid",
+          "title": "Provider Id",
+          "type": "string"
+        },
+        "sequence": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Sequence",
+          "type": "integer"
+        },
+        "signature": {
+          "pattern": "^[A-Za-z0-9+/]{86}==$",
+          "title": "Signature",
+          "type": "string"
+        },
+        "slot_id": {
+          "format": "uuid",
+          "title": "Slot Id",
+          "type": "string"
+        },
+        "terms_hash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Terms Hash",
+          "type": "string"
+        },
+        "verifier_id": {
+          "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$",
+          "title": "Verifier Id",
+          "type": "string"
+        },
+        "version": {
+          "const": 1,
+          "default": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "network_id",
+        "program_id",
+        "agreement_id",
+        "terms_hash",
+        "provider_id",
+        "buyer_id",
+        "slot_id",
+        "lease_epoch",
+        "job_id",
+        "input_sha256",
+        "output_sha256",
+        "cumulative_accepted_units",
+        "sequence",
+        "issued_at",
+        "expires_at",
+        "verifier_id",
+        "signature"
+      ],
+      "title": "Receipt",
+      "type": "object"
+    },
+    "Terms": {
+      "additionalProperties": false,
+      "description": "Immutable agreement terms. `terms_hash` is SHA-256 of their canonical bytes.",
+      "properties": {
+        "agreement_id": {
+          "format": "uuid",
+          "title": "Agreement Id",
+          "type": "string"
+        },
+        "bond_base_units": {
+          "pattern": "^(0|[1-9][0-9]{0,18})$",
+          "title": "Bond Base Units",
+          "type": "string"
+        },
+        "buyer_claim_cap_base_units": {
+          "pattern": "^(0|[1-9][0-9]{0,18})$",
+          "title": "Buyer Claim Cap Base Units",
+          "type": "string"
+        },
+        "buyer_id": {
+          "format": "uuid",
+          "title": "Buyer Id",
+          "type": "string"
+        },
+        "buyer_workload_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Buyer Workload Sha256",
+          "type": "string"
+        },
+        "current_slot_epoch": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Current Slot Epoch",
+          "type": "integer"
+        },
+        "current_slot_id": {
+          "format": "uuid",
+          "title": "Current Slot Id",
+          "type": "string"
+        },
+        "dispute_window_secs": {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "title": "Dispute Window Secs",
+          "type": "integer"
+        },
+        "escrow_base_units": {
+          "pattern": "^(0|[1-9][0-9]{0,18})$",
+          "title": "Escrow Base Units",
+          "type": "string"
+        },
+        "expires_at": {
+          "format": "date-time",
+          "title": "Expires At",
+          "type": "string"
+        },
+        "fee_cap_base_units": {
+          "pattern": "^(0|[1-9][0-9]{0,18})$",
+          "title": "Fee Cap Base Units",
+          "type": "string"
+        },
+        "fee_rate_base_units": {
+          "pattern": "^(0|[1-9][0-9]{0,18})$",
+          "title": "Fee Rate Base Units",
+          "type": "string"
+        },
+        "funding_deadline": {
+          "format": "date-time",
+          "title": "Funding Deadline",
+          "type": "string"
+        },
+        "future_slot_epoch": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Future Slot Epoch",
+          "type": "integer"
+        },
+        "future_slot_id": {
+          "format": "uuid",
+          "title": "Future Slot Id",
+          "type": "string"
+        },
+        "handover_deadline": {
+          "format": "date-time",
+          "title": "Handover Deadline",
+          "type": "string"
+        },
+        "late_rate_base_units": {
+          "pattern": "^(0|[1-9][0-9]{0,18})$",
+          "title": "Late Rate Base Units",
+          "type": "string"
+        },
+        "max_units": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Max Units",
+          "type": "integer"
+        },
+        "min_response_secs": {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "title": "Min Response Secs",
+          "type": "integer"
+        },
+        "mint": {
+          "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$",
+          "title": "Mint",
+          "type": "string"
+        },
+        "network_id": {
+          "enum": [
+            0,
+            1
+          ],
+          "title": "Network Id",
+          "type": "integer"
+        },
+        "program_id": {
+          "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$",
+          "title": "Program Id",
+          "type": "string"
+        },
+        "provider_id": {
+          "format": "uuid",
+          "title": "Provider Id",
+          "type": "string"
+        },
+        "rate_base_units": {
+          "pattern": "^(0|[1-9][0-9]{0,18})$",
+          "title": "Rate Base Units",
+          "type": "string"
+        },
+        "resume_deadline": {
+          "format": "date-time",
+          "title": "Resume Deadline",
+          "type": "string"
+        },
+        "seller_claim_cap_base_units": {
+          "pattern": "^(0|[1-9][0-9]{0,18})$",
+          "title": "Seller Claim Cap Base Units",
+          "type": "string"
+        },
+        "seller_comp_base_units": {
+          "pattern": "^(0|[1-9][0-9]{0,18})$",
+          "title": "Seller Comp Base Units",
+          "type": "string"
+        },
+        "seller_id": {
+          "format": "uuid",
+          "title": "Seller Id",
+          "type": "string"
+        },
+        "seller_workload_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Seller Workload Sha256",
+          "type": "string"
+        },
+        "verifier_id": {
+          "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$",
+          "title": "Verifier Id",
+          "type": "string"
+        },
+        "version": {
+          "const": 1,
+          "default": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "network_id",
+        "program_id",
+        "agreement_id",
+        "buyer_id",
+        "seller_id",
+        "provider_id",
+        "current_slot_id",
+        "current_slot_epoch",
+        "future_slot_id",
+        "future_slot_epoch",
+        "mint",
+        "verifier_id",
+        "buyer_workload_sha256",
+        "seller_workload_sha256",
+        "escrow_base_units",
+        "rate_base_units",
+        "max_units",
+        "seller_comp_base_units",
+        "fee_rate_base_units",
+        "fee_cap_base_units",
+        "bond_base_units",
+        "buyer_claim_cap_base_units",
+        "seller_claim_cap_base_units",
+        "late_rate_base_units",
+        "funding_deadline",
+        "handover_deadline",
+        "resume_deadline",
+        "expires_at",
+        "dispute_window_secs",
+        "min_response_secs"
+      ],
+      "title": "Terms",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "One piece of evidence for one saga event. Which field is required depends on `type`.",
+  "properties": {
+    "ack": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Ack"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "consents": {
+      "items": {
+        "$ref": "#/$defs/Consent"
+      },
+      "maxItems": 3,
+      "title": "Consents",
+      "type": "array"
+    },
+    "detail": {
+      "additionalProperties": true,
+      "title": "Detail",
+      "type": "object"
+    },
+    "receipt": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Receipt"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "terms": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Terms"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "type": {
+      "enum": [
+        "checkpoint.verified",
+        "consent.accepted",
+        "consent.rejected",
+        "delivery.accepted",
+        "escrow.funded",
+        "isolation.confirmed",
+        "lease.revoked",
+        "offer.quoted",
+        "receipt.accepted",
+        "receipt.rejected",
+        "run.aborting",
+        "run.closed",
+        "run.disputed",
+        "run.recovering",
+        "run.rejected",
+        "settlement.confirmed",
+        "settlement.pending",
+        "slot.future_locked",
+        "swap.committed",
+        "workload.interrupted",
+        "workload.resumed",
+        "workload.started"
+      ],
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "type"
+  ],
+  "title": "Evidence",
+  "type": "object"
+}

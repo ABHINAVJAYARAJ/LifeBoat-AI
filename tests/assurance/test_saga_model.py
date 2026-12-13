@@ -13,8 +13,6 @@ from dataclasses import replace
 
 from lifeboat_schema.saga import EVENT_TYPES, TERMINAL, RunState, State, TransitionError, reduce
 
-from .conftest import finding
-
 S = State
 Node = tuple[RunState, bool, bool]  # reducer state, isolation confirmed since last revocation, settled
 
@@ -62,7 +60,8 @@ def violations(predicate) -> list[list[str]]:
 def test_state_space_is_fully_explored():
     states = {n[0].state for n in REACHABLE}
     assert states == set(State) | {None}
-    assert 40 < len(REACHABLE) < 400
+    # 40 configurations since the reducer refuses a buyer start without isolation or after resumption.
+    assert 30 < len(REACHABLE) < 400
 
 
 def test_flags_are_monotonic():
@@ -117,12 +116,10 @@ def test_every_run_can_still_terminate():
     assert [trace(n) for n in REACHABLE if n not in can_finish] == []
 
 
-@finding("ASR-05", "RECOVERING lets the buyer start without isolation.confirmed")
 def test_buyer_never_runs_without_isolation_confirmed():
     """Decision 8 (tenant isolation): the buyer's workload must not start on capacity whose isolation is unconfirmed."""
     assert violations(lambda n: n[0].state == S.BUYER_RUNNING and not n[1]) == []
 
 
-@finding("ASR-06", "the buyer can be started again after the seller has resumed on the slot")
 def test_buyer_never_runs_after_seller_resumed():
     assert violations(lambda n: n[0].state == S.BUYER_RUNNING and n[0].resumed) == []

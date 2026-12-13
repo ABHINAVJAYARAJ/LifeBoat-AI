@@ -62,6 +62,8 @@ def protected_routes(run_id):
         ("POST", "/providers", PROVIDER_BODY, True),
         ("POST", "/mandates", {}, True),
         ("POST", f"/runs/{run_id}/inject-failure", {}, True),
+        ("POST", "/parties", {}, True),
+        ("POST", f"/runs/{run_id}/evidence", {}, True),
     ]
 
 
@@ -111,7 +113,13 @@ def test_every_route_declares_its_credential(app):
         "POST /nodes/register",
         "POST /nodes/{worker_id}/heartbeat",
     }
-    assert by_dependency["admin"] == {"POST /providers", "POST /mandates", "POST /runs/{run_id}/inject-failure"}
+    assert by_dependency["admin"] == {
+        "POST /providers",
+        "POST /mandates",
+        "POST /runs/{run_id}/inject-failure",
+        "POST /parties",
+        "POST /runs/{run_id}/evidence",
+    }
 
 
 def test_health_discloses_nothing_sensitive(ui_client):

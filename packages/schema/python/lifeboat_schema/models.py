@@ -290,6 +290,33 @@ class Enrolment(Model):
     signature: SignatureB64
 
 
+class PartyRegister(Model):
+    """Admin-only: record the key a buyer or seller signs consents with."""
+
+    role: Literal["buyer", "seller"]
+    party_id: UUID
+    signer_id: PubkeyB58
+
+
+class Evidence(Model):
+    """One piece of evidence for one saga event. Which field is required depends on `type`."""
+
+    type: str = Field(json_schema_extra={"enum": sorted(EVENT_TYPES - {"run.created", "telemetry.sample"})})
+    terms: Terms | None = None
+    consents: list[Consent] = Field(default_factory=list, max_length=3)
+    ack: Ack | None = None
+    receipt: Receipt | None = None
+    detail: dict[str, Any] = Field(default_factory=dict)
+
+
+class EvidenceResult(Model):
+    run_id: UUID
+    seq: Annotated[int, Field(ge=1)]
+    type: str
+    state: State
+    reason: str | None
+
+
 class NodeRegister(Model):
     enrolment: Enrolment
     challenge: Sha256Hex
@@ -333,6 +360,9 @@ EXPORTED = (
     RunAccepted,
     Challenge,
     NodeRegister,
+    PartyRegister,
+    Evidence,
+    EvidenceResult,
     Heartbeat,
     HeartbeatAck,
 )

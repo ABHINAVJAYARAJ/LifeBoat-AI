@@ -126,15 +126,68 @@ def sign(message: str, fields: Mapping[str, object], key: Ed25519PrivateKey) -> 
     return key.sign(encode(message, fields)).hex()
 
 
+_P = 2**255 - 19
+_L = 2**252 + 27742317777372353535851937790883648493
+_D = -121665 * pow(121666, -1, _P) % _P
+_SQRT_M1 = pow(2, (_P - 1) // 4, _P)
+
+
+def _point(raw: bytes) -> tuple[int, int] | None:
+    """Decode a canonical Ed25519 point, or None."""
+    y = int.from_bytes(raw, "little") & (2**255 - 1)
+    if len(raw) != 32 or y >= _P:
+        return None
+    x2 = (y * y - 1) * pow(_D * y * y + 1, -1, _P) % _P
+    x = pow(x2, (_P + 3) // 8, _P)
+    if (x * x - x2) % _P:
+        x = x * _SQRT_M1 % _P
+    if (x * x - x2) % _P:
+        return None
+    sign = raw[31] >> 7
+    if x == 0 and sign:
+        return None
+    return (_P - x if x & 1 != sign else x), y
+
+
+def _double(point: tuple[int, int]) -> tuple[int, int]:
+    x, y = point
+    k = _D * x * x * y * y % _P
+    return 2 * x * y * pow(1 + k, -1, _P) % _P, (y * y + x * x) * pow(1 - k, -1, _P) % _P
+
+
+def _small_order(raw: bytes) -> bool:
+    """True if the encoding is not a canonical point or its order divides 8."""
+    point = _point(raw)
+    return point is None or _double(_double(_double(point))) == (0, 1)
+
+
+def usable_public_key(key_hex: str) -> bool:
+    """False for a key no honest party can hold: non-canonical or of small order."""
+    try:
+        return not _small_order(bytes.fromhex(key_hex))
+    except ValueError:
+        return False
+
+
 def verify(message: str, fields: Mapping[str, object], signature_hex: str) -> bool:
-    """True only if the fields encode and the signature verifies under the signer field."""
+    """True only if the fields encode and the signature verifies under the signer field.
+
+    Strict: non-canonical or small-order public keys and R values are rejected,
+    and S must be below the group order, matching ed25519-dalek's verify_strict.
+    A small-order key would otherwise accept one constant signature for any message.
+    """
     spec = layouts()[message]
     if not spec["signed"]:
         return False
     try:
         payload = encode(message, fields)
         signature = bytes.fromhex(signature_hex)
-        public = Ed25519PublicKey.from_public_bytes(bytes.fromhex(fields[spec["signer_field"]]))
+        key = bytes.fromhex(fields[spec["signer_field"]])
+        if len(signature) != 64 or _small_order(key) or _small_order(signature[:32]):
+            return False
+        if int.from_bytes(signature[32:], "little") >= _L:
+            return False
+        public = Ed25519PublicKey.from_public_bytes(key)
         public.verify(signature, payload)
     except (WireError, ValueError, InvalidSignature, KeyError, TypeError):
         return False

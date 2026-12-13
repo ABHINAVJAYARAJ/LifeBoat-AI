@@ -19,7 +19,6 @@ from lifeboat_schema import vectors, wire
 
 from ..conftest import AUTH
 from ..test_control_api import PROVIDER_ID, PROVIDER_KEY, add_provider, iso
-from .conftest import finding
 
 L = 2**252 + 27742317777372353535851937790883648493  # order of the Ed25519 base point
 IDENTITY = bytes([1]) + bytes(31)  # the neutral element: a public key with no private key
@@ -51,10 +50,14 @@ def cases() -> dict[str, tuple[dict[str, str], bytes, bool]]:
     """name -> (fields, signature, whether a strict RFC 8032 verifier accepts)."""
     fields, signature = honest()
     s = int.from_bytes(signature[32:], "little")
+    # A permissive verifier accepts this signature for about half of all messages; find one if it does.
     order_two = next(
-        f
-        for f in (heartbeat_fields(ORDER_TWO, n) for n in range(1, 64))
-        if wire.verify("heartbeat", f, KEYLESS_SIGNATURE.hex())
+        (
+            f
+            for f in (heartbeat_fields(ORDER_TWO, n) for n in range(1, 64))
+            if wire.verify("heartbeat", f, KEYLESS_SIGNATURE.hex())
+        ),
+        heartbeat_fields(ORDER_TWO, 1),
     )
     return {
         "honest": (fields, signature, True),
@@ -66,17 +69,9 @@ def cases() -> dict[str, tuple[dict[str, str], bytes, bool]]:
 
 
 CASES = cases()
-PERMISSIVE = ["identity_key_any_message", "identity_key_non_canonical_encoding", "order_two_key"]
-ASR01 = finding(
-    "ASR-01", "the Python verifier accepts small-order public keys; the Rust and Node verifiers reject them"
-)
 
 
-def marked(name):
-    return pytest.param(name, marks=ASR01) if name in PERMISSIVE else name
-
-
-@pytest.mark.parametrize("name", [marked(n) for n in CASES])
+@pytest.mark.parametrize("name", list(CASES))
 def test_python_verifier_is_strict(name):
     fields, signature, strict_accepts = CASES[name]
     assert wire.verify("heartbeat", fields, signature.hex()) is strict_accepts
@@ -101,7 +96,7 @@ def test_rust_verifier_is_strict(name, rust_oracle):
     assert rust_oracle([request]) == [{"valid": strict_accepts}]
 
 
-@pytest.mark.parametrize("name", [marked(n) for n in CASES])
+@pytest.mark.parametrize("name", list(CASES))
 def test_three_verifiers_agree(name, rust_oracle, ts_oracle):
     """A signature that one component accepts and another rejects is a settlement dispute waiting to happen."""
     fields, signature, _ = CASES[name]
@@ -120,26 +115,23 @@ def test_three_verifiers_agree(name, rust_oracle, ts_oracle):
     assert [python, typescript[0], rust[0]["valid"]] == [python] * 3
 
 
-def test_keyless_signature_verifies_for_every_message_in_python():
-    """Evidence for ASR-01: under the identity key one fixed signature verifies for any content."""
+def test_keyless_signature_verifies_for_no_message_in_python():
+    """ASR-01, closed: under the identity key one fixed signature used to verify for any content."""
     accepted = sum(
         wire.verify("heartbeat", heartbeat_fields(IDENTITY, n), KEYLESS_SIGNATURE.hex()) for n in range(1, 201)
     )
-    if accepted != 200:
-        pytest.fail(f"ASR-01 may be fixed: {accepted}/200 accepted; update the finding")
+    assert accepted == 0
 
 
 SMALL_ORDER_B58 = wire.base58_encode(IDENTITY)
 
 
-@ASR01
 def test_a_small_order_provider_key_is_refused(client):
     """With this key on file, anyone can issue enrolment grants for the provider."""
     body = {"provider_id": PROVIDER_ID, "signer_id": SMALL_ORDER_B58}
     assert client.post("/providers", headers=AUTH, json=body).status_code in (403, 422)
 
 
-@ASR01
 def test_grants_cannot_be_forged_under_a_small_order_provider_key(client):
     """Impact: no private key is used below, yet a worker identity ends up registered and heartbeating."""
     client.post("/providers", headers=AUTH, json={"provider_id": PROVIDER_ID, "signer_id": SMALL_ORDER_B58})
@@ -178,7 +170,6 @@ def test_grants_cannot_be_forged_under_a_small_order_provider_key(client):
     assert (challenge.status_code, registered.status_code, heartbeat.status_code) == (403, 403, 403)
 
 
-@ASR01
 def test_a_provider_cannot_enrol_a_small_order_worker_key(client):
     """An honest provider key, but the worker identity it names is one anyone can speak for."""
     add_provider(client)

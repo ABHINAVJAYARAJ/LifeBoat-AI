@@ -1,0 +1,31 @@
+{
+  "additionalProperties": false,
+  "description": "Admin-only: record the key a buyer or seller signs consents with.",
+  "properties": {
+    "party_id": {
+      "format": "uuid",
+      "title": "Party Id",
+      "type": "string"
+    },
+    "role": {
+      "enum": [
+        "buyer",
+        "seller"
+      ],
+      "title": "Role",
+      "type": "string"
+    },
+    "signer_id": {
+      "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$",
+      "title": "Signer Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "role",
+    "party_id",
+    "signer_id"
+  ],
+  "title": "PartyRegister",
+  "type": "object"
+}

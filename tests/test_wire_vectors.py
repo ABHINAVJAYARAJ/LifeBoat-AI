@@ -96,3 +96,40 @@ def test_base58_roundtrip():
         assert wire.base58_decode(wire.base58_encode(raw)) == raw
     # System program id: 32 zero bytes.
     assert wire.base58_encode(bytes(32)) == "1" * 32
+
+
+SMALL_ORDER = [
+    "0100000000000000000000000000000000000000000000000000000000000000",
+    "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "0000000000000000000000000000000000000000000000000000000000000000",
+    "0000000000000000000000000000000000000000000000000000000000000080",
+    "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+    "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+    "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+    "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
+    # non-canonical encodings of small-order points
+    "0100000000000000000000000000000000000000000000000000000000000080",
+    "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+]
+
+
+@pytest.mark.parametrize("key", SMALL_ORDER)
+@pytest.mark.parametrize("message", ["receipt", "enrolment", "ack", "consent"])
+def test_small_order_keys_never_verify(message, key):
+    """With a small-order key, R = identity and S = 0 satisfies the unchecked equation for any message."""
+    spec = wire.layouts()[message]
+    case = next(c for c in DOC["cases"] if c["message"] == message and c["expect"] == "valid")
+    fields = {**case["fields"], spec["signer_field"]: key}
+    wire.encode(message, fields)
+    for r in SMALL_ORDER:
+        assert not wire.verify(message, fields, r + "00" * 32)
+    assert wire.verify(message, case["fields"], case["signature_hex"])
+
+
+def test_signature_scalar_must_be_canonical():
+    case = next(c for c in DOC["cases"] if c["message"] == "receipt" and c["expect"] == "valid")
+    sig = bytes.fromhex(case["signature_hex"])
+    order = 2**252 + 27742317777372353535851937790883648493
+    malleated = sig[:32] + (int.from_bytes(sig[32:], "little") + order).to_bytes(32, "little")
+    assert not wire.verify("receipt", case["fields"], malleated.hex())
