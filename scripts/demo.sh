@@ -25,7 +25,7 @@ for arg in "$@"; do
 done
 
 VENV="${VENV:-.venv}"
-STATE="$ROOT/var/demo"
+STATE="${LIFEBOAT_DEMO_STATE:-$ROOT/var/demo}"   # the tests point this elsewhere so they never touch a rehearsal
 LOGS="$STATE/logs"
 API_PORT=8000   # fixed: the terminal's /api proxy (apps/web/vite.config.ts) targets this port
 WEB_PORT=5173

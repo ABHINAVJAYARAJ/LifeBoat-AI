@@ -24,11 +24,12 @@ def _unavailable(reason: str):
     pytest.skip(reason)
 
 
-def _banner(*args: str, mode: str | None = None) -> str:
+def _banner(state: Path, *args: str, mode: str | None = None) -> str:
     if not shutil.which("node") or not shutil.which("npm"):
         _unavailable("Node and npm are needed to start the terminal")
     env = {k: v for k, v in os.environ.items() if not k.startswith("LIFEBOAT_")}
     env["VENV"] = sys.prefix
+    env["LIFEBOAT_DEMO_STATE"] = str(state)  # never the operator's var/demo
     if mode:
         env["LIFEBOAT_CHAIN_MODE"] = mode
     done = subprocess.run(
@@ -60,7 +61,7 @@ def test_local_validator_banner_states_what_the_control_plane_reports(tmp_path):
     reason = unavailable_reason()
     if reason:
         _unavailable(reason)
-    banner = _banner(mode="local-validator")
+    banner = _banner(tmp_path / "demo", mode="local-validator")
     reported = _reported_by_control_plane(tmp_path)
     settlement = _settlement_lines(banner)
 
@@ -77,7 +78,7 @@ def test_local_validator_banner_states_what_the_control_plane_reports(tmp_path):
 
 
 def test_offline_banner_is_labelled_and_starts_no_chain(tmp_path):
-    banner = _banner("--offline")
+    banner = _banner(tmp_path / "demo", "--offline")
     settlement = _settlement_lines(banner)
 
     assert "OFFLINE CONTINGENCY: no chain is running (requested)" in banner
