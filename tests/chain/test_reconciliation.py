@@ -3,9 +3,11 @@ first transaction might still execute. Faults are injected between the client
 and a real validator; the token balances show how often the action ran."""
 
 import pytest
-from lifeboat_chain import EscrowClient, IntentConflict, Outcome, Rpc, RpcError, spl
+from lifeboat_chain import AgreementClient, EscrowClient, IntentConflict, Outcome, Rpc, RpcError, spl
+from lifeboat_chain import instructions as ix
+from solders.keypair import Keypair
 
-from .harness import TOKEN
+from .harness import TOKEN, Deal
 
 
 class FaultyRpc(Rpc):
@@ -151,3 +153,31 @@ def test_second_client_on_the_same_journal_cannot_replace_a_claimed_intent(world
         other.close()
     assert landed.outcome is Outcome.CONFIRMED and landed.signature == first.signature
     assert world.balances()["seller"] == before["seller"] + TOKEN
+
+
+def test_an_expired_attempt_can_be_replaced_with_different_signers_but_a_live_one_cannot(world, faulty):
+    node, client, _ = faulty
+    deal = Deal.build(world, max_units=40, escrow_base_units=30 * TOKEN)
+    agreement = AgreementClient(client, deal.terms_bytes, world.mint, world.payer)
+    node.drop_sends = True
+    pending = agreement._submit(
+        "open",
+        ix.open_agreement(
+            world.payer.pubkey(), world.mint, deal.terms_bytes, controller=world.controller_keypair.pubkey()
+        ),
+        [world.controller_keypair],
+        wait_secs=0.5,
+    )
+    assert pending.outcome is Outcome.PENDING
+    other = Keypair().pubkey()
+    # The first transaction could still land: a different one is not signed.
+    with pytest.raises(IntentConflict):
+        agreement.open(world.controller_keypair, rent_recipient=other)
+    node.height_offset = 1000  # past lastValidBlockHeight: it can no longer land
+    assert client.reconcile(pending.key).outcome is Outcome.EXPIRED
+    node.drop_sends = False
+    node.height_offset = 0
+    opened = agreement.open(world.controller_keypair, rent_recipient=other)
+    assert opened.outcome is Outcome.CONFIRMED
+    assert opened.key == f"{deal.address}:open#2"
+    assert agreement.state().rent_recipient == other

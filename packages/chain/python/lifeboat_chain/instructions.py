@@ -15,7 +15,10 @@ from solders.pubkey import Pubkey
 LOCAL_PROGRAM_ID = "HQDeTuJb3udxULmyQ5HRarX8bj69Nn1vbQiF3ChUt2Lp"
 DEVNET_PROGRAM_ID = "DLJakY5aPt25HH2PZorWzYVLACr7cx1VFYFfSQaQte5H"
 # The programme build and this id must agree; a Devnet build is addressed by setting the variable.
-PROGRAM_ID = Pubkey.from_string(os.environ.get("LIFEBOAT_ESCROW_PROGRAM_ID", LOCAL_PROGRAM_ID))
+# `LIFEBOAT_ESCROW_PROGRAM_ID` is the earlier name, still read.
+PROGRAM_ID = Pubkey.from_string(
+    os.environ.get("LIFEBOAT_PROGRAM_ID") or os.environ.get("LIFEBOAT_ESCROW_PROGRAM_ID") or LOCAL_PROGRAM_ID
+)
 TOKEN_PROGRAM_ID = Pubkey.from_string("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA")
 TOKEN_2022_PROGRAM_ID = Pubkey.from_string("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb")
 SYSTEM_PROGRAM_ID = Pubkey.from_string("11111111111111111111111111111111")
