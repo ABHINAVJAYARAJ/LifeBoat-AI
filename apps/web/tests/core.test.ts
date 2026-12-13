@@ -7,7 +7,7 @@ import { fixtureLedger } from '../src/fixtures.ts';
 import { metricSamples, stale } from '../src/model.ts';
 import { emptyRun, followRun, readSSE, receiveEvent, receiveSnapshot } from '../src/stream.ts';
 
-const id = '11111111-1111-4111-8111-111111111111';
+const id = 'abcdef01-1111-4111-8111-111111111111';
 const stamp = '2026-12-13T08:00:00Z';
 const snapshot = (seq = 0): Snapshot => ({ run_id: id, scenario_id: 'flex-swap-v1', state: 'OBSERVE',
   interrupted: false, resumed: false, latest_seq: seq, workers: [], offers: [], agreement: null,
@@ -75,12 +75,12 @@ test('SSE rejects id/type envelope mismatches and malformed JSON', async () => {
     await assert.rejects(async () => { for await (const item of readSSE(stream)) void item; });
   }
 });
-test('transport authenticates fetch, reconciles actual snapshots and completes only on a terminal snapshot', async () => {
+test('transport canonicalizes uppercase UUIDs, authenticates fetch and completes only on a terminal snapshot', async () => {
   const calls: { url: string; init?: RequestInit }[] = [];
   const states: string[] = [];
   const snapshots: Snapshot[] = [];
   let reads = 0;
-  await followRun({ runId: id, token: 'runtime-read-token', signal: new AbortController().signal,
+  await followRun({ runId: id.toUpperCase(), token: 'runtime-read-token', signal: new AbortController().signal,
     onData: state => { if (state.snapshot) snapshots.push(state.snapshot); },
     onConnection: state => states.push(state),
     fetcher: (async (url: string | URL | Request, init?: RequestInit) => {
@@ -93,7 +93,7 @@ test('transport authenticates fetch, reconciles actual snapshots and completes o
   assert.equal(snapshots.at(-1)?.state, 'CLOSED');
   assert.equal(calls.length, 3);
   for (const call of calls) {
-    assert.ok(call.url.startsWith('/api/runs/')); assert.ok(!call.url.includes('runtime-read-token'));
+    assert.ok(call.url.startsWith(`/api/runs/${id}`)); assert.ok(!call.url.includes('runtime-read-token'));
     assert.equal((call.init!.headers as Record<string, string>).Authorization, 'Bearer runtime-read-token');
     assert.equal(call.init!.redirect, 'error'); assert.equal(call.init!.credentials, 'omit');
   }

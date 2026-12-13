@@ -83,7 +83,9 @@ export async function followRun(options: {
   onConnection: (connection: Connection, error?: string) => void;
   fetcher?: typeof fetch;
 }) {
-  const { runId, token, signal, onData, onConnection, fetcher = fetch } = options;
+  const { token, signal, onData, onConnection, fetcher = fetch } = options;
+  // UUID identity is case-insensitive; controller storage uses canonical lowercase.
+  const runId = options.runId.toLowerCase();
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(runId)) {
     onConnection('error', 'Enter a valid run UUID.'); return;
   }
