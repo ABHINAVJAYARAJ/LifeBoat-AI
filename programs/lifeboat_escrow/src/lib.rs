@@ -17,7 +17,17 @@ use solana_instructions_sysvar::{load_current_index_checked, load_instruction_at
 pub use error::EscrowError;
 pub use state::*;
 
+// The id is part of every terms hash, so each network has its own agreements.
+#[cfg(not(feature = "devnet"))]
 declare_id!("HQDeTuJb3udxULmyQ5HRarX8bj69Nn1vbQiF3ChUt2Lp");
+#[cfg(feature = "devnet")]
+declare_id!("DLJakY5aPt25HH2PZorWzYVLACr7cx1VFYFfSQaQte5H");
+
+/// `network_id` this build accepts: 0 local validator, 1 Devnet.
+#[cfg(not(feature = "devnet"))]
+pub const NETWORK_ID: u8 = 0;
+#[cfg(feature = "devnet")]
+pub const NETWORK_ID: u8 = 1;
 
 pub const INSTRUCTIONS_SYSVAR_ID: Pubkey = pubkey!("Sysvar1nstructions1111111111111111111111111");
 pub const ED25519_PROGRAM_ID: Pubkey = pubkey!("Ed25519SigVerify111111111111111111111111111");
@@ -38,7 +48,9 @@ pub mod lifeboat_escrow {
     pub fn open(ctx: Context<Open>, terms: Vec<u8>, parties: Parties) -> Result<()> {
         let t = wire::parse_terms(&terms).ok_or(EscrowError::MalformedTerms)?;
         require!(
-            t.program_id == crate::ID.to_bytes() && t.mint == ctx.accounts.mint.key().to_bytes(),
+            t.network_id == NETWORK_ID
+                && t.program_id == crate::ID.to_bytes()
+                && t.mint == ctx.accounts.mint.key().to_bytes(),
             EscrowError::TermsBindingMismatch
         );
         let economics = settlement::Economics {

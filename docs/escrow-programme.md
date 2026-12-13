@@ -95,6 +95,22 @@ The programme is also safe by itself against repeats: every instruction is eithe
 6. **Ed25519 strictness** is the validator's native programme's. The tests show it rejects a non-reduced `S` and a small-order key on Solana CLI 4.4.2; this is not a full cryptographic review.
 7. **Legacy SPL Token only.** Token-2022 mints are rejected. The mint used in tests has no freeze authority; the programme does not check that, so a mint with one could freeze a vault.
 8. **Rent is not reclaimed.** Agreement and vault accounts stay open after Closed.
-9. **Programme id.** The declared id has no deployable keypair in the repository; tests load the binary at that address through the validator's `--upgradeable-program` flag. A Devnet deployment needs a new keypair and id, and would change every `terms_hash`.
+9. **Programme id and network.** The local id has no deployable keypair in the repository; tests load the binary at that address through the validator's `--upgradeable-program` flag. `make build-chain-devnet` builds the same source with the `devnet` feature: id `DLJakY5aPt25HH2PZorWzYVLACr7cx1VFYFfSQaQte5H` (keypair held outside the repository) and `network_id` 1. Each build refuses terms written for the other network, and the two have different `terms_hash` values. The Devnet build has not been deployed: see "Devnet" below.
 10. **Upgrade authority** can replace the programme and set the fee wallet. On a local validator it is a throwaway test key.
 11. **Not wired into the saga.** The control plane does not call this adapter yet.
+
+## Devnet
+
+Not deployed. Nothing in this repository has run on Devnet, and there are no Devnet signatures.
+
+Prepared: the `devnet` build above, and `scripts/devnet_lifecycle.py`, which runs the same bonded and unbonded lifecycle as `tests/chain/test_evidence.py` against the Devnet deployment with an `LBT test token` mint and writes the signatures and balances the cluster reports. It refuses any cluster whose genesis hash is not Devnet's.
+
+Blocked on test SOL (about 1.1 SOL: 0.98 rent for the 381,736-byte programme plus fees and account rent). On 2026-12-13 the Devnet RPC faucet answered `410 The RPC faucet is closed on this cluster`, and the only funded `devnet-pow` proof-of-work faucet paid 0.0000001 SOL per solution. The web faucet at faucet.solana.com asks automated agents not to use it. A person can fund the deployer address `AEoZm1c3T9SkbejXhgXSHy37Bthc1uDjwqoyitnFDWH7` there for free; then:
+
+```
+make build-chain-devnet
+solana program deploy -u devnet -k DEPLOYER.json --program-id PROGRAM.json target/deploy-devnet/lifeboat_escrow.so
+python scripts/devnet_lifecycle.py DEPLOYER.json docs/evidence/escrow-devnet.json
+```
+
+Devnet USDC: Circle's documentation lists mint `4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU` for Solana Devnet, and that mint exists on Devnet under the legacy token programme with 6 decimals. Balances of it come only from Circle's web faucet, so the script uses its own `LBT test token` mint and labels it as such.

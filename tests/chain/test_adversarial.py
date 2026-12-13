@@ -361,6 +361,8 @@ def test_open_rejects_terms_for_another_programme_mint_or_with_bad_numbers(world
     cases = [
         (Deal.build(world).open_ix(mint=other_mint), "TermsBindingMismatch"),
         (Deal.build(world, program_id="ab" * 32).open_ix(), "TermsBindingMismatch"),
+        # Terms written for Devnet cannot open an agreement on the local build.
+        (Deal.build(world, network_id="1").open_ix(), "TermsBindingMismatch"),
         # Worst case 12 + 15 + 3 = 30 tokens must fit in the escrow.
         (Deal.build(world, escrow_base_units=30 * TOKEN - 1).open_ix(), "TermsOutOfBounds"),
         (Deal.build(world, rate_base_units=2**63, max_units=4).open_ix(), "TermsOutOfBounds"),

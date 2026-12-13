@@ -5,13 +5,17 @@ from __future__ import annotations
 
 import enum
 import hashlib
+import os
 import struct
 from dataclasses import dataclass
 
 from solders.instruction import AccountMeta, Instruction
 from solders.pubkey import Pubkey
 
-PROGRAM_ID = Pubkey.from_string("HQDeTuJb3udxULmyQ5HRarX8bj69Nn1vbQiF3ChUt2Lp")
+LOCAL_PROGRAM_ID = "HQDeTuJb3udxULmyQ5HRarX8bj69Nn1vbQiF3ChUt2Lp"
+DEVNET_PROGRAM_ID = "DLJakY5aPt25HH2PZorWzYVLACr7cx1VFYFfSQaQte5H"
+# The programme build and this id must agree; a Devnet build is addressed by setting the variable.
+PROGRAM_ID = Pubkey.from_string(os.environ.get("LIFEBOAT_ESCROW_PROGRAM_ID", LOCAL_PROGRAM_ID))
 TOKEN_PROGRAM_ID = Pubkey.from_string("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA")
 TOKEN_2022_PROGRAM_ID = Pubkey.from_string("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb")
 SYSTEM_PROGRAM_ID = Pubkey.from_string("11111111111111111111111111111111")

@@ -2,7 +2,7 @@ SHELL := /bin/bash
 VENV ?= .venv
 PY := $(VENV)/bin/python
 
-.PHONY: setup setup-chain build-chain test-chain test-program lint-chain test test-python test-ts test-rust lint generate check run
+.PHONY: setup setup-chain build-chain build-chain-devnet test-chain test-program lint-chain test test-python test-ts test-rust lint generate check run
 
 setup:
 	python3 -m venv $(VENV)
@@ -18,6 +18,10 @@ setup-chain:
 
 build-chain:
 	PATH="$(SOLANA_BIN):$$PATH" cargo build-sbf --manifest-path programs/lifeboat_escrow/Cargo.toml -- --locked
+
+# Devnet build: its own programme id and network id, written beside the local build.
+build-chain-devnet:
+	PATH="$(SOLANA_BIN):$$PATH" cargo build-sbf --manifest-path programs/lifeboat_escrow/Cargo.toml --features devnet --sbf-out-dir target/deploy-devnet -- --locked
 
 test-program:
 	cargo test -p lifeboat_escrow --locked

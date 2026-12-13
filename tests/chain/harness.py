@@ -4,6 +4,7 @@ and helpers that sign the canonical messages with throwaway keys."""
 from __future__ import annotations
 
 import itertools
+import os
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -16,6 +17,8 @@ from solders.keypair import Keypair
 from solders.pubkey import Pubkey
 
 DECIMALS = 6
+# 0 local validator, 1 Devnet; must match the programme build.
+NETWORK_ID = os.environ.get("LIFEBOAT_NETWORK_ID", "0")
 TOKEN = 10**DECIMALS
 _counter = itertools.count()
 
@@ -223,7 +226,7 @@ class Deal:
         numbers = {**DEMO, **{k: v for k, v in overrides.items() if k in DEMO}}
         terms = {
             "version": "1",
-            "network_id": "0",
+            "network_id": NETWORK_ID,
             "program_id": bytes(ix.PROGRAM_ID).hex(),
             "agreement_id": str(uuid.uuid4()),
             "buyer_id": str(uuid.uuid4()),
@@ -293,7 +296,7 @@ class Deal:
         role = overrides.pop("role", _role)
         fields = {
             "version": "1",
-            "network_id": "0",
+            "network_id": NETWORK_ID,
             "role": str(role),
             "party_id": party,
             "agreement_id": self.terms["agreement_id"],
@@ -371,7 +374,7 @@ class Deal:
         role = overrides.pop("role", _role)
         fields = {
             "version": "1",
-            "network_id": "0",
+            "network_id": NETWORK_ID,
             "kind": str(kind),
             "role": str(role),
             "agreement_id": self.terms["agreement_id"],
@@ -405,7 +408,7 @@ class Deal:
         self.sequence += 1
         fields = {
             "version": "1",
-            "network_id": "0",
+            "network_id": NETWORK_ID,
             "program_id": self.terms["program_id"],
             "agreement_id": self.terms["agreement_id"],
             "terms_hash": self.terms_hash,
