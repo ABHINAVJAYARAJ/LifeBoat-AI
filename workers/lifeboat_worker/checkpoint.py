@@ -99,6 +99,8 @@ def decode(data: bytes, expected_sha256: str | None = None) -> tuple[dict[str, n
 
 
 def _fsync_dir(directory: Path) -> None:
+    if os.name == "nt":  # Windows cannot open a directory; the rename there is already durable-or-absent
+        return
     fd = os.open(directory, os.O_RDONLY)
     try:
         os.fsync(fd)
