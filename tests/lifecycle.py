@@ -16,6 +16,7 @@ programme and reads balances back.
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -25,7 +26,7 @@ from lifeboat_control.verification.receipts import to_api as receipt_to_api
 from lifeboat_control.verification.risk import RiskInputs
 from lifeboat_control.verification.verifier import Verifier
 from lifeboat_schema import vectors, wire
-from lifeboat_worker import acks, risk, telemetry, training
+from lifeboat_worker import acks, commands as worker_commands, risk, telemetry, training
 from lifeboat_worker.client import ControlPlaneClient
 from lifeboat_worker.fence import write_lease_file
 from lifeboat_worker.identity import load_or_create
@@ -76,10 +77,31 @@ def run_swap(
     seller: Ed25519PrivateKey,
     provider: Ed25519PrivateKey,
     verifier_key: Ed25519PrivateKey,
+    controller: Ed25519PrivateKey | None = None,
     chain: Chain | None = None,
 ) -> Swap:
     """Drive one full-delivery swap under terms `f`. `work/seller-worker.key` is used if it exists."""
     chain = chain or Chain()
+    controller_key = controller or vectors.key("controller")
+
+    def write_cmd(name: str, kind: str, cmd_slot: str, cmd_epoch: int, cmd_id: str) -> str:
+        now_s = int(time.time())
+        signed = worker_commands.sign(
+            controller_key,
+            kind=kind,
+            terms=f,
+            slot_id=cmd_slot,
+            lease_epoch=cmd_epoch,
+            command_id=cmd_id,
+            issued_at=now_s,
+            respond_by=max(
+                now_s + 120,
+                int(f["resume_deadline"] if kind == "resume" else f["handover_deadline"]),
+            ),
+        )
+        path = work / f"cmd-{name}.json"
+        path.write_text(json.dumps(signed))
+        return str(path)
     work.mkdir(exist_ok=True)
     seller_key, buyer_key = work / "seller-worker.key", work / "buyer-worker.key"
     seller_worker, buyer_worker = load_or_create(seller_key), load_or_create(buyer_key)
@@ -142,9 +164,9 @@ def run_swap(
             "--terms",
             "terms.json",
             "--checkpoint-command",
-            commands["checkpoint"],
+            write_cmd("checkpoint", "checkpoint", slot, epoch, commands["checkpoint"]),
             "--stop-command",
-            commands["stop"],
+            write_cmd("stop", "stop", slot, epoch, commands["stop"]),
         ],
         work,
     )
@@ -262,7 +284,7 @@ def run_swap(
             "--terms",
             "terms.json",
             "--resume-command",
-            commands["resume"],
+            write_cmd("resume", "resume", future_slot, resume_epoch, commands["resume"]),
         ],
         work,
     )
