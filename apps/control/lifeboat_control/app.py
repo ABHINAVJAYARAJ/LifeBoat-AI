@@ -21,6 +21,7 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import StreamingResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from lifeboat_schema import SCHEMA_VERSION, models, wire
 from lifeboat_schema.saga import TERMINAL, State
 
@@ -65,6 +66,10 @@ def _unix(moment: datetime) -> int:
     return int(moment.timestamp())
 
 
+bearer_scheme = HTTPBearer(auto_error=False, description="Admin token, or the read-scoped UI token")
+BEARER = Depends(bearer_scheme)
+
+
 def create_app(db_path: str | Path | None = None, api_token: str | None = None, ui_token: str | None = None) -> FastAPI:
     db_path = db_path or os.environ.get("LIFEBOAT_DB", "var/lifeboat.sqlite3")
     api_token = api_token or os.environ.get("LIFEBOAT_API_TOKEN")
@@ -77,17 +82,17 @@ def create_app(db_path: str | Path | None = None, api_token: str | None = None, 
     app = FastAPI(title="LifeBoat control plane", version=__version__)
     app.state.store = store
 
-    def _bearer(authorization: str | None, *tokens: str | None) -> None:
-        given = (authorization or "").encode()
-        if not any(t and hmac.compare_digest(given, f"Bearer {t}".encode()) for t in tokens):
+    def _bearer(credentials: HTTPAuthorizationCredentials | None, *tokens: str | None) -> None:
+        given = (credentials.credentials if credentials else "").encode()
+        if not given or not any(t and hmac.compare_digest(given, t.encode()) for t in tokens):
             raise HTTPException(403, "missing or invalid bearer token")
 
-    def admin(authorization: str | None = Header(default=None)) -> None:
-        _bearer(authorization, api_token)
+    def admin(credentials: HTTPAuthorizationCredentials | None = BEARER) -> None:
+        _bearer(credentials, api_token)
 
-    def ui(authorization: str | None = Header(default=None)) -> None:
+    def ui(credentials: HTTPAuthorizationCredentials | None = BEARER) -> None:
         """Read runs and events and start a run. Accepts the UI token or the admin token."""
-        _bearer(authorization, api_token, ui_token)
+        _bearer(credentials, api_token, ui_token)
 
     @app.get("/health", response_model=models.Health)
     def health():
@@ -209,10 +214,11 @@ def create_app(db_path: str | Path | None = None, api_token: str | None = None, 
     @app.post("/nodes/challenge", response_model=models.Challenge)
     def challenge(body: models.Enrolment):
         """Issue a one-time challenge to the holder of a valid provider enrolment grant."""
-        _enrolment_fields(body)
+        worker = _enrolment_fields(body)["worker_id"]
         value = secrets.token_bytes(32).hex()
-        expires = int(time.time()) + CHALLENGE_TTL_SECS
-        store.add_challenge(value, expires)
+        now = int(time.time())
+        expires = now + CHALLENGE_TTL_SECS
+        store.add_challenge(worker, value, expires, now)
         return {"challenge": value, "expires_at": datetime.fromtimestamp(expires, timezone.utc)}
 
     @app.post("/nodes/register", status_code=201, response_model=models.Worker)

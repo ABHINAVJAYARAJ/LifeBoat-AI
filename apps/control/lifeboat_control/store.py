@@ -43,10 +43,10 @@ CREATE TABLE IF NOT EXISTS idempotency (
   request_sha256 TEXT NOT NULL,
   run_id TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS challenges (
-  challenge TEXT PRIMARY KEY,
-  expires_at INTEGER NOT NULL,
-  used INTEGER NOT NULL DEFAULT 0
+CREATE TABLE IF NOT EXISTS worker_challenges (
+  worker_id TEXT PRIMARY KEY,
+  challenge TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS providers (
   provider_id TEXT PRIMARY KEY,
@@ -214,16 +214,18 @@ class Store:
             db.close()
         return row["signer_id"] if row else None
 
-    def add_challenge(self, challenge: str, expires_at: int) -> None:
+    def add_challenge(self, worker_id: str, challenge: str, expires_at: int, now: int) -> None:
+        """Keep one live challenge per granted worker key, so issuance cannot grow storage."""
         with self._tx() as db:
-            db.execute("INSERT INTO challenges VALUES (?,?,0)", (challenge, expires_at))
+            db.execute("DELETE FROM worker_challenges WHERE expires_at < ?", (now,))
+            db.execute("INSERT OR REPLACE INTO worker_challenges VALUES (?,?,?)", (worker_id, challenge, expires_at))
 
     def register_worker(self, challenge: str, now: int, worker: dict) -> None:
         with self._tx() as db:
-            row = db.execute("SELECT * FROM challenges WHERE challenge=?", (challenge,)).fetchone()
-            if not row or row["used"] or row["expires_at"] < now:
+            row = db.execute("SELECT * FROM worker_challenges WHERE worker_id=?", (worker["worker_id"],)).fetchone()
+            if not row or row["challenge"] != challenge or row["expires_at"] < now:
                 raise Conflict("challenge unknown, used or expired")
-            db.execute("UPDATE challenges SET used=1 WHERE challenge=?", (challenge,))
+            db.execute("DELETE FROM worker_challenges WHERE worker_id=?", (worker["worker_id"],))
             if db.execute("SELECT 1 FROM workers WHERE worker_id=?", (worker["worker_id"],)).fetchone():
                 raise Conflict("worker already registered")
             db.execute(
