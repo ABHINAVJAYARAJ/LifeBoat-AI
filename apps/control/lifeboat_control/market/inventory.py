@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import closing, contextmanager
 from datetime import datetime, timedelta
 from hashlib import sha256
@@ -56,6 +56,9 @@ class Market:
                 );
                 CREATE TABLE IF NOT EXISTS market_reservations (
                     agreement TEXT PRIMARY KEY, request TEXT NOT NULL, released INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS market_negotiations (
+                    agreement TEXT PRIMARY KEY, request TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS market_holds (
                     slot TEXT PRIMARY KEY, agreement TEXT NOT NULL REFERENCES market_reservations(agreement)
@@ -148,6 +151,80 @@ class Market:
         with closing(self._connect()) as db:
             return tuple(self._available(db, now))
 
+    @staticmethod
+    def _reservation_request(
+        agreement: Agreement,
+        buyer: Workload,
+        seller: Workload,
+        mandate: Policy,
+        seller_policy: Policy,
+        current_offer_id: UUID,
+        future_offer_id: UUID,
+    ) -> str:
+        return sha256(
+            "\0".join(
+                (
+                    agreement.model_dump_json(),
+                    workload_hash(buyer),
+                    workload_hash(seller),
+                    mandate.model_dump_json(),
+                    seller_policy.model_dump_json(),
+                    str(current_offer_id),
+                    str(future_offer_id),
+                )
+            ).encode()
+        ).hexdigest()
+
+    @staticmethod
+    def _check_binding(db: sqlite3.Connection, agreement: str, request: str) -> None:
+        bound = db.execute("SELECT request FROM market_negotiations WHERE agreement = ?", (agreement,)).fetchone()
+        if bound is not None and bound[0] != request:
+            raise MarketError("agreement is bound to a different negotiated tier")
+
+    def validate_flex(
+        self,
+        agreement: Agreement,
+        *,
+        buyer: Workload,
+        seller: Workload,
+        mandate: Policy,
+        seller_policy: Policy,
+        current_offer_id: UUID,
+        future_offer_id: UUID,
+        now: datetime | Callable[[], datetime],
+        bind: bool = False,
+    ) -> None:
+        """Validate a proposal; binding requires a clock read inside the write transaction."""
+        if bind and not callable(now):
+            raise MarketError("binding requires a trusted clock")
+        key = str(agreement.agreement_id)
+        request = self._reservation_request(
+            agreement, buyer, seller, mandate, seller_policy, current_offer_id, future_offer_id
+        )
+        with self._write() if bind else closing(self._connect()) as db:
+            if not bind:
+                db.execute("BEGIN")
+            if db.execute("SELECT 1 FROM market_reservations WHERE agreement = ?", (key,)).fetchone():
+                raise MarketError("agreement id already used or released")
+            self._check_binding(db, key, request)
+            self._validate_flex(
+                db,
+                agreement,
+                buyer,
+                seller,
+                mandate,
+                seller_policy,
+                current_offer_id,
+                future_offer_id,
+                utc(now()) if callable(now) else now,
+            )
+            if bind:
+                db.execute(
+                    "INSERT INTO market_negotiations (agreement, request) VALUES (?, ?) "
+                    "ON CONFLICT(agreement) DO NOTHING",
+                    (key, request),
+                )
+
     def reserve_flex(
         self,
         agreement: Agreement,
@@ -163,20 +240,11 @@ class Market:
         """Reserve both whole slots, or neither; False is an exact retry of a successful hold."""
         t = agreement.terms
         key = str(agreement.agreement_id)
-        request = sha256(
-            "\0".join(
-                (
-                    agreement.model_dump_json(),
-                    workload_hash(buyer),
-                    workload_hash(seller),
-                    mandate.model_dump_json(),
-                    seller_policy.model_dump_json(),
-                    str(current_offer_id),
-                    str(future_offer_id),
-                )
-            ).encode()
-        ).hexdigest()
+        request = self._reservation_request(
+            agreement, buyer, seller, mandate, seller_policy, current_offer_id, future_offer_id
+        )
         with self._write() as db:
+            self._check_binding(db, key, request)
             previous = db.execute(
                 "SELECT request, released FROM market_reservations WHERE agreement = ?",
                 (key,),
@@ -185,52 +253,17 @@ class Market:
                 if previous != (request, 0):
                     raise MarketError("agreement id already used or released")
                 return False
-            validate_consents(agreement, self.keys, now)
-            validate_policy(mandate, "buyer", agreement, self.keys)
-            validate_policy(seller_policy, "seller", agreement, self.keys)
-            funds = SettlementTerms(
-                int(t.escrow_base_units),
-                int(t.rate_base_units),
-                t.max_units,
-                int(t.seller_comp_base_units),
-                int(t.fee_rate_base_units),
-                int(t.fee_cap_base_units),
-            )
-            funds.validate()
-            self.collateral.validate_terms(t)
-            if (
-                (t.network_id, t.program_id, t.mint, t.verifier_id, t.controller_id) != self.context
-                or (t.buyer_id, t.seller_id) != (buyer.tenant_id, seller.tenant_id)
-                or (t.buyer_workload_sha256, t.seller_workload_sha256) != (workload_hash(buyer), workload_hash(seller))
-                or funds.escrow > int(buyer.max_spend_base_units)
-                or utc(t.resume_deadline) - utc(now) > timedelta(milliseconds=seller_policy.maximum_interruption_ms)
-            ):
-                raise MarketError("agreement defeats workload, settlement or interruption limits")
-            eligible = frozenset(mandate.eligible_providers)
-            plans = candidates(
-                (q for q in self._available(db, now) if int(q.offer.rate_base_units) <= mandate.maximum_rate),
+            self._validate_flex(
+                db,
+                agreement,
                 buyer,
-                now=now,
-                units=t.max_units,
-                seller=seller,
-                compensation=funds.seller_comp,
-                fee=min(funds.fee_cap, funds.fee_rate * funds.max_units),
-                handover_at=t.handover_deadline,
-                resume_deadline=t.resume_deadline,
-                eligible_providers=eligible,
+                seller,
+                mandate,
+                seller_policy,
+                current_offer_id,
+                future_offer_id,
+                now,
             )
-            selected = next(
-                (
-                    p
-                    for p in plans
-                    if p.future
-                    and p.current.offer.offer_id == current_offer_id
-                    and p.future.offer.offer_id == future_offer_id
-                ),
-                None,
-            )
-            if not self._matches(selected, agreement, seller_policy):
-                raise MarketError("quotes unavailable or terms do not authorise the selected route")
             db.execute("INSERT INTO market_reservations (agreement, request) VALUES (?, ?)", (key, request))
             db.executemany(
                 "INSERT INTO market_holds VALUES (?, ?)",
@@ -240,6 +273,65 @@ class Market:
                 ),
             )
             return True
+
+    def _validate_flex(
+        self,
+        db: sqlite3.Connection,
+        agreement: Agreement,
+        buyer: Workload,
+        seller: Workload,
+        mandate: Policy,
+        seller_policy: Policy,
+        current_offer_id: UUID,
+        future_offer_id: UUID,
+        now: datetime,
+    ) -> None:
+        t = agreement.terms
+        validate_consents(agreement, self.keys, now)
+        validate_policy(mandate, "buyer", agreement, self.keys)
+        validate_policy(seller_policy, "seller", agreement, self.keys)
+        funds = SettlementTerms(
+            int(t.escrow_base_units),
+            int(t.rate_base_units),
+            t.max_units,
+            int(t.seller_comp_base_units),
+            int(t.fee_rate_base_units),
+            int(t.fee_cap_base_units),
+        )
+        funds.validate()
+        self.collateral.validate_terms(t)
+        if (
+            (t.network_id, t.program_id, t.mint, t.verifier_id, t.controller_id) != self.context
+            or (t.buyer_id, t.seller_id) != (buyer.tenant_id, seller.tenant_id)
+            or (t.buyer_workload_sha256, t.seller_workload_sha256) != (workload_hash(buyer), workload_hash(seller))
+            or funds.escrow > int(buyer.max_spend_base_units)
+            or utc(t.resume_deadline) - utc(now) > timedelta(milliseconds=seller_policy.maximum_interruption_ms)
+        ):
+            raise MarketError("agreement defeats workload, settlement or interruption limits")
+        plans = candidates(
+            (q for q in self._available(db, now) if int(q.offer.rate_base_units) <= mandate.maximum_rate),
+            buyer,
+            now=now,
+            units=t.max_units,
+            seller=seller,
+            compensation=funds.seller_comp,
+            fee=min(funds.fee_cap, funds.fee_rate * funds.max_units),
+            handover_at=t.handover_deadline,
+            resume_deadline=t.resume_deadline,
+            eligible_providers=frozenset(mandate.eligible_providers),
+        )
+        selected = next(
+            (
+                p
+                for p in plans
+                if p.future
+                and p.current.offer.offer_id == current_offer_id
+                and p.future.offer.offer_id == future_offer_id
+            ),
+            None,
+        )
+        if not self._matches(selected, agreement, seller_policy):
+            raise MarketError("quotes unavailable or terms do not authorise the selected route")
 
     @staticmethod
     def _matches(plan: Plan | None, agreement: Agreement, policy: Policy) -> bool:

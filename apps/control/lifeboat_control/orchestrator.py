@@ -397,8 +397,12 @@ def _receipt(db, run, ev: models.Evidence):
     return "receipt.accepted", "verifier", "MEASURED", {**summary, "receipt": r.model_dump(mode="json")}
 
 
-def _settle(db, run, ev: models.Evidence):
+def _settle(db, run, ev: models.Evidence, received_at: int):
     agreement, terms = _agreement(db, run["run_id"])
+    if run["interrupted"] and agreement["resumed_at"] is None and received_at <= int(terms["resume_deadline"]):
+        # The fee and any late-resumption compensation are only known once the seller has
+        # resumed or the deadline has passed.
+        raise Refused(409, "the seller has not resumed: settlement waits for resume_deadline")
     resumed = agreement["resumed_at"] is not None and agreement["resumed_at"] <= int(terms["resume_deadline"])
     interrupted = bool(run["interrupted"])
     out = settle(
@@ -458,7 +462,7 @@ def decide(
     if ev.type == "receipt.accepted":
         return _receipt(db, run, ev)
     if ev.type == "settlement.confirmed":
-        return _settle(db, run, ev)
+        return _settle(db, run, ev, received_at)
     if ev.type in CONTROL_EVENTS:
         return ev.type, "control", "CONFIGURED", ev.detail
     raise Refused(422, f"{ev.type} cannot be submitted as evidence")
