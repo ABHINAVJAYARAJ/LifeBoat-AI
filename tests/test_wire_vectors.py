@@ -5,7 +5,16 @@ import pytest
 from lifeboat_schema import vectors, wire
 
 DOC = json.loads((vectors.VECTORS_DIR / "wire_v1.json").read_text())
-EXPECTED_LENGTHS = {"terms": 400, "receipt": 302, "consent": 127, "ack": 180, "registration": 129, "heartbeat": 127}
+EXPECTED_LENGTHS = {
+    "terms": 400,
+    "receipt": 302,
+    "consent": 127,
+    "ack": 180,
+    "registration": 165,
+    "heartbeat": 127,
+    "enrolment": 140,
+    "command": 159,
+}
 
 
 def test_committed_vectors_match_generator():

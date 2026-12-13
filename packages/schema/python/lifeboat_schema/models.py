@@ -261,11 +261,35 @@ class Challenge(Model):
     expires_at: datetime
 
 
-class NodeRegister(Model):
+class ProviderRegister(Model):
+    """Admin-only: record the key a provider signs enrolment grants with."""
+
+    provider_id: UUID
+    signer_id: PubkeyB58
+
+
+class Provider(Model):
+    provider_id: UUID
+    signer_id: PubkeyB58
+    provenance: Provenance
+
+
+class Enrolment(Model):
+    """Provider-signed grant authorising one worker key for one pool."""
+
     provider_id: UUID
     pool_id: UUID
+    worker_id: PubkeyB58
     resource_class: ResourceClass
-    capacity: Count
+    capacity: Annotated[int, Field(ge=1, le=2**32 - 1)]
+    not_before: datetime
+    expires_at: datetime
+    signer_id: PubkeyB58
+    signature: SignatureB64
+
+
+class NodeRegister(Model):
+    enrolment: Enrolment
     challenge: Sha256Hex
     issued_at: datetime
     signer_id: PubkeyB58

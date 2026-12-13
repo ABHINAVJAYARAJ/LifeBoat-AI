@@ -143,6 +143,9 @@ fn message_lengths() {
         ("receipt", 302),
         ("consent", 127),
         ("ack", 180),
+        ("registration", 165),
+        ("enrolment", 140),
+        ("command", 159),
     ] {
         let case = doc["cases"]
             .as_array()

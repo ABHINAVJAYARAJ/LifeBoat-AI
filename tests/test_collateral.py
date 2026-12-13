@@ -1,0 +1,89 @@
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+from lifeboat_schema.collateral import BondTerms, Cause, StepEvidence, attribute, settle_bond
+from lifeboat_schema.settlement import TermsError
+
+DEMO = BondTerms(bond=25_000_000, buyer_cap=20_000_000, seller_cap=5_000_000, late_rate=1_000_000)
+T, WINDOW, MIN = 1_000, 300, 30
+
+
+def cause(now=T + WINDOW + 1, **evidence):
+    return attribute(StepEvidence(respond_by=T, **evidence), now=now, dispute_window_secs=WINDOW, min_response_secs=MIN)
+
+
+def test_missing_acknowledgement_alone_is_never_provider_default():
+    assert cause() is Cause.CONTROLLER_FAILURE  # no signed command at all
+    assert cause(command_signed_at=T - 10) is Cause.CONTROLLER_FAILURE  # issued too late to act on
+    assert cause(command_signed_at=T - 60) is Cause.NETWORK_PARTITION  # issued, never provably delivered
+    assert cause(command_signed_at=T - 60, command_anchored_at=T - 5) is Cause.NETWORK_PARTITION
+
+
+def test_provider_default_needs_a_deliverable_command_and_a_closed_window():
+    delivered = {"command_signed_at": T - 60, "command_anchored_at": T - 40}
+    assert cause(now=T + WINDOW, **delivered) is Cause.PENDING
+    assert cause(now=T + WINDOW + 1, **delivered) is Cause.PROVIDER_DEFAULT
+
+
+def test_acknowledgement_timing():
+    assert cause(ack_occurred_at=T - 1, ack_submitted_at=T) is Cause.NONE
+    # Signed in time, landed on-chain late but inside the window: nobody defaulted.
+    assert cause(ack_occurred_at=T - 1, ack_submitted_at=T + WINDOW) is Cause.DELAYED_SUBMISSION
+    assert cause(ack_occurred_at=T - 1, ack_submitted_at=T + WINDOW + 1) is Cause.PROVIDER_DEFAULT
+    assert cause(ack_occurred_at=T + 1, ack_submitted_at=T + 2) is Cause.PROVIDER_DEFAULT
+    with pytest.raises(TermsError):
+        cause(ack_occurred_at=T)
+
+
+def test_demo_claims_with_funded_bond():
+    D, N = Cause.PROVIDER_DEFAULT, Cause.NONE
+    # Handover default, nothing delivered: seller's 15 reimbursed plus (0.020 - 0.012) x 1000 = 8, capped at 20.
+    out = settle_bond(DEMO, funded=True, handover=D, resume=N, seller_comp_paid=15_000_000,
+                      rate=12_000, replacement_rate=20_000, undelivered_units=1_000)  # fmt: skip
+    assert (out.buyer, out.seller, out.returned) == (20_000_000, 0, 5_000_000)
+    out = settle_bond(DEMO, funded=True, handover=D, resume=N, seller_comp_paid=15_000_000,
+                      rate=12_000, replacement_rate=14_000, undelivered_units=300)  # fmt: skip
+    assert (out.buyer, out.seller, out.returned) == (15_600_000, 0, 9_400_000)
+    # Late resumption: 61 s is two started minutes; 10 minutes is capped at 5.
+    assert settle_bond(DEMO, funded=True, handover=N, resume=D, late_secs=61).seller == 2_000_000
+    assert settle_bond(DEMO, funded=True, handover=N, resume=D, late_secs=600).seller == 5_000_000
+    assert settle_bond(DEMO, funded=True, handover=N, resume=N, late_secs=600).returned == 25_000_000
+
+
+@pytest.mark.parametrize(
+    "other", [Cause.CONTROLLER_FAILURE, Cause.NETWORK_PARTITION, Cause.DELAYED_SUBMISSION, Cause.PENDING, Cause.NONE]
+)
+def test_only_provider_default_opens_a_claim(other):
+    out = settle_bond(DEMO, funded=True, handover=other, resume=other, seller_comp_paid=15_000_000,
+                      rate=12_000, replacement_rate=20_000, undelivered_units=1_000, late_secs=600)  # fmt: skip
+    assert (out.buyer, out.seller, out.returned) == (0, 0, 25_000_000)
+
+
+def test_unfunded_bond_pays_nothing():
+    D = Cause.PROVIDER_DEFAULT
+    out = settle_bond(DEMO, funded=False, handover=D, resume=D, seller_comp_paid=15_000_000, late_secs=600)
+    assert (out.buyer, out.seller, out.returned) == (0, 0, 0)
+    none = BondTerms(0, 0, 0, 0)
+    assert settle_bond(none, funded=True, handover=D, resume=D, seller_comp_paid=15_000_000).total == 0
+
+
+def test_bond_must_cover_both_caps():
+    with pytest.raises(TermsError):
+        settle_bond(
+            BondTerms(24_999_999, 20_000_000, 5_000_000, 1), funded=True, handover=Cause.NONE, resume=Cause.NONE
+        )
+
+
+amount = st.integers(0, 10**12)
+
+
+@given(amount, amount, amount, st.integers(0, 10**9), st.sampled_from(Cause), st.sampled_from(Cause), amount,
+       st.integers(0, 10**9), st.integers(0, 10**9), st.integers(0, 10**6), st.integers(0, 10**7))  # fmt: skip
+def test_bond_conservation_and_caps(
+    buyer_cap, seller_cap, slack, late_rate, handover, resume, comp, rate, repl, units, late
+):
+    terms = BondTerms(buyer_cap + seller_cap + slack, buyer_cap, seller_cap, late_rate)
+    out = settle_bond(terms, funded=True, handover=handover, resume=resume, seller_comp_paid=comp, rate=rate,
+                      replacement_rate=repl, undelivered_units=units, late_secs=late)  # fmt: skip
+    assert out.total == terms.bond and out.returned >= 0
+    assert out.buyer <= buyer_cap and out.seller <= seller_cap

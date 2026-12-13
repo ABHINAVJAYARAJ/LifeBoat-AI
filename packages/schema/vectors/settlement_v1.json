@@ -1,5 +1,5 @@
 {
-  "warning": "TEST-ONLY keys derived from published seeds. Proposed layouts; not frozen until Abhinav approves.",
+  "warning": "TEST-ONLY keys derived from published seeds. Receipt approved for G1; others proposed.",
   "generator": "python -m lifeboat_schema.vectors",
   "cases": [
     {

@@ -1,6 +1,6 @@
 # LifeBoat engineering roadmap
 
-Status: G0 (foundation) was authorised by Abhinav on 2026-12-13 and is delivered by the foundation pull request. G1 to G4 and the specialist assignments in section 4 are **proposed and not approved**. Nothing in this roadmap is evidence of a completed feature; evidence lives in `docs/evidence/`.
+Status: G0 (foundation) was authorised by Abhinav on 2026-12-13 and is delivered by the foundation pull request. G1 and the specialist assignments in section 4 were approved by Abhinav on 2026-12-13; G2 to G4 are proposed. Nothing in this roadmap is evidence of a completed feature; evidence lives in `docs/evidence/`.
 
 ## G0 foundation: what exists after this gate
 
@@ -100,9 +100,9 @@ flowchart TD
 
 Critical path: G0 → Compute worker and Blockchain escrow → G1 integration → abort paths → Devnet. Frontend and the multilateral spike are off the critical path. The receipt vectors and the approved settlement terms block both Compute and Blockchain, so they come first.
 
-## 4. Proposed specialist assignments (not approved)
+## 4. Specialist assignments (G1 approved)
 
-**The five specialist Bots stay idle until Abhinav approves these assignments.** One active session per Bot at a time. Each Bot branches from the merged foundation commit. Every handoff reports branch, commit, commands run, test output and known limitations.
+**Access to the five specialist Bots exists and all five are working on G1 in parallel.** Each opens its own pull request with test evidence, known limitations and integration instructions; nothing is merged without Abhinav. Shared-contract changes go through the Principal. If concurrency is restricted, Compute and Blockchain have priority. One active session per Bot at a time. Each Bot branches from the merged foundation commit. Every handoff reports branch, commit, commands run, test output and known limitations.
 
 | Bot | Branch | G1 deliverable | G2 to G4 deliverables | Depends on | Accepted when |
 |---|---|---|---|---|---|
@@ -112,17 +112,18 @@ Critical path: G0 → Compute worker and Blockchain escrow → G1 integration �
 | **Frontend Engineer** | `devin/frontend` | One-screen terminal on live snapshot and SSE: depth and inventory, ownership timeline, settlement waterfall, event tape, inspect drawer; fixtures labelled until wired | Abort and recovery states; bond and guarantee views; motion and accessibility polish | G0 event schema | T09, T10; no metric without a source |
 | **Assurance Engineer** | `devin/assurance` | Independent harness against the contracts; golden-vector cross-checks; conservation property tests; adversarial receipt and auth cases | Crash-at-every-state tests; benchmark suite against no-exchange, configured procurement, uninterrupted reference and greedy matching; severity reports per gate | G0 schemas; reviews every other branch | Signs each gate; P0/P1 findings block |
 
-Principal keeps `devin/foundation`: G0, shared interfaces, saga, integration at each gate, and the evidence manifests.
+Principal owns the shared interfaces, the control-plane saga, integration at each gate, and the evidence manifests.
 
 ## 5. Open items and risks
 
-- **Resource use.** Plan consumption has not been measured, so no budget is quoted. G0 ran in one Principal session; G1 would run five Bot sessions in parallel.
-- **Access to the five Bots** is not established.
+- **Resource use.** Plan consumption has not been measured, so no budget is quoted. G0 ran in one Principal session; G1 runs five Bot sessions in parallel on included plan usage; nothing extra is purchased.
 - **Second independent host.** None is confirmed. Without one, G2 is labelled single-host.
 - **Featherless API access** and its usage limits are unverified.
 - **Official Devnet USDC mint** is unverified. LBT test token is the default until it is.
 - **Solana and Anchor toolchain** are not installed on the foundation build machine and no version has been chosen. Rust 1.100, Node 24 and Python 3.10 were used for G0.
 - **Ed25519 strictness.** The Rust verifier uses strict verification; the Python and Node verifiers use OpenSSL. They agree on all golden vectors, which contain no non-canonical signatures. Blockchain must confirm the behaviour of Solana's Ed25519 instruction against the same vectors in G1.
-- **Fault attribution.** `PROVIDER_DEFAULT` is limited to steps that have a signed acknowledgement and a deadline. Degraded performance cannot be attributed.
-- **Open approvals.** Fee eligibility on resumption, timeouts and disputes (`docs/settlement-terms.md`); bond size, caps and premium (`docs/completion-guarantee.md`); freezing the wire layouts.
-- **SSE authentication.** The event stream requires a bearer header, which the browser `EventSource` API cannot send. Frontend must read the stream with `fetch`, or a short-lived stream token must be added.
+- **Fault attribution.** A missing acknowledgement alone never establishes provider default; provider default, controller failure, network partition and delayed submission are distinguished from signed evidence (`docs/completion-guarantee.md`). Degraded performance cannot be attributed.
+- **Cryptographic review.** The 302-byte receipt is approved for G1 interoperability subject to independent review (Assurance): strict signature validation, replay resistance, and safe lease-epoch transitions during failover.
+- **Open approvals.** The dispute rule (`docs/settlement-terms.md`); adding the late-resumption rate and minimum response time to the terms layout (`docs/completion-guarantee.md`); freezing the remaining wire layouts.
+- **Event-stream authentication.** The terminal reads the stream with `fetch` and an `Authorization` header, using a read-scoped UI token entered at runtime and never built into the bundle. The UI token cannot register providers, inject failures or create mandates. It is still one shared token, not per-user sessions.
+- **Worker onboarding.** Key possession and provider authorisation are verified; declared capacity, hardware ownership and tenant isolation are not (`docs/worker-protocol.md`).

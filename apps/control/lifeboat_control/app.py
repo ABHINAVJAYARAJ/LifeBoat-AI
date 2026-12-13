@@ -1,8 +1,8 @@
 """FastAPI control-plane skeleton (foundation gate).
 
 Implemented: health, authenticated run creation, snapshot, SSE with
-Last-Event-ID replay, worker registration and heartbeat with Ed25519
-verification. Everything else in CONTRACTS.md answers 501 until its owner
+Last-Event-ID replay, provider registration, provider-authorised worker
+registration and heartbeat with Ed25519 verification. Everything else in CONTRACTS.md answers 501 until its owner
 builds it; nothing here simulates a market, a worker or a chain.
 """
 
@@ -65,19 +65,29 @@ def _unix(moment: datetime) -> int:
     return int(moment.timestamp())
 
 
-def create_app(db_path: str | Path | None = None, api_token: str | None = None) -> FastAPI:
+def create_app(db_path: str | Path | None = None, api_token: str | None = None, ui_token: str | None = None) -> FastAPI:
     db_path = db_path or os.environ.get("LIFEBOAT_DB", "var/lifeboat.sqlite3")
     api_token = api_token or os.environ.get("LIFEBOAT_API_TOKEN")
     if not api_token or len(api_token) < 16:
         raise RuntimeError("LIFEBOAT_API_TOKEN must be set to at least 16 characters")
+    ui_token = ui_token or os.environ.get("LIFEBOAT_UI_TOKEN")
+    if ui_token is not None and (len(ui_token) < 16 or hmac.compare_digest(ui_token.encode(), api_token.encode())):
+        raise RuntimeError("LIFEBOAT_UI_TOKEN must be at least 16 characters and differ from LIFEBOAT_API_TOKEN")
     store = Store(db_path)
     app = FastAPI(title="LifeBoat control plane", version=__version__)
     app.state.store = store
 
-    def authed(authorization: str | None = Header(default=None)) -> None:
-        expected = f"Bearer {api_token}"
-        if not authorization or not hmac.compare_digest(authorization.encode(), expected.encode()):
+    def _bearer(authorization: str | None, *tokens: str | None) -> None:
+        given = (authorization or "").encode()
+        if not any(t and hmac.compare_digest(given, f"Bearer {t}".encode()) for t in tokens):
             raise HTTPException(403, "missing or invalid bearer token")
+
+    def admin(authorization: str | None = Header(default=None)) -> None:
+        _bearer(authorization, api_token)
+
+    def ui(authorization: str | None = Header(default=None)) -> None:
+        """Read runs and events and start a run. Accepts the UI token or the admin token."""
+        _bearer(authorization, api_token, ui_token)
 
     @app.get("/health", response_model=models.Health)
     def health():
@@ -89,7 +99,7 @@ def create_app(db_path: str | Path | None = None, api_token: str | None = None) 
             "settlement_mode": "simulated",
         }
 
-    @app.post("/runs", status_code=202, response_model=models.RunAccepted, dependencies=[Depends(authed)])
+    @app.post("/runs", status_code=202, response_model=models.RunAccepted, dependencies=[Depends(ui)])
     def create_run(body: models.RunCreate):
         request = body.model_dump(mode="json")
         try:
@@ -104,7 +114,7 @@ def create_app(db_path: str | Path | None = None, api_token: str | None = None) 
             "events_url": f"/runs/{run_id}/events",
         }
 
-    @app.get("/runs/{run_id}", response_model=models.RunSnapshot, dependencies=[Depends(authed)])
+    @app.get("/runs/{run_id}", response_model=models.RunSnapshot, dependencies=[Depends(ui)])
     def snapshot(run_id: str):
         try:
             run = store.get_run(run_id)
@@ -127,7 +137,7 @@ def create_app(db_path: str | Path | None = None, api_token: str | None = None) 
             "error": None,
         }
 
-    @app.get("/runs/{run_id}/events", dependencies=[Depends(authed)])
+    @app.get("/runs/{run_id}/events", dependencies=[Depends(ui)])
     async def events(run_id: str, last_event_id: str | None = Header(default=None)):
         try:
             await asyncio.to_thread(store.get_run, run_id)
@@ -165,8 +175,41 @@ def create_app(db_path: str | Path | None = None, api_token: str | None = None) 
             stream(), media_type="text/event-stream", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
         )
 
-    @app.post("/nodes/challenge", response_model=models.Challenge, dependencies=[Depends(authed)])
-    def challenge():
+    @app.post("/providers", status_code=201, response_model=models.Provider, dependencies=[Depends(admin)])
+    def register_provider(body: models.ProviderRegister):
+        try:
+            store.add_provider(str(body.provider_id), _hex_key(body.signer_id))
+        except Conflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return {"provider_id": body.provider_id, "signer_id": body.signer_id, "provenance": "CONFIGURED"}
+
+    def _enrolment_fields(grant: models.Enrolment) -> dict[str, str]:
+        """Verify a provider's enrolment grant and return its canonical fields."""
+        fields = {
+            "version": "1",
+            "provider_id": str(grant.provider_id),
+            "pool_id": str(grant.pool_id),
+            "worker_id": _hex_key(grant.worker_id),
+            "resource_class": RESOURCE_CLASS_CODE[grant.resource_class.value],
+            "capacity": str(grant.capacity),
+            "not_before": str(_unix(grant.not_before)),
+            "expires_at": str(_unix(grant.expires_at)),
+            "signer_id": _hex_key(grant.signer_id),
+        }
+        registered = store.provider_key(str(grant.provider_id))
+        if registered is None or not hmac.compare_digest(registered, fields["signer_id"]):
+            raise HTTPException(403, "enrolment is not signed by this provider's registered key")
+        if not wire.verify("enrolment", fields, _hex_sig(grant.signature)):
+            raise HTTPException(403, "enrolment signature invalid")
+        now = int(time.time())
+        if not _unix(grant.not_before) <= now < _unix(grant.expires_at):
+            raise HTTPException(403, "enrolment is not valid at this time")
+        return fields
+
+    @app.post("/nodes/challenge", response_model=models.Challenge)
+    def challenge(body: models.Enrolment):
+        """Issue a one-time challenge to the holder of a valid provider enrolment grant."""
+        _enrolment_fields(body)
         value = secrets.token_bytes(32).hex()
         expires = int(time.time()) + CHALLENGE_TTL_SECS
         store.add_challenge(value, expires)
@@ -174,12 +217,18 @@ def create_app(db_path: str | Path | None = None, api_token: str | None = None) 
 
     @app.post("/nodes/register", status_code=201, response_model=models.Worker)
     def register(body: models.NodeRegister):
+        grant = body.enrolment
+        enrolment = _enrolment_fields(grant)
         signer = _hex_key(body.signer_id)
+        if signer != enrolment["worker_id"]:
+            raise HTTPException(403, "enrolment was issued for a different worker key")
         fields = {
             "version": "1",
-            "provider_id": str(body.provider_id),
-            "pool_id": str(body.pool_id),
-            "resource_class": RESOURCE_CLASS_CODE[body.resource_class.value],
+            "provider_id": enrolment["provider_id"],
+            "pool_id": enrolment["pool_id"],
+            "resource_class": enrolment["resource_class"],
+            "capacity": enrolment["capacity"],
+            "enrolment_sha256": wire.digest("enrolment", enrolment),
             "challenge": body.challenge,
             "issued_at": str(_unix(body.issued_at)),
             "signer_id": signer,
@@ -195,10 +244,10 @@ def create_app(db_path: str | Path | None = None, api_token: str | None = None) 
                 now,
                 {
                     "worker_id": signer,
-                    "provider_id": str(body.provider_id),
-                    "pool_id": str(body.pool_id),
-                    "resource_class": body.resource_class.value,
-                    "capacity": body.capacity,
+                    "provider_id": enrolment["provider_id"],
+                    "pool_id": enrolment["pool_id"],
+                    "resource_class": grant.resource_class.value,
+                    "capacity": grant.capacity,
                 },
             )
         except Conflict as exc:
@@ -244,7 +293,8 @@ def create_app(db_path: str | Path | None = None, api_token: str | None = None) 
             "slot_id": row["slot_id"],
             "lease_epoch": row["lease_epoch"],
             "heartbeat_sequence": row["heartbeat_sequence"],
-            "provenance": "MEASURED",
+            # Declared by the provider's grant; nothing here is measured hardware.
+            "provenance": "CONFIGURED",
         }
 
     def _status(last_seen_at: str | None) -> str:
@@ -265,7 +315,7 @@ def create_app(db_path: str | Path | None = None, api_token: str | None = None) 
             _not_implemented(owner),
             methods=[method],
             status_code=501,
-            dependencies=[Depends(authed)],
+            dependencies=[Depends(admin if method == "POST" else ui)],
             name=f"{method} {path}",
             responses={501: {"description": "Not implemented in the foundation gate"}},
         )

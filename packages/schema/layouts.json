@@ -1,6 +1,6 @@
 {
   "layout_version": 1,
-  "notes": "Canonical signed-byte layouts. A message is its ASCII domain tag followed by the fields in order, with no padding, length prefixes or separators. Integers are little-endian. uuid = 16 RFC 4122 bytes; bytes32 and pubkey = 32 raw bytes. Proposed until Abhinav freezes them.",
+  "notes": "Canonical signed-byte layouts. A message is its ASCII domain tag followed by the fields in order, with no padding, length prefixes or separators. Integers are little-endian. uuid = 16 RFC 4122 bytes; bytes32 and pubkey = 32 raw bytes. The receipt layout is approved for G1 interoperability subject to independent cryptographic review; the others are proposed until Abhinav freezes them.",
   "messages": {
     "terms": {
       "domain_tag": "LIFEBOAT_TERMS_V1",
@@ -104,6 +104,8 @@
         ["provider_id", "uuid"],
         ["pool_id", "uuid"],
         ["resource_class", "u8", {"allowed": [1, 2]}],
+        ["capacity", "u32"],
+        ["enrolment_sha256", "bytes32"],
         ["challenge", "bytes32"],
         ["issued_at", "i64"],
         ["signer_id", "pubkey"]
@@ -120,6 +122,40 @@
         ["sequence", "u64"],
         ["sent_at", "i64"],
         ["telemetry_sha256", "bytes32"],
+        ["signer_id", "pubkey"]
+      ]
+    },
+    "enrolment": {
+      "domain_tag": "LIFEBOAT_ENROLMENT_V1",
+      "signed": true,
+      "signer_field": "signer_id",
+      "fields": [
+        ["version", "u16", {"allowed": [1]}],
+        ["provider_id", "uuid"],
+        ["pool_id", "uuid"],
+        ["worker_id", "pubkey"],
+        ["resource_class", "u8", {"allowed": [1, 2]}],
+        ["capacity", "u32"],
+        ["not_before", "i64"],
+        ["expires_at", "i64"],
+        ["signer_id", "pubkey"]
+      ]
+    },
+    "command": {
+      "domain_tag": "LIFEBOAT_COMMAND_V1",
+      "signed": true,
+      "signer_field": "signer_id",
+      "fields": [
+        ["version", "u16", {"allowed": [1]}],
+        ["network_id", "u8", {"allowed": [0, 1]}],
+        ["kind", "u8", {"allowed": [1, 2, 3, 4, 5]}],
+        ["agreement_id", "uuid"],
+        ["terms_hash", "bytes32"],
+        ["slot_id", "uuid"],
+        ["lease_epoch", "u64"],
+        ["command_id", "uuid"],
+        ["issued_at", "i64"],
+        ["respond_by", "i64"],
         ["signer_id", "pubkey"]
       ]
     }
