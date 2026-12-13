@@ -7,7 +7,9 @@ key only; it says nothing about hardware, capacity or provider authority.
 
 from __future__ import annotations
 
+import getpass
 import os
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -32,11 +34,15 @@ class Identity:
 
 
 def load_or_create(path: str | Path) -> Identity:
-    """Load the key at `path`, creating it with mode 0600 if absent. Refuses group/world-readable keys."""
+    """Load the key at `path`, creating it owner-only if absent (mode 0600; on Windows an owner-only ACL).
+
+    Refuses group/world-readable keys where POSIX modes exist.
+    """
     path = Path(path)
     if path.exists():
         mode = path.stat().st_mode & 0o777
-        if mode & 0o077:
+        # Windows reports 0o666 for every writable file; access there is the ACL set at creation.
+        if os.name != "nt" and mode & 0o077:
             raise PermissionError(f"{path} is accessible by other users (mode {oct(mode)})")
         seed = path.read_bytes()
         if len(seed) != 32:
@@ -50,4 +56,10 @@ def load_or_create(path: str | Path) -> Identity:
         os.fsync(fd)
     finally:
         os.close(fd)
+    if os.name == "nt":
+        subprocess.run(
+            ["icacls", str(path), "/inheritance:r", "/grant:r", f"{getpass.getuser()}:F"],
+            check=True,
+            capture_output=True,
+        )
     return Identity(Ed25519PrivateKey.from_private_bytes(seed))
