@@ -117,10 +117,10 @@ class Verifier:
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         db = self._connect()
         try:
-            db.executescript(SCHEMA)
             columns = {r["name"] for r in db.execute("PRAGMA table_info(accepted)")}
-            if "status" not in columns:
+            if columns and "status" not in columns:
                 raise ValueError("ledger predates posted/void receipt tracking; start a fresh ledger")
+            db.executescript(SCHEMA)
             db.execute(
                 "INSERT OR IGNORE INTO agreements (agreement_id, terms_hash) VALUES (?,?)",
                 (self.agreement_id, self.terms_hash),

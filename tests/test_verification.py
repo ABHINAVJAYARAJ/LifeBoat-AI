@@ -415,3 +415,17 @@ def test_receipts_post_in_sequence_order(tmp_path, inputs, honest):
     v.mark_posted(ds[0].receipt)
     v.mark_posted(ds[1].receipt)
     assert v.posted_cumulative() == 2
+
+
+def test_ledger_without_receipt_status_is_refused(tmp_path, inputs):
+    import sqlite3
+
+    terms = terms_now()
+    db = sqlite3.connect(tmp_path / "old.sqlite3")
+    db.execute(
+        "CREATE TABLE accepted (agreement_id TEXT NOT NULL, job_id TEXT NOT NULL, PRIMARY KEY (agreement_id, job_id))"
+    )
+    db.commit()
+    db.close()
+    with pytest.raises(ValueError, match="fresh ledger"):
+        Verifier(tmp_path / "old.sqlite3", VERIFIER_KEY, terms, vrisk.RiskInputs(*inputs))
