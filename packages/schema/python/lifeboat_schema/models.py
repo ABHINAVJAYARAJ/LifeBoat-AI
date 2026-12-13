@@ -260,7 +260,7 @@ class RunAccepted(Model):
 
 
 class ReadTokenRequest(Model):
-    ttl_secs: Annotated[int, Field(strict=True, ge=60, le=3600)] = 900
+    ttl_secs: Annotated[int, Field(strict=True, ge=60, le=300)] = 300
 
 
 class ReadToken(Model):

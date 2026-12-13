@@ -933,8 +933,8 @@
         "additionalProperties": false,
         "properties": {
           "ttl_secs": {
-            "default": 900,
-            "maximum": 3600.0,
+            "default": 300,
+            "maximum": 300.0,
             "minimum": 60.0,
             "title": "Ttl Secs",
             "type": "integer"

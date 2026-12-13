@@ -35,7 +35,7 @@ HEARTBEAT_STALE_SECS = 6
 SSE_POLL_SECS = 0.2
 SSE_KEEPALIVE_SECS = 15
 READ_TOKEN_PREFIX = "lbr1"
-READ_TOKEN_TTL_SECS = 900
+READ_TOKEN_TTL_SECS = 300
 RESOURCE_CLASS_CODE = {"cpu": "1", "gpu": "2"}
 NIL_UUID = "00000000-0000-0000-0000-000000000000"
 NOT_IN_FOUNDATION = {
@@ -108,9 +108,10 @@ def create_app(db_path: str | Path | None = None, api_token: str | None = None, 
         """Read runs and events and start a run. Accepts the UI token or the admin token."""
         _bearer(request, api_token, ui_token)
 
-    # Read tokens are not stored: each is an HMAC over its run and expiry under a key derived
-    # from the admin token, so changing the admin token revokes every one of them.
-    read_key = hmac.new(api_token.encode(), b"LIFEBOAT_READ_TOKEN_V1", hashlib.sha256).digest()
+    # Read tokens are not stored: each is an HMAC over its run and expiry under a random key held
+    # only by this process, so a token says nothing about the admin token and restarting the
+    # controller revokes every one of them.
+    read_key = secrets.token_bytes(32)
 
     def _read_token(run_id: str, expires_at: int) -> str:
         scope = f"{READ_TOKEN_PREFIX}.{run_id}.{expires_at}"
@@ -259,9 +260,9 @@ def create_app(db_path: str | Path | None = None, api_token: str | None = None, 
             seq = cursor
             idle = 0.0
             while True:
+                batch = await asyncio.to_thread(store.events_after, run_id, seq)
                 if token_expires_at is not None and time.time() >= token_expires_at:
                     return  # the read token expired: the reader reconnects with a new one and Last-Event-ID
-                batch = await asyncio.to_thread(store.events_after, run_id, seq)
                 for event in batch:
                     seq = event["seq"]
                     data = json.dumps(event, separators=(",", ":"))
