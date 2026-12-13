@@ -20,7 +20,6 @@ import pytest
 from lifeboat_schema import vectors, wire
 from lifeboat_schema.collateral import Cause, StepEvidence, attribute
 
-from .conftest import finding
 from .slashing_rules import BondStep, Rejected, Verdict, overlap
 
 FIELDS = vectors.base_fields()
