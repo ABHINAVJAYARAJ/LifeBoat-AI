@@ -60,6 +60,7 @@ class DeterministicFallback:
 class NegotiationResult:
     mode: str
     proposal: Proposal | None
+    signed_tier: SignedTier | None = None
 
 
 def negotiate(
@@ -138,11 +139,14 @@ def negotiate(
         verify(tier)
         return selected
 
+    def finish(proposal: Proposal | None) -> NegotiationResult:
+        return NegotiationResult(label, proposal, approved[proposal.terms_hash][1] if proposal is not None else None)
+
     opening = reply(buyer_agent, Round("buyer_open", choices))
     if opening is None:
         return NegotiationResult(label, None)
     counter = reply(seller_agent, Round("seller_reply", choices, opening))
     if counter is None or counter == opening:
-        return NegotiationResult(label, counter)
+        return finish(counter)
     final = reply(buyer_agent, Round("buyer_reply", choices, counter))
-    return NegotiationResult(label, final if final == counter else None)
+    return finish(final if final == counter else None)

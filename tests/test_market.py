@@ -482,6 +482,26 @@ def test_fallback_splits_signed_bargaining_interval_without_reserving(book):
     assert market.reserve_flex(selected, **reserve_args)
 
 
+def test_negotiation_returns_approved_package_when_terms_hash_is_shared(book):
+    market, tiers, args, _ = negotiation_tiers(book)
+    _, current, future, *_ = book
+    rejected, rejected_args = draft(150, current, future, max_escrow=49_999_999)
+    rejected_tier = SignedTier(rejected, rejected_args["mandate"], rejected_args["seller_policy"])
+    assert rejected.terms_hash == tiers[2].agreement.terms_hash
+    packages = [rejected_tier, *tiers]
+    result = negotiate(market, packages, **args, clock=lambda: NOW)
+    assert result.proposal.terms_hash == rejected.terms_hash
+    package = result.signed_tier
+    assert package == tiers[2]
+    assert market.reserve_flex(
+        package.agreement,
+        **args,
+        mandate=package.buyer_mandate,
+        seller_policy=package.seller_policy,
+        now=NOW,
+    )
+
+
 @pytest.mark.parametrize("limits", [{"min_net": 18_000_001}, {"max_escrow": 49_999_999}])
 def test_fallback_declines_without_feasible_signed_surplus(book, limits):
     market, tiers, args, _ = negotiation_tiers(book, **limits)
