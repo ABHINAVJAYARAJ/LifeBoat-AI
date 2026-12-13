@@ -36,12 +36,13 @@ class Market:
         program_id: str,
         mint: str,
         verifier_id: str,
+        controller_id: str,
         collateral: CollateralPolicy = DEFAULT_COLLATERAL,
     ):
         self.path = Path(db_path)
         self.keys = dict(keys)
         self.slots = dict(slots)
-        self.context = (0, program_id, mint, verifier_id)
+        self.context = (0, program_id, mint, verifier_id, controller_id)
         self.collateral = collateral
         with closing(self._connect()) as db, db:
             db.executescript("""
@@ -380,7 +381,7 @@ class Market:
         funds.validate()
         self.collateral.validate_terms(t)
         if (
-            (t.network_id, t.program_id, t.mint, t.verifier_id) != self.context
+            (t.network_id, t.program_id, t.mint, t.verifier_id, t.controller_id) != self.context
             or (t.buyer_id, t.seller_id) != (buyer.tenant_id, seller.tenant_id)
             or (t.buyer_workload_sha256, t.seller_workload_sha256) != (workload_hash(buyer), workload_hash(seller))
             or funds.escrow > int(buyer.max_spend_base_units)

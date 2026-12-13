@@ -77,7 +77,7 @@ def terms_fields(terms: models.Terms) -> dict[str, str]:
     for name, value in terms:
         if isinstance(value, datetime):
             out[name] = str(_unix(value))
-        elif name in ("program_id", "mint", "verifier_id"):
+        elif name in ("program_id", "mint", "verifier_id", "controller_id"):
             out[name] = _key(value)
         else:
             out[name] = str(value)

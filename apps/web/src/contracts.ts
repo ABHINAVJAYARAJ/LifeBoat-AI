@@ -34,7 +34,7 @@ export interface Agreement {
     fee_rate_base_units: string; fee_cap_base_units: string; bond_base_units: string;
     buyer_claim_cap_base_units: string; seller_claim_cap_base_units: string;
     current_slot_id: string; future_slot_id: string; buyer_id: string; seller_id: string;
-    resume_deadline: string; mint: string;
+    resume_deadline: string; mint: string; verifier_id: string; controller_id: string;
     [key: string]: unknown;
   };
 }

@@ -6,7 +6,7 @@ from lifeboat_schema import vectors, wire
 
 DOC = json.loads((vectors.VECTORS_DIR / "wire_v1.json").read_text())
 EXPECTED_LENGTHS = {
-    "terms": 412,
+    "terms": 444,
     "receipt": 302,
     "consent": 127,
     "ack": 180,

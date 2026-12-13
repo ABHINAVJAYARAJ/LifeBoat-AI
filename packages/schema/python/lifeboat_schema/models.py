@@ -107,6 +107,7 @@ class Terms(Model):
     future_slot_epoch: Count
     mint: PubkeyB58
     verifier_id: PubkeyB58
+    controller_id: PubkeyB58
     buyer_workload_sha256: Sha256Hex
     seller_workload_sha256: Sha256Hex
     escrow_base_units: BaseUnits
