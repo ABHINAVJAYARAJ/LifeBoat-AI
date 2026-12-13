@@ -87,28 +87,29 @@ With a donor chain the first participant's old slot is released. Clearing maximi
 the number of matched participants, and breaks ties by sorted IDs. An exact bitmask search is exponential in
 the number of participant/donor slots (hard cap 18); it is not a production solver.
 
-Run `.venv/bin/python -m tests.exchange_benchmark` for identical seeded directed graphs across greedy bilateral,
-exact bilateral and exact length-2/3 cycling. It excludes donor chains to isolate the effect of allowing
-three-way cycles. A matched participant is one reassigned reservation; welfare is in arbitrary synthetic units.
+The [seeded benchmark and reproduction command](../../../../docs/evidence/exchange-benchmark.md) compare
+exact bilateral, greedy length-2/3 cycles and exact length-2/3 cycles on identical inputs. There are 24
+inventories per model/size/flexibility group, 648 total (inventory seed 5713; paired bootstrap seed 8721).
+The benchmark excludes donor chains to isolate the effect of three-way cycles. A match is one reassigned
+reservation; welfare is in arbitrary synthetic units. Full per-group means, 95% confidence intervals,
+win/tie/loss counts and p50/p95 are in the [measured tables](../../../../docs/evidence/exchange-benchmark-results.md).
 
-Local result, 24 inventories per row (216 total). Triples are greedy bilateral / exact bilateral / exact cycles.
-Positive/negative trades sum the per-trial differences in reassigned reservations versus exact bilateral.
+| Compatibility model (216 inventories each) | Exact cycles vs. exact bilateral: objective W/T/L | Volume W/T/L | Net extra matches | Objective W/T/L vs. greedy cycles |
+|---|---:|---:|---:|---:|
+| Independent directed edges | 169/47/0 | 97/115/4 | +250 | 128/88/0 |
+| Fully mutual compatibility | 108/108/0 | 6/194/16 | −10 | 156/60/0 |
+| Mixed resource class, region and start deadline | 83/133/0 | 70/137/9 | +99 | 28/188/0 |
 
-| Slots | Edge probability | Matched | Welfare | Extra trades (+/−) | Median/p95 ms |
-|---:|---:|:---|:---|:---|:---|
-| 8 | .12 | 12 / 12 / 25 | 706 / 706 / 1424 | +13 / 0 | .018/.028 · .020/.046 · .022/.076 |
-| 8 | .40 | 114 / 116 / 137 | 6895 / 6996 / 8622 | +23 / −2 | .060/.118 · .069/.137 · .097/.198 |
-| 8 | .75 | 162 / 188 / 191 | 10806 / 11785 / 13579 | +4 / −1 | .251/.365 · .298/.380 · .556/.689 |
-| 12 | .12 | 48 / 48 / 66 | 2466 / 2466 / 3595 | +18 / 0 | .033/.052 · .040/.072 · .041/.132 |
-| 12 | .40 | 196 / 206 / 256 | 11750 / 12023 / 16058 | +50 / 0 | .197/.306 · .260/.395 · .418/1.181 |
-| 12 | .75 | 252 / 288 / 287 | 18362 / 20031 / 22515 | 0 / −1 | 1.023/1.325 · 1.459/1.911 · 4.996/6.607 |
-| 16 | .12 | 76 / 76 / 133 | 3943 / 3943 / 6995 | +57 / 0 | .071/.111 · .079/.118 · .087/.177 |
-| 16 | .40 | 276 / 318 / 372 | 18083 / 19289 / 25456 | +55 / −1 | .661/.909 · .895/1.333 · 5.022/12.052 |
-| 16 | .75 | 350 / 382 / 384 | 26341 / 28233 / 31723 | +2 / 0 | 3.352/4.588 · 7.382/13.014 · 75.033/94.651 |
+The one-way model makes bilateral compatibility rare: at the tight setting, only 1.6% of possible
+directed edges were present with a reverse edge, versus 11.6% in the mutual control. The mutual case
+did not gain volume overall; higher-welfare three-way cycles can displace two bilateral swaps.
+In the loose 16-slot mutual group, both exact matchers reassigned all 16 reservations in every inventory.
+Exact cycles gained 91.50 synthetic welfare units per inventory (paired 95% CI [80.29, 103.29]),
+but p95 rose from 8.137 ms to 97.195 ms.
 
-Cycles increased volume in 91 trials, left it unchanged in 120 and lowered it in 5 because the objective
-prioritizes welfare. The dense 12-slot group matched fewer reservations overall, and in the dense 16-slot group
-the p95 search cost rose from 13.014 ms to 94.651 ms for two more matches across all 24 trials.
-No evidence of actual customer demand, financial gains, or safe cross-provider execution. No changes to slot
-locks, signing, collateral or the saga; a production exchange needs per-leg verification, atomic hold acquisition
-and a failure/reconciliation protocol for partially executed trades.
+The loose 16-slot mixed group gained 1.29 matches per inventory versus exact bilateral (paired 95% CI
+[0.92, 1.67]); p95 rose from 0.255 ms to 1.693 ms (greedy cycles: 0.678 ms). In the tight 16-slot mixed group,
+greedy and exact cycles tied on the objective in all 24 inventories. These simulated mixes are not
+calibrated to actual providers, prices or customer demand. The matcher still cannot safely execute a
+cross-provider exchange: production use needs per-leg verification, atomic hold acquisition and a
+reconciliation protocol for partially executed trades.
