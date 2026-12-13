@@ -172,26 +172,35 @@ def answer_reject_reason(answer: Answer, *, command: Mapping[str, str], provider
 
 
 def reachable_at(
-    messages: Sequence[Answer], *, terms: Mapping[str, str], provider_key_id: str, since: int
+    messages: Sequence[Answer],
+    *,
+    terms: Mapping[str, str],
+    provider_key_id: str,
+    since: int,
+    until: int,
+    command_id: str | None = None,
 ) -> int | None:
-    """Earliest time, not before `since`, at which a provider-signed message for this agreement was received.
+    """Earliest receipt of a provider-signed message that shows the provider was reachable in `since..until`.
 
     Only an acknowledgement signed by the provider's registered key in the provider role, naming
-    this network, agreement and terms and dated no later than its receipt, shows the provider was
-    reachable. A worker heartbeat or an unsigned observation does not.
+    this network, agreement and terms, and both signed and received within `since..until`
+    (`since <= occurred_at <= received_at <= until`) counts. A message signed before `since`
+    proves nothing about that period however late it is submitted: anyone holding it can replay
+    it. A message naming `command_id` is an answer to that command, judged by the answer rule,
+    never proof of reachability. A worker heartbeat or an unsigned observation does not count.
     """
     terms_hash = wire.digest("terms", terms)
     times = [
         m.received_at
         for m in messages
-        if m.received_at >= since
-        and m.fields.get("signer_id") == provider_key_id
+        if m.fields.get("signer_id") == provider_key_id
         and m.fields.get("role") == PROVIDER_ROLE
         and wire.verify("ack", m.fields, m.signature_hex)
         and m.fields["network_id"] == terms["network_id"]
         and m.fields["agreement_id"] == terms["agreement_id"]
         and m.fields["terms_hash"] == terms_hash
-        and int(m.fields["occurred_at"]) <= m.received_at
+        and (command_id is None or m.fields["command_id"] != command_id)
+        and since <= int(m.fields["occurred_at"]) <= m.received_at <= until
     ]
     return min(times, default=None)
 
@@ -242,7 +251,14 @@ def step_evidence(
         ):
             occurred, received = int(answer.fields["occurred_at"]), answer.received_at
         if published_at is not None:
-            seen = reachable_at(provider_messages, terms=terms, provider_key_id=provider_key_id, since=published_at)
+            seen = reachable_at(
+                provider_messages,
+                terms=terms,
+                provider_key_id=provider_key_id,
+                since=published_at,
+                until=int(command["respond_by"]) + int(terms["dispute_window_secs"]),
+                command_id=command["command_id"],
+            )
     return StepEvidence(
         int(command["respond_by"]),
         command_signed_at=int(command["issued_at"]),
