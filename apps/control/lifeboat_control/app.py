@@ -19,7 +19,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from lifeboat_schema import SCHEMA_VERSION, models, wire
@@ -82,17 +82,18 @@ def create_app(db_path: str | Path | None = None, api_token: str | None = None, 
     app = FastAPI(title="LifeBoat control plane", version=__version__)
     app.state.store = store
 
-    def _bearer(credentials: HTTPAuthorizationCredentials | None, *tokens: str | None) -> None:
-        given = (credentials.credentials if credentials else "").encode()
-        if not given or not any(t and hmac.compare_digest(given, t.encode()) for t in tokens):
+    def _bearer(request: Request, *tokens: str | None) -> None:
+        """Exactly `Bearer <token>`: the scheme's case and any extra whitespace are not forgiven."""
+        given = request.headers.get("authorization", "").encode()
+        if not any(t and hmac.compare_digest(given, f"Bearer {t}".encode()) for t in tokens):
             raise HTTPException(403, "missing or invalid bearer token")
 
-    def admin(credentials: HTTPAuthorizationCredentials | None = BEARER) -> None:
-        _bearer(credentials, api_token)
+    def admin(request: Request, _: HTTPAuthorizationCredentials | None = BEARER) -> None:
+        _bearer(request, api_token)
 
-    def ui(credentials: HTTPAuthorizationCredentials | None = BEARER) -> None:
+    def ui(request: Request, _: HTTPAuthorizationCredentials | None = BEARER) -> None:
         """Read runs and events and start a run. Accepts the UI token or the admin token."""
-        _bearer(credentials, api_token, ui_token)
+        _bearer(request, api_token, ui_token)
 
     @app.get("/health", response_model=models.Health)
     def health():

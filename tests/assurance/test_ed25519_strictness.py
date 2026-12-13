@@ -51,10 +51,14 @@ def cases() -> dict[str, tuple[dict[str, str], bytes, bool]]:
     """name -> (fields, signature, whether a strict RFC 8032 verifier accepts)."""
     fields, signature = honest()
     s = int.from_bytes(signature[32:], "little")
+    # A permissive verifier accepts this signature for about half of all messages; find one if it does.
     order_two = next(
-        f
-        for f in (heartbeat_fields(ORDER_TWO, n) for n in range(1, 64))
-        if wire.verify("heartbeat", f, KEYLESS_SIGNATURE.hex())
+        (
+            f
+            for f in (heartbeat_fields(ORDER_TWO, n) for n in range(1, 64))
+            if wire.verify("heartbeat", f, KEYLESS_SIGNATURE.hex())
+        ),
+        heartbeat_fields(ORDER_TWO, 1),
     )
     return {
         "honest": (fields, signature, True),

@@ -121,8 +121,7 @@ def test_bond_is_conserved_and_only_default_pays():
     terms = BondTerms(bond=25_000_000, buyer_cap=20_000_000, seller_cap=5_000_000, late_rate=1_000_000)
     for handover, resume in product(Cause, Cause):
         for late in (0, 1, 60, 61, 10_000):
-            s = settle_bond(
-                terms,
+            facts = dict(
                 funded=True,
                 handover=handover,
                 resume=resume,
@@ -132,6 +131,11 @@ def test_bond_is_conserved_and_only_default_pays():
                 undelivered_units=1_000,
                 late_secs=late,
             )
+            if Cause.PENDING in (handover, resume):  # ASR-15: nothing settles while a window is open
+                with pytest.raises(TermsError):
+                    settle_bond(terms, **facts)
+                continue
+            s = settle_bond(terms, **facts)
             assert s.total == terms.bond and min(s.buyer, s.seller, s.returned) >= 0
             assert s.buyer <= terms.buyer_cap and s.seller <= terms.seller_cap
             assert (s.buyer > 0) == (handover is Cause.PROVIDER_DEFAULT)
