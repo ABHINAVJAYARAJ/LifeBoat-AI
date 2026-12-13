@@ -925,6 +925,94 @@ def test_signed_option_a_commands_slashing_disputed_and_duplicate_claims(book):
         )
 
 
+def test_project_settlement_rejects_misplaced_verified_step_evidence(book):
+    """ASR20-03: VerifiedStep kind, slot, epoch, and terms_hash must match its parameter position."""
+    _, current, future, *_ = book
+    t = draft(132, current, future, bonded=True)[0].terms
+    other = draft(133, current, future, bonded=True)[0].terms
+    funded = dict(funded_bond=25_000_000, verified_funding_terms_hash=terms_hash(t))
+    handover, resume = (int(seconds(deadline)) for deadline in (t.handover_deadline, t.resume_deadline))
+    closes = resume + t.dispute_window_secs
+    h_cmd3, h_sig3 = _signed_command(
+        t, step="handover", kind="3", command_id=UUID(int=5101), issued_at=handover - 5, respond_by=handover
+    )
+    h_cmd4, h_sig4 = _signed_command(
+        t, step="handover", kind="4", command_id=UUID(int=5102), issued_at=handover - 5, respond_by=handover
+    )
+    r_cmd, r_sig = _signed_command(
+        t, step="resume", kind="5", command_id=UUID(int=5103), issued_at=resume - 5, respond_by=resume
+    )
+    other_h_cmd, other_h_sig = _signed_command(
+        other,
+        step="handover",
+        kind="3",
+        command_id=UUID(int=5104),
+        issued_at=handover - 5,
+        respond_by=handover,
+    )
+    reach_h = (_signed_ack(r_cmd, occurred_at=handover, received_at=handover),)
+    h3 = verified_step_evidence(
+        t,
+        step="handover",
+        kind="3",
+        command=h_cmd3,
+        command_signature_hex=h_sig3,
+        published_at=handover - 5,
+        provider_key=KEY,
+        provider_messages=reach_h,
+    )
+    h4 = verified_step_evidence(
+        t,
+        step="handover",
+        kind="4",
+        command=h_cmd4,
+        command_signature_hex=h_sig4,
+        published_at=handover - 5,
+        provider_key=KEY,
+        provider_messages=reach_h,
+    )
+    r5 = verified_step_evidence(
+        t,
+        step="resume",
+        kind="5",
+        command=r_cmd,
+        command_signature_hex=r_sig,
+        published_at=resume - 5,
+        answer=_signed_ack(r_cmd, occurred_at=resume, received_at=resume),
+        provider_key=KEY,
+    )
+    other_h = verified_step_evidence(
+        other,
+        step="handover",
+        kind="3",
+        command=other_h_cmd,
+        command_signature_hex=other_h_sig,
+        published_at=handover - 5,
+        provider_key=KEY,
+    )
+    bad_pairs = (
+        (h3, h4, "resume evidence command does not match signed resume step"),
+        (None, h4, "resume evidence command does not match signed resume step"),
+        (h3, h3, "resume evidence command does not match signed resume step"),
+        (r5, None, "handover evidence command does not match signed handover step"),
+        (r5, r5, "handover evidence command does not match signed handover step"),
+        (other_h, r5, "handover evidence command does not match signed handover step"),
+    )
+    for handover_ev, resume_ev, msg in bad_pairs:
+        with pytest.raises(MarketError, match=msg):
+            project_settlement(
+                t,
+                accepted=0,
+                interrupted=True,
+                verified_resumed_at=t.resume_deadline + timedelta(hours=3),
+                handover_evidence=handover_ev,
+                resume_evidence=resume_ev,
+                now=closes + 1,
+                claimed=frozenset(),
+                **funded,
+            )
+
+
 def negotiation_tiers(book, **limits):
     market, current, future, *_ = book
     drafts = [
