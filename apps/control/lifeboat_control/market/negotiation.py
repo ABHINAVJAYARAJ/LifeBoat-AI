@@ -105,13 +105,25 @@ def negotiate(
     seller_agent: Negotiator | None = None,
 ) -> NegotiationResult:
     """Allow one counter; no agent signs, reserves capacity or changes an approved term."""
-    label = FALLBACK_LABEL if buyer_agent is None and seller_agent is None else "NOT LIVE / custom negotiator"
+    default_agents = buyer_agent is None and seller_agent is None
     buyer_agent = DeterministicFallback() if buyer_agent is None else buyer_agent
     seller_agent = DeterministicFallback() if seller_agent is None else seller_agent
+
+    def current_label() -> str:
+        if default_agents:
+            return FALLBACK_LABEL
+        labels = [getattr(agent, "mode_label", None) for agent in (buyer_agent, seller_agent)]
+        for item in labels:
+            if isinstance(item, str) and item.startswith("NOT LIVE"):
+                return item
+        if all(isinstance(item, str) and item.startswith("LIVE /") for item in labels):
+            return labels[0]
+        return "NOT LIVE / custom negotiator"
+
     if len(tiers) > MAX_TIERS:
         raise MarketError("too many negotiation tiers")
     if not tiers:
-        return NegotiationResult(label, None)
+        return NegotiationResult(current_label(), None)
     buyer, seller = buyer.model_copy(deep=True), seller.model_copy(deep=True)
     nonprice_terms = tiers[0].agreement.terms.model_dump(exclude={"seller_comp_base_units"})
     run = tiers[0].agreement.run_id
@@ -152,7 +164,7 @@ def negotiate(
             approved[proposal.terms_hash] = proposal, tier
     choices = tuple(sorted((p for p, _ in approved.values()), key=lambda p: (p.seller_compensation, p.terms_hash)))
     if not choices:
-        return NegotiationResult(label, None, rejections=tuple(sorted(rejections)))
+        return NegotiationResult(current_label(), None, rejections=tuple(sorted(rejections)))
 
     def reply(agent: Negotiator, round_: Round) -> Proposal | None:
         proposal = agent.propose(round_)
@@ -186,7 +198,7 @@ def negotiate(
                 future_offer_id=future_offer_id,
                 clock=clock,
             )
-        return NegotiationResult(label, proposal, tier, tuple(sorted(rejections)))
+        return NegotiationResult(current_label(), proposal, tier, tuple(sorted(rejections)))
 
     opening = reply(buyer_agent, Round("buyer_open", choices))
     if opening is None:
