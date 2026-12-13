@@ -37,9 +37,11 @@ class StepEvidence:
     respond_by: the deadline inside the signed command.
     ack_occurred_at: time inside the provider's signed acknowledgement, or None.
     ack_submitted_at: chain time at which the acknowledgement landed, or None.
-    provider_seen_at: time inside any provider-signed message (heartbeat or
-        acknowledgement of another step) submitted for this agreement, or None.
-        It counts as proof the provider was reachable only when it falls
+    provider_seen_at: time inside a message signed by the provider's registered
+        key (an acknowledgement of another step) submitted for this agreement,
+        or None. A worker heartbeat does not qualify: it shows a worker reached
+        the controller, not that the provider could read the chain. It counts
+        as proof the provider was reachable only when it falls
         between the command becoming readable and the dispute window closing.
     """
 
@@ -57,9 +59,7 @@ def attribute(evidence: StepEvidence, *, now: int, dispute_window_secs: int, min
     if (e.ack_occurred_at is None) != (e.ack_submitted_at is None):
         raise TermsError("an acknowledgement has both a signed time and a submission time, or neither")
     closes = e.respond_by + dispute_window_secs
-    if e.ack_occurred_at is not None:
-        if e.ack_occurred_at > e.respond_by:
-            return Cause.PROVIDER_DEFAULT  # the provider's own signature says it was late
+    if e.ack_occurred_at is not None and e.ack_occurred_at <= e.respond_by:
         if e.ack_submitted_at <= e.respond_by:
             return Cause.NONE
         return Cause.DELAYED_SUBMISSION if e.ack_submitted_at <= closes else Cause.PROVIDER_DEFAULT
@@ -67,6 +67,8 @@ def attribute(evidence: StepEvidence, *, now: int, dispute_window_secs: int, min
         return Cause.CONTROLLER_FAILURE  # no command, or one that left the provider too little time
     if e.command_anchored_at is None or e.command_anchored_at > e.respond_by - min_response_secs:
         return Cause.NETWORK_PARTITION  # issued, but no proof the provider could have read it in time
+    if e.ack_occurred_at is not None:
+        return Cause.PROVIDER_DEFAULT  # it had the command in time and its own signature says it was late
     if now <= closes:
         return Cause.PENDING
     reachable = e.provider_seen_at is not None and e.command_anchored_at <= e.provider_seen_at <= closes
@@ -122,6 +124,8 @@ def settle_bond(
         raise TermsError("claim inputs must be non-negative integers")
     if seller_comp_paid > MAX_BASE_UNITS or max(rate, replacement_rate) > MAX_RATE or undelivered_units > MAX_UNITS:
         raise TermsError("claim inputs exceed bounds")
+    if Cause.PENDING in (handover, resume):
+        raise TermsError("the bond cannot be settled while a dispute window is open")
     if not funded:
         return BondSettlement(0, 0, 0)
     buyer = seller = 0

@@ -25,7 +25,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from lifeboat_schema import SCHEMA_VERSION, models, wire
 from lifeboat_schema.saga import TERMINAL, State
 
-from . import __version__
+from . import __version__, orchestrator
 from .store import Conflict, NotFound, Store
 
 CHALLENGE_TTL_SECS = 60
@@ -125,6 +125,7 @@ def create_app(db_path: str | Path | None = None, api_token: str | None = None, 
             run = store.get_run(run_id)
         except NotFound as exc:
             raise HTTPException(404, "run not found") from exc
+        agreement, ledger, collateral = orchestrator.snapshot_parts(store, run)
         return {
             "run_id": run["run_id"],
             "scenario_id": run["scenario_id"],
@@ -134,13 +135,42 @@ def create_app(db_path: str | Path | None = None, api_token: str | None = None, 
             "latest_seq": run["latest_seq"],
             "workers": [],
             "offers": [],
-            "agreement": None,
+            "agreement": agreement,
             "workloads": [],
-            "ledger": None,
-            "collateral": None,
+            "ledger": ledger,
+            "collateral": collateral,
             "metrics": [],
             "error": None,
         }
+
+    @app.post("/parties", status_code=201, response_model=models.PartyRegister, dependencies=[Depends(admin)])
+    def register_party(body: models.PartyRegister):
+        try:
+            store.add_party(body.role, str(body.party_id), _hex_key(body.signer_id))
+        except Conflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return body
+
+    @app.post(
+        "/runs/{run_id}/evidence",
+        status_code=201,
+        response_model=models.EvidenceResult,
+        dependencies=[Depends(admin)],
+    )
+    def evidence(run_id: str, body: models.Evidence):
+        """Verify one piece of evidence and append the event it supports."""
+        try:
+            seq, type_ = store.advance(run_id, lambda db, run: orchestrator.decide(db, run, body))
+        except NotFound as exc:
+            raise HTTPException(404, "run not found") from exc
+        except orchestrator.Refused as exc:
+            raise HTTPException(exc.status, exc.reason) from exc
+        except Conflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        reason = None
+        if type_ == "receipt.rejected":
+            reason = store.events_after(run_id, seq - 1)[0]["payload"]["reason"]
+        return {"run_id": run_id, "seq": seq, "type": type_, "state": store.get_run(run_id)["state"], "reason": reason}
 
     @app.get("/runs/{run_id}/events", dependencies=[Depends(ui)])
     async def events(run_id: str, last_event_id: str | None = Header(default=None)):

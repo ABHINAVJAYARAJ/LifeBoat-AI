@@ -35,7 +35,8 @@ def test_acknowledgement_timing():
     # Signed in time, landed on-chain late but inside the window: nobody defaulted.
     assert cause(ack_occurred_at=T - 1, ack_submitted_at=T + WINDOW) is Cause.DELAYED_SUBMISSION
     assert cause(ack_occurred_at=T - 1, ack_submitted_at=T + WINDOW + 1) is Cause.PROVIDER_DEFAULT
-    assert cause(ack_occurred_at=T + 1, ack_submitted_at=T + 2) is Cause.PROVIDER_DEFAULT
+    delivered = {"command_signed_at": T - 60, "command_anchored_at": T - 40}
+    assert cause(ack_occurred_at=T + 1, ack_submitted_at=T + 2, **delivered) is Cause.PROVIDER_DEFAULT
     with pytest.raises(TermsError):
         cause(ack_occurred_at=T)
 
@@ -62,7 +63,6 @@ def test_demo_claims_with_funded_bond():
         Cause.CONTROLLER_FAILURE,
         Cause.NETWORK_PARTITION,
         Cause.DELAYED_SUBMISSION,
-        Cause.PENDING,
         Cause.NONE,
     ],
 )
@@ -88,9 +88,10 @@ def test_bond_must_cover_both_caps():
 
 
 amount = st.integers(0, 10**12)
+SETTLED = [c for c in Cause if c is not Cause.PENDING]
 
 
-@given(amount, amount, amount, st.integers(0, 10**9), st.sampled_from(Cause), st.sampled_from(Cause), amount,
+@given(amount, amount, amount, st.integers(0, 10**9), st.sampled_from(SETTLED), st.sampled_from(SETTLED), amount,
        st.integers(0, 10**9), st.integers(0, 10**9), st.integers(0, 10**6), st.integers(0, 10**7))  # fmt: skip
 def test_bond_conservation_and_caps(
     buyer_cap, seller_cap, slack, late_rate, handover, resume, comp, rate, repl, units, late
@@ -100,3 +101,19 @@ def test_bond_conservation_and_caps(
                       replacement_rate=repl, undelivered_units=units, late_secs=late)  # fmt: skip
     assert out.total == terms.bond and out.returned >= 0
     assert out.buyer <= buyer_cap and out.seller <= seller_cap
+
+
+@pytest.mark.parametrize("funded", [True, False])
+@pytest.mark.parametrize("steps", [(Cause.PENDING, Cause.NONE), (Cause.NONE, Cause.PENDING)])
+def test_bond_is_not_settled_while_a_dispute_window_is_open(steps, funded):
+    with pytest.raises(TermsError):
+        settle_bond(DEMO, funded=funded, handover=steps[0], resume=steps[1])
+
+
+def test_late_answer_to_a_late_or_missing_command_is_not_provider_default():
+    late = {"ack_occurred_at": T + 1, "ack_submitted_at": T + 1}
+    assert cause(**late) is Cause.CONTROLLER_FAILURE
+    assert cause(**late, command_signed_at=T - MIN + 1) is Cause.CONTROLLER_FAILURE
+    assert cause(**late, command_signed_at=T - 60) is Cause.NETWORK_PARTITION
+    assert cause(**late, command_signed_at=T - 60, command_anchored_at=T - MIN + 1) is Cause.NETWORK_PARTITION
+    assert cause(**late, command_signed_at=T - 60, command_anchored_at=T - 40) is Cause.PROVIDER_DEFAULT

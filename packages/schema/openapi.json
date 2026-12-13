@@ -1,6 +1,92 @@
 {
   "components": {
     "schemas": {
+      "Ack": {
+        "additionalProperties": false,
+        "description": "Signed acknowledgement the saga waits for (docs/worker-protocol.md).",
+        "properties": {
+          "agreement_id": {
+            "format": "uuid",
+            "title": "Agreement Id",
+            "type": "string"
+          },
+          "command_id": {
+            "format": "uuid",
+            "title": "Command Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "checkpoint",
+              "stop",
+              "revoke",
+              "isolation",
+              "resume"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "lease_epoch": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Lease Epoch",
+            "type": "integer"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "title": "Occurred At",
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "worker",
+              "provider"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "signature": {
+            "pattern": "^[A-Za-z0-9+/]{86}==$",
+            "title": "Signature",
+            "type": "string"
+          },
+          "signer_id": {
+            "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$",
+            "title": "Signer Id",
+            "type": "string"
+          },
+          "slot_id": {
+            "format": "uuid",
+            "title": "Slot Id",
+            "type": "string"
+          },
+          "subject_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Subject Sha256",
+            "type": "string"
+          },
+          "terms_hash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Terms Hash",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "role",
+          "agreement_id",
+          "terms_hash",
+          "slot_id",
+          "lease_epoch",
+          "command_id",
+          "subject_sha256",
+          "occurred_at",
+          "signer_id",
+          "signature"
+        ],
+        "title": "Ack",
+        "type": "object"
+      },
       "Agreement": {
         "additionalProperties": false,
         "properties": {
@@ -238,6 +324,130 @@
           "signature"
         ],
         "title": "Enrolment",
+        "type": "object"
+      },
+      "Evidence": {
+        "additionalProperties": false,
+        "description": "One piece of evidence for one saga event. Which field is required depends on `type`.",
+        "properties": {
+          "ack": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Ack"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "consents": {
+            "items": {
+              "$ref": "#/components/schemas/Consent"
+            },
+            "maxItems": 3,
+            "title": "Consents",
+            "type": "array"
+          },
+          "detail": {
+            "additionalProperties": true,
+            "title": "Detail",
+            "type": "object"
+          },
+          "receipt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Receipt"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "terms": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Terms"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "type": {
+            "enum": [
+              "checkpoint.verified",
+              "consent.accepted",
+              "consent.rejected",
+              "delivery.accepted",
+              "escrow.funded",
+              "isolation.confirmed",
+              "lease.revoked",
+              "offer.quoted",
+              "receipt.accepted",
+              "receipt.rejected",
+              "run.aborting",
+              "run.closed",
+              "run.disputed",
+              "run.recovering",
+              "run.rejected",
+              "settlement.confirmed",
+              "settlement.pending",
+              "slot.future_locked",
+              "swap.committed",
+              "workload.interrupted",
+              "workload.resumed",
+              "workload.started"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "Evidence",
+        "type": "object"
+      },
+      "EvidenceResult": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "run_id": {
+            "format": "uuid",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "seq": {
+            "minimum": 1.0,
+            "title": "Seq",
+            "type": "integer"
+          },
+          "state": {
+            "$ref": "#/components/schemas/State"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "seq",
+          "type",
+          "state",
+          "reason"
+        ],
+        "title": "EvidenceResult",
         "type": "object"
       },
       "HTTPValidationError": {
@@ -603,6 +813,37 @@
         "title": "Offer",
         "type": "object"
       },
+      "PartyRegister": {
+        "additionalProperties": false,
+        "description": "Admin-only: record the key a buyer or seller signs consents with.",
+        "properties": {
+          "party_id": {
+            "format": "uuid",
+            "title": "Party Id",
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "buyer",
+              "seller"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "signer_id": {
+            "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$",
+            "title": "Signer Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "party_id",
+          "signer_id"
+        ],
+        "title": "PartyRegister",
+        "type": "object"
+      },
       "Provenance": {
         "enum": [
           "MEASURED",
@@ -659,6 +900,129 @@
           "signer_id"
         ],
         "title": "ProviderRegister",
+        "type": "object"
+      },
+      "Receipt": {
+        "additionalProperties": false,
+        "properties": {
+          "agreement_id": {
+            "format": "uuid",
+            "title": "Agreement Id",
+            "type": "string"
+          },
+          "buyer_id": {
+            "format": "uuid",
+            "title": "Buyer Id",
+            "type": "string"
+          },
+          "cumulative_accepted_units": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Cumulative Accepted Units",
+            "type": "integer"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "input_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Input Sha256",
+            "type": "string"
+          },
+          "issued_at": {
+            "format": "date-time",
+            "title": "Issued At",
+            "type": "string"
+          },
+          "job_id": {
+            "format": "uuid",
+            "title": "Job Id",
+            "type": "string"
+          },
+          "lease_epoch": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Lease Epoch",
+            "type": "integer"
+          },
+          "network_id": {
+            "enum": [
+              0,
+              1
+            ],
+            "title": "Network Id",
+            "type": "integer"
+          },
+          "output_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Output Sha256",
+            "type": "string"
+          },
+          "program_id": {
+            "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$",
+            "title": "Program Id",
+            "type": "string"
+          },
+          "provider_id": {
+            "format": "uuid",
+            "title": "Provider Id",
+            "type": "string"
+          },
+          "sequence": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "signature": {
+            "pattern": "^[A-Za-z0-9+/]{86}==$",
+            "title": "Signature",
+            "type": "string"
+          },
+          "slot_id": {
+            "format": "uuid",
+            "title": "Slot Id",
+            "type": "string"
+          },
+          "terms_hash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Terms Hash",
+            "type": "string"
+          },
+          "verifier_id": {
+            "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$",
+            "title": "Verifier Id",
+            "type": "string"
+          },
+          "version": {
+            "const": 1,
+            "default": 1,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "network_id",
+          "program_id",
+          "agreement_id",
+          "terms_hash",
+          "provider_id",
+          "buyer_id",
+          "slot_id",
+          "lease_epoch",
+          "job_id",
+          "input_sha256",
+          "output_sha256",
+          "cumulative_accepted_units",
+          "sequence",
+          "issued_at",
+          "expires_at",
+          "verifier_id",
+          "signature"
+        ],
+        "title": "Receipt",
         "type": "object"
       },
       "ResourceClass": {
@@ -1505,6 +1869,49 @@
         "summary": "Heartbeat"
       }
     },
+    "/parties": {
+      "post": {
+        "operationId": "register_party_parties_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PartyRegister"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PartyRegister"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Register Party"
+      }
+    },
     "/providers": {
       "post": {
         "operationId": "register_provider_providers_post",
@@ -1712,6 +2119,61 @@
           }
         ],
         "summary": "Events"
+      }
+    },
+    "/runs/{run_id}/evidence": {
+      "post": {
+        "description": "Verify one piece of evidence and append the event it supports.",
+        "operationId": "evidence_runs__run_id__evidence_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Evidence"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvidenceResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Evidence"
       }
     },
     "/runs/{run_id}/inject-failure": {

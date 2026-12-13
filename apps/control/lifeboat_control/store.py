@@ -9,7 +9,7 @@ import hashlib
 import json
 import sqlite3
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -51,6 +51,34 @@ CREATE TABLE IF NOT EXISTS worker_challenges (
 CREATE TABLE IF NOT EXISTS providers (
   provider_id TEXT PRIMARY KEY,
   signer_id TEXT NOT NULL UNIQUE
+);
+CREATE TABLE IF NOT EXISTS parties (
+  role TEXT NOT NULL,
+  party_id TEXT NOT NULL,
+  signer_id TEXT NOT NULL,
+  PRIMARY KEY (role, party_id)
+);
+CREATE TABLE IF NOT EXISTS agreements (
+  run_id TEXT PRIMARY KEY REFERENCES runs(run_id),
+  agreement_id TEXT NOT NULL UNIQUE,
+  terms TEXT NOT NULL,
+  terms_body TEXT NOT NULL,
+  terms_hash TEXT NOT NULL,
+  consents TEXT NOT NULL DEFAULT '[]',
+  settlement_mode TEXT,
+  tx_signature TEXT,
+  bond_funded INTEGER NOT NULL DEFAULT 0,
+  buyer_epoch INTEGER,
+  accepted_units INTEGER NOT NULL DEFAULT 0,
+  receipt_sequence INTEGER NOT NULL DEFAULT 0,
+  resumed_at INTEGER,
+  ledger TEXT
+);
+CREATE TABLE IF NOT EXISTS used_evidence (
+  run_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  id TEXT NOT NULL,
+  PRIMARY KEY (run_id, kind, id)
 );
 CREATE TABLE IF NOT EXISTS workers (
   worker_id TEXT PRIMARY KEY,
@@ -141,6 +169,14 @@ class Store:
 
     def append_event(self, run_id: str, type_: str, source: str, provenance: str, payload: dict[str, Any]) -> int:
         """Append one event if the saga allows it. Returns its sequence number."""
+        return self.advance(run_id, lambda db, run: (type_, source, provenance, payload))[0]
+
+    def advance(self, run_id: str, decide: Callable[[sqlite3.Connection, dict], tuple]) -> tuple[int, str]:
+        """Append the event `decide` returns, in the transaction that read the run.
+
+        `decide(db, run)` returns (type, source, provenance, payload) and may write
+        its own rows; they commit with the event or not at all. Returns (seq, type).
+        """
         with self._tx() as db:
             row = db.execute("SELECT * FROM runs WHERE run_id=?", (run_id,)).fetchone()
             if not row:
@@ -152,6 +188,7 @@ class Store:
                 bool(row["resumed"]),
                 bool(row["checkpointed"]),
             )
+            type_, source, provenance, payload = decide(db, dict(row))
             try:
                 nxt = reduce(current, type_)
             except TransitionError as exc:
@@ -161,7 +198,21 @@ class Store:
                 "UPDATE runs SET state=?, interrupted=?, resumed=?, checkpointed=?, latest_seq=? WHERE run_id=?",
                 (nxt.state.value, int(nxt.interrupted), int(nxt.resumed), int(nxt.checkpointed), nxt.seq, run_id),
             )
-            return nxt.seq
+            return nxt.seq, type_
+
+    def read(self, sql: str, params: tuple = ()) -> list[dict]:
+        db = self._connect()
+        try:
+            return [dict(r) for r in db.execute(sql, params).fetchall()]
+        finally:
+            db.close()
+
+    def add_party(self, role: str, party_id: str, signer_id: str) -> None:
+        with self._tx() as db:
+            row = db.execute("SELECT signer_id FROM parties WHERE role=? AND party_id=?", (role, party_id)).fetchone()
+            if row and row["signer_id"] != signer_id:
+                raise Conflict("party already registered with a different key")
+            db.execute("INSERT OR IGNORE INTO parties VALUES (?,?,?)", (role, party_id, signer_id))
 
     def get_run(self, run_id: str) -> dict:
         db = self._connect()

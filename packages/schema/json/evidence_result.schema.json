@@ -1,0 +1,68 @@
+{
+  "$defs": {
+    "State": {
+      "enum": [
+        "OBSERVE",
+        "QUOTED",
+        "CONSENTED",
+        "FUTURE_LOCKED",
+        "FUNDED",
+        "CHECKPOINT_VERIFIED",
+        "LEASE_REVOKED",
+        "ISOLATION_CONFIRMED",
+        "SWAP_COMMITTED",
+        "BUYER_RUNNING",
+        "DELIVERY_ACCEPTED",
+        "SELLER_RESUMED",
+        "SETTLED",
+        "CLOSED",
+        "REJECTED",
+        "ABORTING",
+        "RECOVERING",
+        "DISPUTED"
+      ],
+      "title": "State",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "reason": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Reason"
+    },
+    "run_id": {
+      "format": "uuid",
+      "title": "Run Id",
+      "type": "string"
+    },
+    "seq": {
+      "minimum": 1,
+      "title": "Seq",
+      "type": "integer"
+    },
+    "state": {
+      "$ref": "#/$defs/State"
+    },
+    "type": {
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "run_id",
+    "seq",
+    "type",
+    "state",
+    "reason"
+  ],
+  "title": "EvidenceResult",
+  "type": "object"
+}

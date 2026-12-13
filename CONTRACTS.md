@@ -1,6 +1,9 @@
 # Shared interfaces — v0.1 proposed freeze
 Principal validates these before feature branches begin. Version `1`; JSON snake_case, opaque UUID identifiers, ISO-8601 UTC, money in decimal-string integer base units (avoid JS unsafe numbers), counts/epochs nonnegative bounded integers. Every write authenticated, run/tenant scoped and idempotent; duplicate key with different payload returns 409. Use 422 for invalid request, 403 for unauthorized, 409 for state conflict, 503 for unavailable dependency. No secrets in response.
 
+## Contract freeze (2026-12-13, by Abhinav)
+Shared contracts are temporarily frozen at main commit `6fd4318`, the shared integration baseline: byte layouts in `packages/schema/layouts.json`, golden vectors, JSON schemas, existing OpenAPI paths, event types and saga transitions. Any change needs approval through the Principal Engineer and a coordinated migration across the affected workstreams before it merges. Proposed and waiting: a `controller_id` key in the terms (terms hash changes), and per-run short-lived read tokens replacing the static UI token. Behavioural fixes that leave bytes and existing paths unchanged are not contract changes.
+
 ## Canonical objects (required fields unless noted)
 - Worker: worker_id, provider_id, pool_id, resource_class (cpu/gpu), capacity, last_seen_at, status, lease_epoch, provenance. GPU class includes verified model/VRAM if present.
 - Offer: offer_id, provider_id, slot_id, resource_class, quantity, start_at, end_at, owner_id, lease_epoch, transfer_allowed, expires_at, rate_base_units, billing_unit, signature. Explicit authority required.
