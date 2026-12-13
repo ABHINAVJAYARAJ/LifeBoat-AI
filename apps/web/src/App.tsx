@@ -169,7 +169,7 @@ export default function App() {
           {replay ? <><div className="workload-value">{index ? stage >= 6 ? '100' : '40' : stage >= 5 ? '1,000' : '0'}<span>{index ? ' / 100 steps' : ' / 1,000 accepted'}</span></div>
           <Progress value={progress} label={`${role}: ${progress}% illustrative progress`} /></> : <div className="workload-observation"><b>{index ? snapshot?.resumed ? 'Resumption reported' : snapshot?.interrupted ? 'Interruption reported' : 'Awaiting interruption evidence' : epochEvidence.buyer !== null ? 'Buyer lease observed' : 'Awaiting buyer lease'}</b><small>Work completed: unknown</small></div>}
           <small>{replay ? index ? stage >= 6 ? 'Fixture resumed within deadline' : stage >= 3 ? 'Fixture checkpoint preserved' : 'Fixture running in current slot' : stage >= 5 ? 'Fixture delivery accepted' : stage >= 4 ? 'Fixture workload started' : 'Awaiting immediate capacity' : workload ? `Deadline ${time(workload.deadline_at)} UTC` : 'UNKNOWN · awaiting workload evidence'}</small>
-          {workload && <button className="inline-button" aria-label={`Inspect ${role.toLowerCase()} workload commitment`} aria-haspopup="dialog" onClick={() => open(`${role} workload commitment`, workload)}>Inspect commitment ↗</button>}
+          {workload && <button className="inline-button" aria-label={`Inspect commitment for ${role.toLowerCase()} workload`} aria-haspopup="dialog" onClick={() => open(`${role} workload commitment`, workload)}>Inspect commitment ↗</button>}
         </div>;
       })}</div>
       <div className="section-heading ruled"><h3>Reservation ownership</h3><span className="tiny muted">Entitlements, not utilisation</span></div>
