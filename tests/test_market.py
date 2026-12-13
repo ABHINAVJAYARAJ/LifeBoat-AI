@@ -22,6 +22,7 @@ from lifeboat_control.market.policy import (
 from lifeboat_control.market.routing import best_route, candidates
 from lifeboat_schema.collateral import StepEvidence
 from lifeboat_schema.models import Agreement, Consent, Offer, Terms, Workload
+from lifeboat_schema.settlement import TermsError
 from lifeboat_schema.wire import base58_encode, private_key_from_seed, public_key_hex, sign
 
 NOW = datetime(2030, 1, 1, tzinfo=timezone.utc)
@@ -557,3 +558,29 @@ def test_negotiation_revalidates_reply_against_fresh_clock(book):
     with pytest.raises(MarketError, match="inconsistent draft"):
         negotiate(market, tiers, **args, clock=lambda: next(times))
     assert len(market.inventory(NOW)) == 3
+
+
+def test_a_late_answer_projects_no_claim_before_the_dispute_window_expires(book):
+    """Assurance ASR16-03."""
+    _, current, future, *_ = book
+    t = draft(124, current, future, bonded=True)[0].terms
+    handover = int(seconds(t.handover_deadline))
+    late = StepEvidence(
+        handover, handover - 60, handover - 60, ack_occurred_at=handover + 1, ack_submitted_at=handover + 1
+    )
+
+    def project(now):
+        return project_settlement(
+            t,
+            accepted=0,
+            interrupted=True,
+            funded_bond=25_000_000,
+            verified_funding_terms_hash=terms_hash(t),
+            handover_evidence=late,
+            now=now,
+        )
+
+    for now in (handover + 1, handover + t.dispute_window_secs):
+        with pytest.raises(TermsError, match="dispute window"):
+            project(now)
+    assert project(handover + t.dispute_window_secs + 1).buyer_claim > 0

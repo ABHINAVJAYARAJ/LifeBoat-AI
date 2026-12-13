@@ -92,7 +92,9 @@ def attribute(evidence: StepEvidence, *, now: int, dispute_window_secs: int, min
     if e.command_anchored_at is None or e.command_anchored_at > e.respond_by - min_response_secs:
         return Cause.NETWORK_PARTITION  # issued, but no proof the provider could have read it in time
     if e.ack_occurred_at is not None and e.ack_occurred_at > e.respond_by:
-        return Cause.PROVIDER_DEFAULT  # it had the command in time and its own signature says it was late
+        # It had the command in time and its own signature says it was late. Like every default,
+        # this is established only once the dispute window has expired.
+        return Cause.PROVIDER_DEFAULT if now > closes else Cause.PENDING
     if e.ack_occurred_at is not None and e.ack_submitted_at <= closes:
         # Signed in time, received late: a slow submission and a backdated answer look the same.
         return Cause.UNATTRIBUTED
