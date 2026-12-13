@@ -309,15 +309,16 @@ class Market:
         seller_policy: Policy,
         current_offer_id: UUID,
         future_offer_id: UUID,
-        now: datetime,
+        clock: Callable[[], datetime],
     ) -> bool:
-        """Reserve both whole slots, or neither; False is an exact retry of a successful hold."""
+        """Reserve both slots using a trusted clock read under the write lock; False is an exact retry."""
         t = agreement.terms
         key = str(agreement.agreement_id)
         request = self._reservation_request(
             agreement, buyer, seller, mandate, seller_policy, current_offer_id, future_offer_id
         )
         with self._write() as db:
+            now = utc(clock())
             self._check_binding(db, key, request, now)
             previous = db.execute(
                 "SELECT request, released FROM market_reservations WHERE agreement = ?",

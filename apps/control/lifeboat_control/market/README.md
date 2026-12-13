@@ -65,7 +65,8 @@ The seller fallback counters at the same midpoint tier. No feasible tier means n
 The `Negotiator` interface receives only a read-only list of proposal IDs, prices and offer IDs; any reply must
 exactly match a signed tier revalidated using the current clock. An accepted result is **NOT LIVE** and binds the
 exact validated package and quote IDs durably to the agreement, without holding either slot. Pass the result's
-`signed_tier` to `Market.reserve_flex` with fresh time to revalidate and commit the hold atomically. The
+`signed_tier` to `Market.reserve_flex` with a trusted `clock` callable to revalidate and commit the hold
+atomically. Reservation samples that clock after acquiring the write lock. The
 binding survives restarts and refuses other packages until its signed funding deadline, the earliest
 cutoff for reserving the tier. At that deadline, an unreserved agreement ID can be renegotiated or reserved
 with a fresh, valid package. A committed reservation keeps its binding even after reconciliation releases

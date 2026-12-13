@@ -195,7 +195,7 @@ def draft(
         seller_policy=policies[1],
         current_offer_id=current.offer.offer_id,
         future_offer_id=future.offer.offer_id,
-        now=NOW,
+        clock=lambda: NOW,
     )
     return agreement, params
 
@@ -300,7 +300,7 @@ def test_denials_leave_slots_available(book, variant):
     if variant == "workload":
         args["buyer"].quantity = 2
     if variant == "stale":
-        args["now"] += timedelta(seconds=5)
+        args["clock"] = lambda: NOW + timedelta(seconds=5)
     if variant == "forged":
         args["mandate"] = args["mandate"].model_copy(update={"maximum_rate": 1_000_000})
     with pytest.raises(MarketError):
@@ -509,7 +509,7 @@ def test_negotiation_returns_approved_package_when_terms_hash_is_shared(book):
         **args,
         mandate=package.buyer_mandate,
         seller_policy=package.seller_policy,
-        now=NOW,
+        clock=lambda: NOW,
     )
 
 
@@ -549,7 +549,7 @@ def negotiate_one(market, agreement, params):
         seller=params["seller"],
         current_offer_id=params["current_offer_id"],
         future_offer_id=params["future_offer_id"],
-        clock=lambda: params["now"],
+        clock=params["clock"],
     )
 
 
@@ -560,18 +560,45 @@ def test_expired_unreserved_binding_allows_new_tier_at_funding_deadline(book, re
     _, current, future, path, config = book
     restarted = Market(path, **config)
     replacement, params = draft(150, current, future, funding_after=8, seller_compensation=10_000_000)
-    params["now"] = original.terms.funding_deadline - timedelta(microseconds=1)
+    params["clock"] = lambda: original.terms.funding_deadline - timedelta(microseconds=1)
     with pytest.raises(MarketError, match="bound to a different negotiated tier"):
         restarted.reserve_flex(replacement, **params)
 
-    params["now"] = original.terms.funding_deadline
-    restarted.validate_flex(replacement, **params)
+    params["clock"] = lambda: original.terms.funding_deadline
+    validation_params = {key: value for key, value in params.items() if key != "clock"}
+    restarted.validate_flex(replacement, **validation_params, now=original.terms.funding_deadline)
     if renegotiate:
         assert negotiate_one(restarted, replacement, params).proposal.terms_hash == replacement.terms_hash
     assert restarted.reserve_flex(replacement, **params)
     assert restarted.reserve_flex(replacement, **params) is False
     with closing(restarted._connect()) as db:
         assert db.execute("SELECT COUNT(*) FROM market_negotiations").fetchone() == (int(renegotiate),)
+
+
+def test_reservation_rechecks_deadline_when_prune_wins_write_lock(book, monkeypatch):
+    market, tiers, args, (original, _) = negotiation_tiers(book)
+    assert negotiate(market, tiers, **args, clock=lambda: NOW).proposal
+    _, current, future, path, config = book
+    alternate, params = draft(150, current, future, seller_compensation=10_000_000)
+    with pytest.raises(MarketError, match="bound to a different negotiated tier"):
+        market.reserve_flex(alternate, **params)
+    pruner = Market(path, **config)
+    write = market._write
+    now = NOW
+    params["clock"] = lambda: now
+
+    @contextmanager
+    def write_after_pruning():
+        nonlocal now
+        now = original.terms.funding_deadline
+        assert pruner.prune_expired_negotiations(now) == 1
+        with write() as db:
+            yield db
+
+    monkeypatch.setattr(market, "_write", write_after_pruning)
+    with pytest.raises(MarketError, match="inconsistent draft"):
+        market.reserve_flex(alternate, **params)
+    assert len(market.inventory(original.terms.funding_deadline)) == 3
 
 
 def test_pruning_preserves_live_and_ever_reserved_bindings_across_restart(book):
@@ -588,10 +615,10 @@ def test_pruning_preserves_live_and_ever_reserved_bindings_across_restart(book):
 
     restarted = Market(path, **config)
     assert restarted.prune_expired_negotiations(now) == 0
-    reserved_params["now"] = now
+    reserved_params["clock"] = lambda: now
     assert restarted.reserve_flex(reserved, **reserved_params) is False
     alternative, alternative_params = draft(153, current, future, funding_after=8)
-    alternative_params["now"] = now
+    alternative_params["clock"] = lambda: now
     with pytest.raises(MarketError, match="bound to a different negotiated tier"):
         restarted.reserve_flex(alternative, **alternative_params)
     assert restarted.release_reconciled(reserved.agreement_id)
@@ -621,7 +648,7 @@ def test_legacy_binding_migration_preserves_digest_and_backfills_on_exact_retry(
     assert negotiate_one(restarted, agreement, params).proposal
     assert restarted.prune_expired_negotiations(agreement.terms.funding_deadline) == 1
     replacement, params = draft(151, current, future, funding_after=8, seller_compensation=10_000_000)
-    params["now"] = agreement.terms.funding_deadline
+    params["clock"] = lambda: agreement.terms.funding_deadline
     with pytest.raises(MarketError, match="bound to a different negotiated tier"):
         restarted.reserve_flex(replacement, **params)
     with closing(restarted._connect()) as db:
@@ -649,7 +676,9 @@ def test_concurrent_renegotiation_replaces_expired_binding_once(book, monkeypatc
     monkeypatch.setattr(market, "_write", synchronized_write)
     with ThreadPoolExecutor(max_workers=2) as executor:
         attempts = [
-            executor.submit(negotiate_one, market, agreement, dict(params, now=original.terms.funding_deadline))
+            executor.submit(
+                negotiate_one, market, agreement, dict(params, clock=lambda: original.terms.funding_deadline)
+            )
             for agreement, params in contenders
         ]
         winners = []
@@ -664,7 +693,7 @@ def test_concurrent_renegotiation_replaces_expired_binding_once(book, monkeypatc
     with closing(market._connect()) as db:
         assert db.execute("SELECT COUNT(*) FROM market_negotiations").fetchone() == (1,)
     for agreement, params in contenders:
-        params["now"] = original.terms.funding_deadline
+        params["clock"] = lambda: original.terms.funding_deadline
         if agreement == winner:
             assert market.reserve_flex(agreement, **params)
         else:
