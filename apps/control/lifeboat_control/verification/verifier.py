@@ -7,9 +7,16 @@ check if the agreement's verification policy says so). Only then, inside one
 SQLite transaction that also checks the current lease epoch, it assigns the next
 sequence and cumulative count and signs a `receipt` (packages/schema/layouts.json).
 
+A signed receipt only counts once it is posted: the settlement side accepted it
+(`ReceiptValidator.validate`) and reported it back with `mark_posted`. On failover
+(`set_lease` to a higher epoch) every receipt signed but not yet posted is void, and
+sequence/cumulative go back to the last posted values. A voided job is no longer
+held: re-submitted under the new epoch, it is signed again and paid once.
+
 Invariants enforced by the schema and the transaction:
-- a job id is accepted at most once per agreement (primary key);
+- a job id has at most one live (signed or posted) receipt per agreement;
 - cumulative accepted units increase by exactly one per receipt and never exceed max_units;
+- receipts are posted in sequence order, so the posted count is a contiguous prefix;
 - work submitted under a stale lease epoch or for another slot is never accepted.
 """
 
@@ -33,7 +40,9 @@ CREATE TABLE IF NOT EXISTS agreements (
   slot_id TEXT,
   lease_epoch INTEGER,
   sequence INTEGER NOT NULL DEFAULT 0,
-  cumulative INTEGER NOT NULL DEFAULT 0
+  cumulative INTEGER NOT NULL DEFAULT 0,
+  posted_sequence INTEGER NOT NULL DEFAULT 0,
+  posted_cumulative INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS accepted (
   agreement_id TEXT NOT NULL,
@@ -48,10 +57,11 @@ CREATE TABLE IF NOT EXISTS accepted (
   issued_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL,
   signature TEXT NOT NULL,
-  PRIMARY KEY (agreement_id, job_id),
-  UNIQUE (agreement_id, sequence),
-  UNIQUE (agreement_id, cumulative)
+  status TEXT NOT NULL DEFAULT 'signed' CHECK (status IN ('signed', 'posted', 'void'))
 );
+CREATE UNIQUE INDEX IF NOT EXISTS accepted_live_job ON accepted (agreement_id, job_id) WHERE status != 'void';
+CREATE UNIQUE INDEX IF NOT EXISTS accepted_live_seq ON accepted (agreement_id, sequence) WHERE status != 'void';
+CREATE UNIQUE INDEX IF NOT EXISTS accepted_live_cum ON accepted (agreement_id, cumulative) WHERE status != 'void';
 CREATE TABLE IF NOT EXISTS rejected (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   agreement_id TEXT NOT NULL,
@@ -69,6 +79,10 @@ POLICIES = ("full", "freivalds")
 
 class LeaseConflict(Exception):
     """set_lease would not move the epoch strictly forward."""
+
+
+class PostRejected(ValueError):
+    """mark_posted named a receipt that is unknown, void or out of sequence order."""
 
 
 @dataclass(frozen=True)
@@ -103,6 +117,9 @@ class Verifier:
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         db = self._connect()
         try:
+            columns = {r["name"] for r in db.execute("PRAGMA table_info(accepted)")}
+            if columns and "status" not in columns:
+                raise ValueError("ledger predates posted/void receipt tracking; start a fresh ledger")
             db.executescript(SCHEMA)
             db.execute(
                 "INSERT OR IGNORE INTO agreements (agreement_id, terms_hash) VALUES (?,?)",
@@ -136,15 +153,83 @@ class Verifier:
 
     # --- lease ------------------------------------------------------------
 
-    def set_lease(self, slot_id: str, lease_epoch: int) -> None:
-        """Record the controller's current lease for this agreement. The epoch only moves forward."""
+    def set_lease(self, slot_id: str, lease_epoch: int, *, settled_sequence: int) -> None:
+        """Record the controller's current lease. The epoch only moves forward.
+
+        `settled_sequence` is the last sequence settlement has accepted (`ReceiptValidator.sequence`).
+        Receipts up to it are marked posted first, so a failover that races `mark_posted` never
+        voids work settlement already accepted. Every other receipt signed but not posted under an
+        older epoch is then void, and sequence/cumulative reset to the last posted values.
+        """
+        if type(lease_epoch) is not int or not 0 <= lease_epoch < 2**64:
+            raise LeaseConflict("lease epoch must be an integer in the u64 range")
+        if type(settled_sequence) is not int or settled_sequence < 0:
+            raise LeaseConflict("settled sequence must be a non-negative integer")
         with self._tx() as db:
-            row = db.execute("SELECT lease_epoch FROM agreements WHERE agreement_id=?", (self.agreement_id,)).fetchone()
+            row = db.execute(
+                "SELECT lease_epoch, posted_sequence FROM agreements WHERE agreement_id=?", (self.agreement_id,)
+            ).fetchone()
             if row["lease_epoch"] is not None and lease_epoch <= row["lease_epoch"]:
                 raise LeaseConflict(f"epoch {lease_epoch} does not advance {row['lease_epoch']}")
+            posted = row["posted_sequence"]
+            if settled_sequence < posted:
+                raise LeaseConflict(f"settled sequence {settled_sequence} is behind posted sequence {posted}")
+            if settled_sequence > posted:
+                pending = db.execute(
+                    "SELECT sequence, cumulative FROM accepted WHERE agreement_id=? AND status='signed' "
+                    "AND sequence>? AND sequence<=? ORDER BY sequence",
+                    (self.agreement_id, posted, settled_sequence),
+                ).fetchall()
+                if [r["sequence"] for r in pending] != list(range(posted + 1, settled_sequence + 1)):
+                    raise LeaseConflict(f"settlement reports sequence {settled_sequence} this verifier did not sign")
+                db.execute(
+                    "UPDATE accepted SET status='posted' WHERE agreement_id=? AND status='signed' AND sequence<=?",
+                    (self.agreement_id, settled_sequence),
+                )
+                db.execute(
+                    "UPDATE agreements SET posted_sequence=?, posted_cumulative=? WHERE agreement_id=?",
+                    (settled_sequence, pending[-1]["cumulative"], self.agreement_id),
+                )
             db.execute(
-                "UPDATE agreements SET slot_id=?, lease_epoch=? WHERE agreement_id=?",
+                "UPDATE accepted SET status='void' WHERE agreement_id=? AND status='signed' AND lease_epoch<?",
+                (self.agreement_id, lease_epoch),
+            )
+            db.execute(
+                "UPDATE agreements SET slot_id=?, lease_epoch=?, sequence=posted_sequence, "
+                "cumulative=posted_cumulative WHERE agreement_id=?",
                 (slot_id, lease_epoch, self.agreement_id),
+            )
+
+    def mark_posted(self, receipt: dict) -> None:
+        """Record that settlement accepted `receipt`. Idempotent; receipts post in sequence order.
+
+        Trusts its caller: call it only after `ReceiptValidator.validate(receipt)` succeeded, since a
+        posted receipt survives failover and is never re-signed.
+        """
+        f = receipt["fields"]
+        with self._tx() as db:
+            row = db.execute(
+                "SELECT status, sequence, cumulative FROM accepted WHERE agreement_id=? AND sequence=? AND signature=?",
+                (self.agreement_id, int(f["sequence"]), receipt["signature"]),
+            ).fetchone()
+            if row is None:
+                raise PostRejected("unknown receipt")
+            if row["status"] == "void":
+                raise PostRejected("receipt is void: it was not posted before failover")
+            if row["status"] == "posted":
+                return
+            agreement = db.execute(
+                "SELECT posted_sequence FROM agreements WHERE agreement_id=?", (self.agreement_id,)
+            ).fetchone()
+            if row["sequence"] != agreement["posted_sequence"] + 1:
+                raise PostRejected("receipts are posted in sequence order")
+            db.execute(
+                "UPDATE accepted SET status='posted' WHERE agreement_id=? AND sequence=? AND status='signed'",
+                (self.agreement_id, row["sequence"]),
+            )
+            db.execute(
+                "UPDATE agreements SET posted_sequence=?, posted_cumulative=? WHERE agreement_id=?",
+                (row["sequence"], row["cumulative"], self.agreement_id),
             )
 
     # --- verification -----------------------------------------------------
@@ -240,7 +325,8 @@ class Verifier:
                 reason = fence_reason or reason
                 if reason is None:
                     if db.execute(
-                        "SELECT 1 FROM accepted WHERE agreement_id=? AND job_id=?", (self.agreement_id, jid)
+                        "SELECT 1 FROM accepted WHERE agreement_id=? AND job_id=? AND status!='void'",
+                        (self.agreement_id, jid),
                     ).fetchone():
                         reason = "duplicate"
                     elif cum >= self.max_units:
@@ -265,7 +351,9 @@ class Verifier:
                 fields = self._receipt_fields(job, slot_id, lease_epoch, seq, cum, now)
                 signature = wire.sign("receipt", fields, self.key)
                 db.execute(
-                    "INSERT INTO accepted VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "INSERT INTO accepted (agreement_id, job_id, row, input_sha256, output_sha256, slot_id, "
+                    "lease_epoch, sequence, cumulative, issued_at, expires_at, signature) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         self.agreement_id,
                         jid,
@@ -292,25 +380,35 @@ class Verifier:
     def accepted_rows(self) -> set[int]:
         db = self._connect()
         try:
-            return {r["row"] for r in db.execute("SELECT row FROM accepted WHERE agreement_id=?", (self.agreement_id,))}
+            rows = db.execute("SELECT row FROM accepted WHERE agreement_id=? AND status!='void'", (self.agreement_id,))
+            return {r["row"] for r in rows}
+        finally:
+            db.close()
+
+    def _agreement(self, column: str) -> int:
+        db = self._connect()
+        try:
+            return db.execute(f"SELECT {column} FROM agreements WHERE agreement_id=?", (self.agreement_id,)).fetchone()[
+                0
+            ]
         finally:
             db.close()
 
     def cumulative(self) -> int:
-        db = self._connect()
-        try:
-            return db.execute(
-                "SELECT cumulative FROM agreements WHERE agreement_id=?", (self.agreement_id,)
-            ).fetchone()["cumulative"]
-        finally:
-            db.close()
+        """Units with a live (signed or posted) receipt."""
+        return self._agreement("cumulative")
 
-    def receipts(self) -> list[dict]:
-        """Every receipt in sequence order, re-encoded from the ledger."""
+    def posted_cumulative(self) -> int:
+        """Units settlement has accepted; what carries over a failover."""
+        return self._agreement("posted_cumulative")
+
+    def receipts(self, *, include_void: bool = False) -> list[dict]:
+        """Live receipts (or all, with voided ones) in signing order, re-encoded from the ledger."""
         db = self._connect()
         try:
             rows = db.execute(
-                "SELECT * FROM accepted WHERE agreement_id=? ORDER BY sequence", (self.agreement_id,)
+                "SELECT * FROM accepted WHERE agreement_id=? AND (? OR status!='void') ORDER BY rowid",
+                (self.agreement_id, include_void),
             ).fetchall()
         finally:
             db.close()
