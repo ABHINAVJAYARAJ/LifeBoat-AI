@@ -49,8 +49,12 @@ if (-not (Test-Path $Py)) {
   else { Die 'Python 3.10 or later is not installed. Install it from https://www.python.org' }
   if ($LASTEXITCODE -ne 0) { Die 'could not create .venv' }
 }
-& $Py -c 'import lifeboat_control, solders' 2>$null
-if ($LASTEXITCODE -ne 0) {
+# A native command's stderr must not stop the script (Windows PowerShell 5.1 turns it into an error).
+$ErrorActionPreference = 'Continue'
+& $Py -c 'import lifeboat_control, solders' 2>&1 | Out-Null
+$installed = ($LASTEXITCODE -eq 0)
+$ErrorActionPreference = 'Stop'
+if (-not $installed) {
   & $Py -m pip install --quiet -e '.[chain]'
   if ($LASTEXITCODE -ne 0) { Die 'pip install failed' }
 }
@@ -66,9 +70,13 @@ if ($NewWallet) {
   if (Test-Path $Wallet) { Say "a wallet already exists at $Wallet; it was not replaced" }
   else {
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Wallet) | Out-Null
-    & $Py -c 'import json,sys; from solders.keypair import Keypair; open(sys.argv[1],"x").write(json.dumps(list(bytes(Keypair()))))' $Wallet
-    if ($LASTEXITCODE -ne 0) { Die 'could not create the wallet' }
+    # The empty file is locked to this account first; the key is written into it afterwards.
+    # No double quotes in the Python: Windows PowerShell 5.1 strips them from native arguments.
+    New-Item -ItemType File -Path $Wallet | Out-Null
     if ($OnWindows) { & icacls $Wallet /inheritance:r /grant:r "$($env:USERNAME):F" | Out-Null } else { & chmod 600 $Wallet }
+    if ($LASTEXITCODE -ne 0) { Remove-Item -Force $Wallet; Die 'could not restrict access to the wallet file' }
+    & $Py -c 'import json,sys; from solders.keypair import Keypair; open(sys.argv[1], chr(119)).write(json.dumps(list(bytes(Keypair()))))' $Wallet
+    if ($LASTEXITCODE -ne 0) { Remove-Item -Force $Wallet; Die 'could not create the wallet' }
   }
   $address = & $Py -c $AddressOf $Wallet
   Say "wallet file   $Wallet   (private key: never share, paste or commit this file)"
