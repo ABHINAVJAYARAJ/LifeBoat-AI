@@ -12,7 +12,7 @@ Update this table in the PR that changes a row. A row that says "not on main" mu
 | Escrow programme on the local validator | Not on main | PR #13 |
 | Control plane submits funding, metering and settlement to the chain | Not on main; the control plane records funding as declared, `verified_on_chain: false` | Compute's adapter, on PR #26 |
 | Lifecycle with real workers, verifier receipts and saga | Test only (`tests/lifecycle.py`, driven by the test, not by the control plane) | PR #26 |
-| Run-scoped read token for the terminal | Not on main | PR #29 (controller), PR #30 (terminal) |
+| Run-scoped read token for the terminal | Controller side on main (PR #29); the terminal does not use it yet | PR #30 (terminal) |
 | One click in the terminal runs the lifecycle | Not on main; the terminal is read-only and follows a run by id | Frontend |
 | Devnet | Not deployed; no funded deployer | Blockchain, after approval |
 | Featherless negotiation | Not live; deterministic policy decides | Market, once a key is set |
