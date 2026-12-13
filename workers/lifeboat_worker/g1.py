@@ -36,7 +36,7 @@ from pathlib import Path
 from lifeboat_control.verification.receipts import ReceiptValidator
 from lifeboat_control.verification.risk import RiskInputs
 from lifeboat_control.verification.verifier import Verifier
-from lifeboat_schema import settlement, vectors, wire
+from lifeboat_schema import collateral, settlement, vectors, wire
 
 from . import acks, commands, risk, telemetry, training
 from .fence import write_lease_file
@@ -66,6 +66,10 @@ def terms_now(now: int | None = None) -> dict:
 def write_command(work: Path, name: str, kind: str, terms: dict, slot_id: str, lease_epoch: int) -> str:
     """Controller stand-in: sign a command with the TEST-ONLY controller key bound in the demo terms."""
     now = int(time.time())
+    respond_by = now + int(terms["min_response_secs"])
+    step_deadline = collateral.STEP_DEADLINE.get(str(acks.KIND[kind]))
+    if step_deadline:  # a provider-owned step may not be asked to answer before its deadline in the terms
+        respond_by = max(respond_by, int(terms[step_deadline]))
     cmd = commands.sign(
         vectors.key("controller"),
         kind=kind,
@@ -74,7 +78,7 @@ def write_command(work: Path, name: str, kind: str, terms: dict, slot_id: str, l
         lease_epoch=lease_epoch,
         command_id=vectors.uid(name),
         issued_at=now,
-        respond_by=now + int(terms["min_response_secs"]),
+        respond_by=respond_by,
     )
     path = work / f"{name}.json"
     path.write_text(json.dumps(cmd))
