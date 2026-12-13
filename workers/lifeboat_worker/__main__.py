@@ -79,8 +79,31 @@ def cmd_train(args) -> int:
     terms = json.load(open(args.terms)) if args.terms else None
     started_at = time.time()
     base = {"command": "train", "pid": os.getpid(), "worker_id": ident.public_hex, "fence": fence_kind}
+    resume_ack: list[dict] = []
+    pointer = checkpoint.latest(args.dir)
+    signs_acks = bool(terms) and not args.no_lease
+
+    def ack(kind: str, command_id: str, subject: str) -> dict:
+        return acks.build(
+            ident,
+            kind=kind,
+            role="worker",
+            terms=terms,
+            slot_id=args.slot,
+            lease_epoch=args.epoch,
+            command_id=command_id,
+            subject_sha256=subject,
+        )
+
+    def on_chunk(_record: dict) -> None:
+        # The seller has resumed once its first chunk after restoring commits, not when training finishes.
+        if signs_acks and pointer and args.resume_command and not resume_ack:
+            resume_ack.append(ack("resume", args.resume_command, pointer[1]))
+
     try:
-        result = training.train(args.dir, args.target, fence, chunk_steps=args.chunk, stop_at_step=args.stop_at)
+        result = training.train(
+            args.dir, args.target, fence, chunk_steps=args.chunk, stop_at_step=args.stop_at, on_chunk=on_chunk
+        )
     except Fenced as exc:
         _emit({**base, "outcome": "fenced", "reason": str(exc), "checkpoint": checkpoint.latest(args.dir)})
         return EXIT_FENCED
@@ -91,27 +114,13 @@ def cmd_train(args) -> int:
         _emit({**base, "outcome": "checkpoint_corrupt", "reason": str(exc)})
         return EXIT_CORRUPT
     signed = []
-    if terms and not args.no_lease:
-
-        def ack(kind: str, command_id: str, subject: str) -> dict:
-            return acks.build(
-                ident,
-                kind=kind,
-                role="worker",
-                terms=terms,
-                slot_id=args.slot,
-                lease_epoch=args.epoch,
-                command_id=command_id,
-                subject_sha256=subject,
-            )
-
+    if signs_acks:
         if result["stopped_by_command"]:
             if args.checkpoint_command:
                 signed.append(ack("checkpoint", args.checkpoint_command, result["checkpoint_sha256"]))
             if args.stop_command:
                 signed.append(ack("stop", args.stop_command, result["checkpoint_sha256"]))
-        if result["restored_from"] and args.resume_command:
-            signed.append(ack("resume", args.resume_command, result["restored_from"]["sha256"]))
+        signed.extend(resume_ack)
     _emit({**base, "outcome": "ok", "started_at": started_at, "ended_at": time.time(), **result, "acks": signed})
     return 0
 
