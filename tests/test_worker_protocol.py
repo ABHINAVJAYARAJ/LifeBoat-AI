@@ -9,7 +9,7 @@ from lifeboat_control.app import create_app
 from lifeboat_control.app import telemetry_sha256 as control_telemetry_sha256
 from lifeboat_schema import models, vectors, wire
 from lifeboat_worker import acks, telemetry, training
-from lifeboat_worker.client import ControlPlaneClient, ControlPlaneError, telemetry_sha256
+from lifeboat_worker.client import ControlPlaneClient, ControlPlaneError, sign_enrolment, telemetry_sha256
 from lifeboat_worker.fence import (
     Fenced,
     FileFence,
@@ -21,7 +21,7 @@ from lifeboat_worker.fence import (
 from lifeboat_worker.identity import load_or_create
 
 from .compute_helpers import run_cli, terms_now
-from .conftest import TOKEN
+from .conftest import AUTH, TOKEN
 
 SLOT = vectors.uid("slot-current")
 
@@ -116,22 +116,38 @@ def test_expired_lease_pauses_worker(tmp_path):
 # --- control plane -------------------------------------------------------
 
 
+PROVIDER_KEY = vectors.key("provider")
+PROVIDER_ID = vectors.uid("provider")
+
+
 @pytest.fixture()
 def control(tmp_path):
     app = create_app(tmp_path / "control.sqlite3", TOKEN)
     with TestClient(app) as http:
+        signer = wire.base58_encode(bytes.fromhex(wire.public_key_hex(PROVIDER_KEY)))
+        r = http.post("/providers", headers=AUTH, json={"provider_id": PROVIDER_ID, "signer_id": signer})
+        assert r.status_code == 201
 
         def transport(path, body, headers):
             r = http.post(path, json=body, headers=headers)
             return r.status_code, r.json()
 
-        yield app, ControlPlaneClient(transport, enrolment_token=TOKEN)
+        yield app, ControlPlaneClient(transport)
 
 
-def register(client, ident):
-    return client.register(
-        ident, provider_id=vectors.uid("provider"), pool_id=vectors.uid("pool"), resource_class="cpu", capacity=1
+def grant(ident, key=PROVIDER_KEY, **changes):
+    now = int(time.time())
+    kwargs = dict(
+        provider_id=PROVIDER_ID,
+        pool_id=vectors.uid("pool"),
+        worker_id_hex=ident.public_hex,
+        resource_class="cpu",
+        capacity=1,
+        not_before=now - 60,
+        expires_at=now + 3600,
     )
+    kwargs.update(changes)
+    return sign_enrolment(key, **kwargs)
 
 
 def test_telemetry_digest_matches_control_plane():
@@ -142,27 +158,29 @@ def test_telemetry_digest_matches_control_plane():
     json.dumps(sample, allow_nan=False)
 
 
-@pytest.mark.skipif("enrolment" in wire.layouts(), reason="foundation registration contract")
-def test_register_and_heartbeat_through_client(control, tmp_path):
+def test_enrolled_worker_registers_and_heartbeats(control, tmp_path):
     app, client = control
     ident = load_or_create(tmp_path / "w.key")
-    worker = register(client, ident)
+    worker = client.register(ident, grant(ident))
     assert worker["worker_id"] == ident.public_b58
     ack = client.heartbeat(ident, slot_id=None, lease_epoch=0, telemetry=telemetry.sample())
     assert ack["fenced"] is False
     assert client.heartbeat(ident, slot_id=None, lease_epoch=0, telemetry={})["sequence"] > ack["sequence"]
 
 
-@pytest.mark.skipif("enrolment" in wire.layouts(), reason="foundation registration contract")
-def test_registration_requires_token_and_valid_key(control, tmp_path):
+def test_registration_needs_a_valid_grant_for_this_key(control, tmp_path):
     app, client = control
-    client.token = "wrong-token-0000000000"
-    with pytest.raises(ControlPlaneError) as exc:
-        register(client, load_or_create(tmp_path / "w.key"))
-    assert exc.value.status == 403
+    ident = load_or_create(tmp_path / "w.key")
+    other = load_or_create(tmp_path / "other.key")
+    with pytest.raises(ValueError):
+        client.register(ident, grant(other))
+    for bad in (grant(ident, key=vectors.key("intruder")), grant(ident, expires_at=int(time.time()) - 1)):
+        with pytest.raises(ControlPlaneError) as exc:
+            client.register(ident, bad)
+        assert exc.value.status == 403
 
 
-def test_unregistered_or_forged_heartbeat_is_rejected(control, tmp_path):
+def test_unregistered_heartbeat_is_rejected(control, tmp_path):
     app, client = control
     ident = load_or_create(tmp_path / "w.key")
     with pytest.raises(ControlPlaneError) as exc:
@@ -170,25 +188,25 @@ def test_unregistered_or_forged_heartbeat_is_rejected(control, tmp_path):
     assert exc.value.status == 403
 
 
-@pytest.mark.skipif("enrolment" in wire.layouts(), reason="foundation registration contract")
 def test_heartbeat_fence_against_control_plane(control, tmp_path):
     app, client = control
     ident = load_or_create(tmp_path / "w.key")
-    register(client, ident)
-    # The lease grant endpoint is the Principal's saga work; set the row directly for this test.
+    client.register(ident, grant(ident))
+    # Lease grants belong to the Principal's saga; set the worker row directly for this test.
     store = app.state.store
-    db = store._connect()
-    db.execute("UPDATE workers SET slot_id=?, lease_epoch=7 WHERE worker_id=?", (SLOT, ident.public_hex))
-    db.commit()
-    db.close()
+
+    def set_lease(epoch):
+        db = store._connect()
+        db.execute("UPDATE workers SET slot_id=?, lease_epoch=? WHERE worker_id=?", (SLOT, epoch, ident.public_hex))
+        db.commit()
+        db.close()
+
+    set_lease(7)
     fence = HeartbeatFence(
         Lease(SLOT, 7), lambda: client.heartbeat(ident, slot_id=SLOT, lease_epoch=7, telemetry=telemetry.sample())
     )
     fence.check()
-    db = store._connect()
-    db.execute("UPDATE workers SET lease_epoch=8 WHERE worker_id=?", (ident.public_hex,))
-    db.commit()
-    db.close()
+    set_lease(8)
     with pytest.raises(Fenced):
         fence.check()
 

@@ -2,8 +2,8 @@
 
 Transport is pluggable so tests can pass FastAPI's TestClient; the default uses
 the standard library over HTTP(S). Registration fields follow the foundation
-contract; registration follows whichever registration layout the installed schema
-package defines (foundation, or provider enrolment from the G1 contracts PR).
+contract; registration carries a provider-signed enrolment grant; the worker never
+holds the control plane's admin token.
 """
 
 from __future__ import annotations
@@ -55,6 +55,43 @@ def enrolment_fields(grant: dict) -> dict:
     }
 
 
+def sign_enrolment(
+    provider_key,
+    *,
+    provider_id: str,
+    pool_id: str,
+    worker_id_hex: str,
+    resource_class: str,
+    capacity: int,
+    not_before: int,
+    expires_at: int,
+) -> dict:
+    """Provider-side: sign a grant authorising one worker key for one pool. Returns the API form."""
+    fields = {
+        "version": "1",
+        "provider_id": provider_id,
+        "pool_id": pool_id,
+        "worker_id": worker_id_hex,
+        "resource_class": RESOURCE_CLASS_CODE[resource_class],
+        "capacity": str(capacity),
+        "not_before": str(not_before),
+        "expires_at": str(expires_at),
+        "signer_id": wire.public_key_hex(provider_key),
+    }
+    signature = wire.sign("enrolment", fields, provider_key)
+    return {
+        "provider_id": provider_id,
+        "pool_id": pool_id,
+        "worker_id": wire.base58_encode(bytes.fromhex(worker_id_hex)),
+        "resource_class": resource_class,
+        "capacity": capacity,
+        "not_before": _iso(not_before),
+        "expires_at": _iso(expires_at),
+        "signer_id": wire.base58_encode(bytes.fromhex(fields["signer_id"])),
+        "signature": base64.b64encode(bytes.fromhex(signature)).decode(),
+    }
+
+
 def _iso(ts: int) -> str:
     return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -80,66 +117,49 @@ def urllib_transport(base_url: str, timeout: float = 5.0):
 
 
 class ControlPlaneClient:
-    def __init__(self, transport, enrolment_token: str | None = None, clock=time.time):
-        self.post, self.token, self.clock = transport, enrolment_token, clock
+    def __init__(self, transport, clock=time.time):
+        self.post, self.clock = transport, clock
         self._last_sequence = 0
 
-    def _call(self, path: str, body: dict, auth: bool = False) -> dict:
-        headers = {"Authorization": f"Bearer {self.token}"} if auth and self.token else {}
-        status, doc = self.post(path, body, headers)
+    def _call(self, path: str, body: dict) -> dict:
+        status, doc = self.post(path, body, {})
         if status >= 300:
             raise ControlPlaneError(status, doc.get("detail", doc))
         return doc
 
-    def register(
-        self,
-        identity: Identity,
-        *,
-        provider_id: str,
-        pool_id: str,
-        resource_class: str,
-        capacity: int,
-        enrolment: dict | None = None,
-    ) -> dict:
-        """Challenge-response registration.
+    def register(self, identity: Identity, enrolment: dict) -> dict:
+        """Challenge-response registration under a provider-signed enrolment grant (API form).
 
-        With the provider enrolment contract (layout `enrolment` present) the
-        provider-signed grant (API form) replaces the bearer token on
-        /nodes/challenge, and the registration signs capacity and the grant digest.
-        Otherwise the foundation contract is used.
+        The grant fixes provider, pool, resource class and capacity; the worker
+        signs them together with the grant digest and the one-time challenge.
         """
-        enrolled = "enrolment" in wire.layouts()
-        if enrolled:
-            if enrolment is None:
-                raise ValueError("this control plane requires a provider-signed enrolment grant")
-            challenge = self._call("/nodes/challenge", enrolment)["challenge"]
-        else:
-            challenge = self._call("/nodes/challenge", {}, auth=True)["challenge"]
+        if wire.base58_decode(enrolment["worker_id"]).hex() != identity.public_hex:
+            raise ValueError("enrolment grant was issued for a different worker key")
+        grant = enrolment_fields(enrolment)
+        challenge = self._call("/nodes/challenge", enrolment)["challenge"]
         issued_at = int(self.clock())
         fields = {
             "version": "1",
-            "provider_id": provider_id,
-            "pool_id": pool_id,
-            "resource_class": RESOURCE_CLASS_CODE[resource_class],
+            "provider_id": grant["provider_id"],
+            "pool_id": grant["pool_id"],
+            "resource_class": grant["resource_class"],
+            "capacity": grant["capacity"],
+            "enrolment_sha256": wire.digest("enrolment", grant),
+            "challenge": challenge,
+            "issued_at": str(issued_at),
+            "signer_id": identity.public_hex,
         }
-        if enrolled:
-            fields["capacity"] = str(capacity)
-            fields["enrolment_sha256"] = wire.digest("enrolment", enrolment_fields(enrolment))
-        fields.update({"challenge": challenge, "issued_at": str(issued_at), "signer_id": identity.public_hex})
         signature = base64.b64encode(bytes.fromhex(identity.sign("registration", fields))).decode()
-        common = {"challenge": challenge, "issued_at": _iso(issued_at), "signer_id": identity.public_b58}
-        if enrolled:
-            body = {"enrolment": enrolment, **common, "signature": signature}
-        else:
-            body = {
-                "provider_id": provider_id,
-                "pool_id": pool_id,
-                "resource_class": resource_class,
-                "capacity": capacity,
-                **common,
+        return self._call(
+            "/nodes/register",
+            {
+                "enrolment": enrolment,
+                "challenge": challenge,
+                "issued_at": _iso(issued_at),
+                "signer_id": identity.public_b58,
                 "signature": signature,
-            }
-        return self._call("/nodes/register", body)
+            },
+        )
 
     def next_sequence(self) -> int:
         """Strictly increasing across restarts on a sane clock (microseconds), and within a process."""

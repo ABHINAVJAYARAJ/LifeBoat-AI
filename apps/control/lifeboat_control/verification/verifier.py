@@ -95,8 +95,6 @@ class Verifier:
             raise ValueError(f"unknown verification policy {policy}")
         if wire.public_key_hex(signing_key) != terms["verifier_id"]:
             raise ValueError("signing key is not the verifier named in the terms")
-        if inputs.rows < int(terms["max_units"]):
-            raise ValueError("fewer input rows than max_units")
         self.key, self.terms, self.inputs, self.policy, self.clock = signing_key, terms, inputs, policy, clock
         self.terms_hash = wire.digest("terms", terms)
         self.agreement_id = terms["agreement_id"]
@@ -158,7 +156,7 @@ class Verifier:
         for i, job in enumerate(jobs):
             try:
                 row, jid, out = job["row"], job["job_id"], job["output"]
-                if not isinstance(row, int) or isinstance(row, bool) or not 0 <= row < self.max_units:
+                if not isinstance(row, int) or isinstance(row, bool) or not 0 <= row < self.inputs.rows:
                     reasons[i] = "row_out_of_range"
                     continue
                 if jid != job_id(self.agreement_id, row):
