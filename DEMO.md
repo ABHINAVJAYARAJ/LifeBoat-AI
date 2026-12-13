@@ -136,47 +136,32 @@ LIFEBOAT_DEMO_UNITS=100 LIFEBOAT_DEMO_OPERATOR=1 FEATHERLESS_API_KEY=<key> make 
 
 The script refuses to start unless the endpoint answers healthy and the programme account is executable. Then press **Start demonstration** in the terminal (section 2).
 
-### Start on Windows (PowerShell)
+### Start on Windows (PowerShell): one script
 
-Not run on Windows by the author. `make demo` and `scripts/demo.sh` are Bash, so the two services are started directly.
+`scripts\demo.ps1` installs on first run, starts the control plane (port 8000) and the terminal (port 5173), checks `/health` and stops both on Ctrl-C. Run under PowerShell 7 on Linux by the author (offline start, wallet creation, refusal of an unfunded wallet); **not yet run on Windows, and not yet run to a successful Devnet start with a wallet created this way.**
 
-Prerequisites: Git, 64-bit Python 3.10 or later, Node.js 22.18 or later, the Devnet payer keypair file saved outside the repository with at least 0.05 SOL on Devnet, and optionally the Featherless key. The Solana CLI is not needed.
+Prerequisites: Git, Python 3.10+ (64-bit), Node.js 22.18+. No Solana CLI.
 
 ```powershell
 git clone https://github.com/ABHINAVJAYARAJ/LifeBoat-AI.git
 cd LifeBoat-AI
-py -3 -m venv .venv
-.\.venv\Scripts\python -m pip install -e ".[dev,chain]"
-cd apps\web; npm ci; cd ..\..
+git checkout devin/1797159306-devnet-windows-runbook      # main, once merged
+powershell -ExecutionPolicy Bypass -File scripts\demo.ps1 -NewWallet   # once: creates the payer wallet, prints its address
+# fund the printed address (below), then:
+$env:FEATHERLESS_API_KEY = "<key>"                        # optional; this window only
+powershell -ExecutionPolicy Bypass -File scripts\demo.ps1
 ```
 
-Window 1, the control plane:
+The banner must say `settlement_mode=devnet, status=ok`. If it says `NOT READY`, do not start a run. Then open http://127.0.0.1:5173 and press **Start demonstration** (fallback: `curl.exe -X POST http://127.0.0.1:8000/demo/runs`, then **Follow existing run**). Without a wallet, or with `-Offline`, the script starts the labelled offline contingency mode (simulated settlement).
 
-```powershell
-$env:LIFEBOAT_API_TOKEN     = "<any private string, 16+ characters>"
-$env:LIFEBOAT_CHAIN_MODE    = "devnet"
-$env:LIFEBOAT_RPC_URL       = "https://api.devnet.solana.com"
-$env:LIFEBOAT_PROGRAM_ID    = "DLJakY5aPt25HH2PZorWzYVLACr7cx1VFYFfSQaQte5H"
-$env:LIFEBOAT_NETWORK_ID    = "1"
-$env:LIFEBOAT_PAYER_KEYPAIR = "C:\Users\<you>\lifeboat\payer.json"
-$env:LIFEBOAT_DEMO_UNITS    = "100"
-$env:LIFEBOAT_DEMO_OPERATOR = "1"
-$env:FEATHERLESS_API_KEY    = "<key>"
-.\.venv\Scripts\python -m lifeboat_control
-```
+### Devnet payer wallet: create and fund without exposing the key
 
-Window 2, the check and the terminal:
+1. `scripts\demo.ps1 -NewWallet` creates a new keypair at `%USERPROFILE%\.lifeboat\devnet-payer.json`, outside the repository, readable only by your Windows account. It never replaces an existing file. It prints the file path and the **address**; the key itself is never printed.
+2. Fund the address with at least 0.05 SOL (ask for 1): open https://faucet.solana.com, choose **Devnet**, paste the address. Only the address goes to the faucet. The RPC airdrop (`solana airdrop`) is closed on Devnet (observed 2026-12-13).
+3. Run `scripts\demo.ps1`. It reads the balance from Devnet and refuses to start below 0.05 SOL.
 
-```powershell
-curl.exe http://127.0.0.1:8000/health      # needs "status":"ok" and "settlement_mode":"devnet"
-cd apps\web; npx vite --host 127.0.0.1 --port 5173
-```
+Rules: never paste, e-mail, screenshot or commit the `.json` file; share only the address. Use this wallet for Devnet only, never one that holds real funds. It pays transaction fees in test SOL and creates a valueless `LBT test token` mint per start. To use a wallet stored elsewhere, set `$env:LIFEBOAT_PAYER_KEYPAIR` to its path. This wallet is separate from the programme's deployer; the programme's fee wallet is read from its on-chain configuration.
 
-Open http://127.0.0.1:5173 and press **Start demonstration**. Fallback: `curl.exe -X POST http://127.0.0.1:8000/demo/runs`, then **Follow existing run** with the returned `run_id` and `token`. The control plane must stay on port 8000, which the terminal's proxy targets. Stop each window with Ctrl-C.
-
-If Devnet does not answer: remove `LIFEBOAT_CHAIN_MODE` (or set it to `offline`), restart the control plane and say "simulated ledger, no chain" (section 4).
-
-The key file stays outside the repository and is never given to the terminal. The Featherless key is an environment setting of the control plane only.
 
 ## Five-minute script
 
