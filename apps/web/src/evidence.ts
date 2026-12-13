@@ -68,6 +68,7 @@ export function executionEvidence(snapshot: Snapshot | null, events: RunEvent[])
 
 const baseUnits = (value: unknown): string | null => typeof value === 'string' && /^(0|[1-9][0-9]{0,19})$/.test(value) &&
   BigInt(value) <= 18_446_744_073_709_551_615n ? value : null;
+const offerId = (value: unknown): string | null => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value) ? value : null;
 
 /** Market lane's allowlisted offer.quoted.payload.market summary; no model calls in the browser. */
 export function negotiationEvidence(snapshot: Snapshot | null, events: RunEvent[]) {
@@ -82,6 +83,7 @@ export function negotiationEvidence(snapshot: Snapshot | null, events: RunEvent[
   const fallback = market.negotiation_live === false && mode?.startsWith('NOT LIVE') === true;
   const compensation = baseUnits(market.seller_comp_base_units);
   return { event, mode: live || fallback ? mode : null, live, fallback,
+    currentOfferId: offerId(market.current_offer_id), futureOfferId: offerId(market.future_offer_id),
     cash: baseUnits(market.cash_base_units), economic: baseUnits(market.economic_base_units),
     sellerNet: baseUnits(market.seller_net_base_units),
     sellerCompensation: compensation === agreement.terms.seller_comp_base_units ? compensation : null,

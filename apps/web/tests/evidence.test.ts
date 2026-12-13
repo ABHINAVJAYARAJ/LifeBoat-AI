@@ -68,16 +68,20 @@ test('checkpoint and restore inspection requires a measured worker acknowledgeme
 test('negotiation output stays bound to this run and terms, labels fallback, and rejects unsafe economics', () => {
   const run = { ...snapshot, agreement: { ...snapshot.agreement!, terms: { ...snapshot.agreement!.terms, seller_comp_base_units: '15000000' } } } as Snapshot;
   const market = { negotiation_mode: 'LIVE / featherless (configured model)', negotiation_live: true,
-    cash_base_units: '30000000', economic_base_units: '38000000', seller_net_base_units: '13000000', seller_comp_base_units: '15000000' };
+    cash_base_units: '30000000', economic_base_units: '38000000', seller_net_base_units: '13000000', seller_comp_base_units: '15000000',
+    current_offer_id: '12345678-1234-1234-1234-123456789abc', future_offer_id: '87654321-1234-1234-1234-123456789abc' };
   const quote = event(2, 'offer.quoted', { agreement_id: 'agreement', terms_hash: 'hash', market });
   assert.equal(negotiationEvidence(run, [quote])?.live, true);
   assert.equal(negotiationEvidence(run, [quote])?.cash, '30000000');
   assert.equal(negotiationEvidence(run, [quote])?.sellerCompensation, '15000000');
+  assert.equal(negotiationEvidence(run, [quote])?.currentOfferId, market.current_offer_id);
+  assert.equal(negotiationEvidence(run, [quote])?.futureOfferId, market.future_offer_id);
   const changed = (patch: Record<string, unknown>) => ({ ...quote, payload: { ...quote.payload, market: { ...market, ...patch } } });
   const fallback = negotiationEvidence(run, [changed({ negotiation_mode: 'NOT LIVE / deterministic fallback (timeout)', negotiation_live: false })]);
   assert.equal(fallback?.live, false);
   assert.equal(fallback?.fallback, true);
   assert.equal(negotiationEvidence(run, [changed({ negotiation_live: false })])?.mode, null);
+  assert.equal(negotiationEvidence(run, [changed({ current_offer_id: '<invalid>' })])?.currentOfferId, null);
   assert.equal(negotiationEvidence(run, [changed({ cash_base_units: '0.03', economic_base_units: '18446744073709551616', seller_comp_base_units: '1' })])?.cash, null);
   assert.equal(negotiationEvidence(run, [changed({ seller_comp_base_units: '1' })])?.sellerCompensation, null);
   for (const unsafe of [{ ...quote, run_id: 'foreign' }, { ...quote, seq: 13 }, { ...quote, provenance: 'REPLAY' as const },

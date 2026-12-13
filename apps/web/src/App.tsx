@@ -216,6 +216,8 @@ export default function App() {
       {!replay && negotiation && <><div className="section-heading ruled"><h3>Negotiation outcome</h3><Source value="CONFIGURED" /></div>
         <p className="allocation-note">{negotiation.live ? 'Controller reports live model negotiation' : negotiation.fallback ? 'NOT LIVE · deterministic fallback' : 'Negotiation mode unknown'}</p>
         {negotiation.mode && <p className="table-note">{negotiation.mode}</p>}
+        {negotiation.currentOfferId && negotiation.futureOfferId && <button className="evidence-link" aria-label={`Inspect selected current offer ${negotiation.currentOfferId} and future offer ${negotiation.futureOfferId}`} onClick={() => open('Selected offers · agreement binding', { current_offer_id: negotiation.currentOfferId, future_offer_id: negotiation.futureOfferId, event: negotiation.event, agreement: snapshot?.agreement, note: 'Controller-reported selection, not independent proof of capacity reservation or payment.' })}>Current {short(negotiation.currentOfferId)} → future {short(negotiation.futureOfferId)} <span>↗</span></button>}
+        <p className="table-note mono">Bound terms · {short(snapshot?.agreement?.terms_hash)}</p>
         <dl className="payouts" aria-label="Quoted economics in integer base units">{[
           ['Quoted cash', negotiation.cash], ['Economic cost estimate', negotiation.economic],
           ['Seller compensation', negotiation.sellerCompensation], ['Seller net estimate', negotiation.sellerNet],
