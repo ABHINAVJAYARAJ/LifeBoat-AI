@@ -481,12 +481,13 @@ class Deal:
     def meter_raw(self, key: bytes, signature: bytes, receipt: bytes):
         return ix.accept_meter(self.address, key, signature, receipt, payer=self.world.payer.pubkey())
 
-    def meter_to(self, units: int) -> list[str]:
+    def meter_to(self, units: int, receipt=None) -> list[str]:
         """Accept jobs one receipt at a time until the chain's count is `units`.
         Receipts go two to a transaction and are sent in order without waiting
         for each; after every batch the count is read back from the chain, so
         a dropped or reordered transaction is simply sent again. Returns the
-        signatures of the transactions that were sent."""
+        signatures of the transactions that were sent. `receipt(n)` supplies
+        receipt number `n` already signed, instead of one made here."""
         w = self.world
         sent: list[str] = []
         stalls = 0
@@ -500,7 +501,8 @@ class Deal:
             for first in range(done + 1, upto + 1, 2):
                 instructions = []
                 for n in range(first, min(first + 2, upto + 1)):
-                    instructions += self.meter_raw(*self.receipt(n, now=now, lease_epoch=epoch))
+                    triple = receipt(n) if receipt else self.receipt(n, now=now, lease_epoch=epoch)
+                    instructions += self.meter_raw(*triple)
                 message = Message.new_with_blockhash(instructions, w.payer.pubkey(), blockhash)
                 last = str(
                     w.rpc.call(
