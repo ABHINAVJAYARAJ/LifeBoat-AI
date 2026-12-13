@@ -1,0 +1,407 @@
+[
+  {
+    "rejected": false,
+    "events": [
+      {
+        "event": "Research checkpoint saved; worker exited",
+        "elapsed_ms": 935.01,
+        "step": 40,
+        "loss": 0.40810460066051535,
+        "pid": 16593,
+        "checkpoint": "f02a896fa8e4d53b67f5eab8624f506157a11fc85ce0c51ceeca14c3410d5496"
+      },
+      {
+        "event": "Two reservation owners exchanged atomically in local ledger",
+        "elapsed_ms": 937.0,
+        "slots": {
+          "now": "bank",
+          "later": "research"
+        }
+      },
+      {
+        "event": "Bank risk workload executed",
+        "elapsed_ms": 1675.21,
+        "jobs": 1000,
+        "pid": 16594,
+        "output": "2a9600e15e464d9a9963e289cb7bc169c49d94c64119485873c5b56ec0ee1d11"
+      },
+      {
+        "event": "Independent full recomputation accepted valid output; rejected corrupted copy",
+        "elapsed_ms": 1687.49,
+        "valid": true
+      },
+      {
+        "event": "Research workload resumed in a new process",
+        "elapsed_ms": 2373.41,
+        "step": 100,
+        "loss": 0.2932120915377477,
+        "pid": 16595,
+        "checkpoint": "f19a13d8db0ea10cd305a202c13c8c173ba8df0d1b8d0348f62cb088892c39be"
+      },
+      {
+        "event": "Resumed model exactly matched uninterrupted reference",
+        "elapsed_ms": 3134.56,
+        "exact": true
+      },
+      {
+        "event": "Local settlement completed; duplicate payment rejected",
+        "elapsed_ms": 3137.33,
+        "payments": [
+          [
+            "seller",
+            1500,
+            "research"
+          ],
+          [
+            "fee",
+            300,
+            "provider/platform"
+          ]
+        ],
+        "replay_rejected": true
+      }
+    ],
+    "timings": {
+      "train_first_ms": 929.75,
+      "bank_ms": 738.15,
+      "resume_ms": 685.89,
+      "baseline_ms": 760.45
+    },
+    "exact": true,
+    "risk_jobs": 1000,
+    "initial_step": 40,
+    "final_step": 100,
+    "loss": 0.2932120915377477,
+    "buyer_cash": 18,
+    "seller_compensation": 15,
+    "alternative_cash": 60,
+    "fee": 3,
+    "cash_saved": 42,
+    "replay_rejected": true,
+    "scope": "CPU subprocesses, logical single slot, synthetic financial calculations, simulated USDC ledger; no blockchain or GPU."
+  },
+  {
+    "rejected": false,
+    "events": [
+      {
+        "event": "Research checkpoint saved; worker exited",
+        "elapsed_ms": 666.15,
+        "step": 40,
+        "loss": 0.40810460066051535,
+        "pid": 16597,
+        "checkpoint": "f02a896fa8e4d53b67f5eab8624f506157a11fc85ce0c51ceeca14c3410d5496"
+      },
+      {
+        "event": "Two reservation owners exchanged atomically in local ledger",
+        "elapsed_ms": 668.3,
+        "slots": {
+          "now": "bank",
+          "later": "research"
+        }
+      },
+      {
+        "event": "Bank risk workload executed",
+        "elapsed_ms": 1321.63,
+        "jobs": 1000,
+        "pid": 16598,
+        "output": "2a9600e15e464d9a9963e289cb7bc169c49d94c64119485873c5b56ec0ee1d11"
+      },
+      {
+        "event": "Independent full recomputation accepted valid output; rejected corrupted copy",
+        "elapsed_ms": 1330.01,
+        "valid": true
+      },
+      {
+        "event": "Research workload resumed in a new process",
+        "elapsed_ms": 2046.14,
+        "step": 100,
+        "loss": 0.2932120915377477,
+        "pid": 16599,
+        "checkpoint": "f19a13d8db0ea10cd305a202c13c8c173ba8df0d1b8d0348f62cb088892c39be"
+      },
+      {
+        "event": "Resumed model exactly matched uninterrupted reference",
+        "elapsed_ms": 2920.72,
+        "exact": true
+      },
+      {
+        "event": "Local settlement completed; duplicate payment rejected",
+        "elapsed_ms": 2922.88,
+        "payments": [
+          [
+            "seller",
+            1500,
+            "research"
+          ],
+          [
+            "fee",
+            300,
+            "provider/platform"
+          ]
+        ],
+        "replay_rejected": true
+      }
+    ],
+    "timings": {
+      "train_first_ms": 662.52,
+      "bank_ms": 653.27,
+      "resume_ms": 716.06,
+      "baseline_ms": 873.94
+    },
+    "exact": true,
+    "risk_jobs": 1000,
+    "initial_step": 40,
+    "final_step": 100,
+    "loss": 0.2932120915377477,
+    "buyer_cash": 18,
+    "seller_compensation": 15,
+    "alternative_cash": 60,
+    "fee": 3,
+    "cash_saved": 42,
+    "replay_rejected": true,
+    "scope": "CPU subprocesses, logical single slot, synthetic financial calculations, simulated USDC ledger; no blockchain or GPU."
+  },
+  {
+    "rejected": false,
+    "events": [
+      {
+        "event": "Research checkpoint saved; worker exited",
+        "elapsed_ms": 659.09,
+        "step": 40,
+        "loss": 0.40810460066051535,
+        "pid": 16601,
+        "checkpoint": "f02a896fa8e4d53b67f5eab8624f506157a11fc85ce0c51ceeca14c3410d5496"
+      },
+      {
+        "event": "Two reservation owners exchanged atomically in local ledger",
+        "elapsed_ms": 661.43,
+        "slots": {
+          "now": "bank",
+          "later": "research"
+        }
+      },
+      {
+        "event": "Bank risk workload executed",
+        "elapsed_ms": 1350.5,
+        "jobs": 1000,
+        "pid": 16602,
+        "output": "2a9600e15e464d9a9963e289cb7bc169c49d94c64119485873c5b56ec0ee1d11"
+      },
+      {
+        "event": "Independent full recomputation accepted valid output; rejected corrupted copy",
+        "elapsed_ms": 1359.87,
+        "valid": true
+      },
+      {
+        "event": "Research workload resumed in a new process",
+        "elapsed_ms": 2058.08,
+        "step": 100,
+        "loss": 0.2932120915377477,
+        "pid": 16603,
+        "checkpoint": "f19a13d8db0ea10cd305a202c13c8c173ba8df0d1b8d0348f62cb088892c39be"
+      },
+      {
+        "event": "Resumed model exactly matched uninterrupted reference",
+        "elapsed_ms": 2882.86,
+        "exact": true
+      },
+      {
+        "event": "Local settlement completed; duplicate payment rejected",
+        "elapsed_ms": 2885.84,
+        "payments": [
+          [
+            "seller",
+            1500,
+            "research"
+          ],
+          [
+            "fee",
+            300,
+            "provider/platform"
+          ]
+        ],
+        "replay_rejected": true
+      }
+    ],
+    "timings": {
+      "train_first_ms": 655.81,
+      "bank_ms": 689.0,
+      "resume_ms": 698.14,
+      "baseline_ms": 824.23
+    },
+    "exact": true,
+    "risk_jobs": 1000,
+    "initial_step": 40,
+    "final_step": 100,
+    "loss": 0.2932120915377477,
+    "buyer_cash": 18,
+    "seller_compensation": 15,
+    "alternative_cash": 60,
+    "fee": 3,
+    "cash_saved": 42,
+    "replay_rejected": true,
+    "scope": "CPU subprocesses, logical single slot, synthetic financial calculations, simulated USDC ledger; no blockchain or GPU."
+  },
+  {
+    "rejected": false,
+    "events": [
+      {
+        "event": "Research checkpoint saved; worker exited",
+        "elapsed_ms": 687.92,
+        "step": 40,
+        "loss": 0.40810460066051535,
+        "pid": 16605,
+        "checkpoint": "f02a896fa8e4d53b67f5eab8624f506157a11fc85ce0c51ceeca14c3410d5496"
+      },
+      {
+        "event": "Two reservation owners exchanged atomically in local ledger",
+        "elapsed_ms": 689.77,
+        "slots": {
+          "now": "bank",
+          "later": "research"
+        }
+      },
+      {
+        "event": "Bank risk workload executed",
+        "elapsed_ms": 1492.73,
+        "jobs": 1000,
+        "pid": 16606,
+        "output": "2a9600e15e464d9a9963e289cb7bc169c49d94c64119485873c5b56ec0ee1d11"
+      },
+      {
+        "event": "Independent full recomputation accepted valid output; rejected corrupted copy",
+        "elapsed_ms": 1501.02,
+        "valid": true
+      },
+      {
+        "event": "Research workload resumed in a new process",
+        "elapsed_ms": 2287.53,
+        "step": 100,
+        "loss": 0.2932120915377477,
+        "pid": 16607,
+        "checkpoint": "f19a13d8db0ea10cd305a202c13c8c173ba8df0d1b8d0348f62cb088892c39be"
+      },
+      {
+        "event": "Resumed model exactly matched uninterrupted reference",
+        "elapsed_ms": 3369.63,
+        "exact": true
+      },
+      {
+        "event": "Local settlement completed; duplicate payment rejected",
+        "elapsed_ms": 3373.74,
+        "payments": [
+          [
+            "seller",
+            1500,
+            "research"
+          ],
+          [
+            "fee",
+            300,
+            "provider/platform"
+          ]
+        ],
+        "replay_rejected": true
+      }
+    ],
+    "timings": {
+      "train_first_ms": 684.53,
+      "bank_ms": 802.91,
+      "resume_ms": 786.42,
+      "baseline_ms": 1081.48
+    },
+    "exact": true,
+    "risk_jobs": 1000,
+    "initial_step": 40,
+    "final_step": 100,
+    "loss": 0.2932120915377477,
+    "buyer_cash": 18,
+    "seller_compensation": 15,
+    "alternative_cash": 60,
+    "fee": 3,
+    "cash_saved": 42,
+    "replay_rejected": true,
+    "scope": "CPU subprocesses, logical single slot, synthetic financial calculations, simulated USDC ledger; no blockchain or GPU."
+  },
+  {
+    "rejected": false,
+    "events": [
+      {
+        "event": "Research checkpoint saved; worker exited",
+        "elapsed_ms": 934.79,
+        "step": 40,
+        "loss": 0.40810460066051535,
+        "pid": 16609,
+        "checkpoint": "f02a896fa8e4d53b67f5eab8624f506157a11fc85ce0c51ceeca14c3410d5496"
+      },
+      {
+        "event": "Two reservation owners exchanged atomically in local ledger",
+        "elapsed_ms": 939.38,
+        "slots": {
+          "now": "bank",
+          "later": "research"
+        }
+      },
+      {
+        "event": "Bank risk workload executed",
+        "elapsed_ms": 1856.42,
+        "jobs": 1000,
+        "pid": 16610,
+        "output": "2a9600e15e464d9a9963e289cb7bc169c49d94c64119485873c5b56ec0ee1d11"
+      },
+      {
+        "event": "Independent full recomputation accepted valid output; rejected corrupted copy",
+        "elapsed_ms": 1864.85,
+        "valid": true
+      },
+      {
+        "event": "Research workload resumed in a new process",
+        "elapsed_ms": 2643.98,
+        "step": 100,
+        "loss": 0.2932120915377477,
+        "pid": 16611,
+        "checkpoint": "f19a13d8db0ea10cd305a202c13c8c173ba8df0d1b8d0348f62cb088892c39be"
+      },
+      {
+        "event": "Resumed model exactly matched uninterrupted reference",
+        "elapsed_ms": 3510.39,
+        "exact": true
+      },
+      {
+        "event": "Local settlement completed; duplicate payment rejected",
+        "elapsed_ms": 3514.58,
+        "payments": [
+          [
+            "seller",
+            1500,
+            "research"
+          ],
+          [
+            "fee",
+            300,
+            "provider/platform"
+          ]
+        ],
+        "replay_rejected": true
+      }
+    ],
+    "timings": {
+      "train_first_ms": 924.82,
+      "bank_ms": 916.95,
+      "resume_ms": 779.11,
+      "baseline_ms": 865.82
+    },
+    "exact": true,
+    "risk_jobs": 1000,
+    "initial_step": 40,
+    "final_step": 100,
+    "loss": 0.2932120915377477,
+    "buyer_cash": 18,
+    "seller_compensation": 15,
+    "alternative_cash": 60,
+    "fee": 3,
+    "cash_saved": 42,
+    "replay_rejected": true,
+    "scope": "CPU subprocesses, logical single slot, synthetic financial calculations, simulated USDC ledger; no blockchain or GPU."
+  }
+]
