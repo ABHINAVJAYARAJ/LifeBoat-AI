@@ -16,6 +16,12 @@ from lifeboat_schema import wire
 CLOCK_SKEW_SECS = 30
 
 
+def _epoch(value) -> int:
+    if type(value) is not int or value < 0:
+        raise ValueError("lease epoch must be a non-negative integer")
+    return value
+
+
 class ReceiptRejected(ValueError):
     def __init__(self, reason: str):
         super().__init__(reason)
@@ -23,22 +29,45 @@ class ReceiptRejected(ValueError):
 
 
 class ReceiptValidator:
-    def __init__(self, terms: dict, *, slot_id: str, lease_epoch: int, clock=time.time):
+    """One agreement's receipt stream on the slot named in the terms. Terminal once settled."""
+
+    def __init__(self, terms: dict, *, lease_epoch: int, slot_id: str | None = None, clock=time.time):
         self.terms, self.clock = terms, clock
         self.terms_hash = wire.digest("terms", terms)
-        self.slot_id, self.lease_epoch = slot_id, lease_epoch
+        self.slot_id = terms["current_slot_id"]
+        if slot_id is not None and slot_id != self.slot_id:
+            raise ValueError("slot is bound to the terms' current_slot_id")
+        self.lease_epoch = _epoch(lease_epoch)
         self.cumulative, self.sequence = 0, 0
         self.job_ids: set[str] = set()
+        self.settled = False
 
     def advance_lease(self, slot_id: str, lease_epoch: int) -> None:
-        """Failover: later receipts must carry the new epoch. Accepted counts carry over."""
-        if lease_epoch <= self.lease_epoch:
+        """Failover: later receipts must carry the new, higher epoch. Accepted counts carry over."""
+        if self.settled:
+            raise ValueError("agreement already settled")
+        if slot_id != self.slot_id:
+            raise ValueError("slot is bound to the terms' current_slot_id")
+        if _epoch(lease_epoch) <= self.lease_epoch:
             raise ValueError("lease epoch must increase")
-        self.slot_id, self.lease_epoch = slot_id, lease_epoch
+        self.lease_epoch = lease_epoch
+
+    def settle(self) -> int:
+        """Close the stream: return the payable cumulative count; every later receipt is rejected."""
+        if self.settled:
+            raise ValueError("agreement already settled")
+        self.settled = True
+        return self.cumulative
 
     def validate(self, receipt: dict) -> int:
         """Accept the next receipt or raise ReceiptRejected. Returns the new payable cumulative count."""
-        f, sig = receipt.get("fields") or {}, receipt.get("signature", "")
+        if self.settled:
+            raise ReceiptRejected("settled")
+        if not isinstance(receipt, dict):
+            raise ReceiptRejected("malformed")
+        f, sig = receipt.get("fields"), receipt.get("signature")
+        if not isinstance(f, dict) or not isinstance(sig, str):
+            raise ReceiptRejected("malformed")
         t = self.terms
         static = {
             "version": "1",
