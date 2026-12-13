@@ -170,7 +170,7 @@ export default function App() {
     <header className="topbar"><a className="brand" href="#terminal" aria-label="LifeBoat compute exchange">
       <svg width="25" height="25" viewBox="0 0 28 28" fill="none" aria-hidden="true"><path d="M4 9h20l-5 13H9L4 9Z" stroke="currentColor" strokeWidth="1.6"/><path d="M9 9 14 3l5 6M9 15h10" stroke="currentColor" strokeWidth="1.6"/></svg>
       LifeBoat<span className="brand-rule" /> <span className="brand-sub">COMPUTE EXCHANGE</span></a>
-      <div className="header-controls"><span className="environment">{replay ? 'OFFLINE CONTINGENCY' : 'OPERATOR TERMINAL'}</span>
+      <div className="header-controls"><a href="?">Product story</a><span className="environment">{replay ? 'OFFLINE CONTINGENCY' : 'OPERATOR TERMINAL'}</span>
         <button className="connection-button" onClick={openConnection} disabled={starting}>
           <span className={`dot ${replay ? 'purple-dot' : connection === 'following' ? 'neutral-dot' : 'amber-dot'}`} />
           {replay ? 'Offline replay' : !session ? 'Connect observer' : tokenExpired ? 'Read token expired' : connection === 'following' ? 'Controller connected' : connection === 'closed' ? 'Stream complete' : connection}</button>
