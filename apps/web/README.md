@@ -39,6 +39,16 @@ Open http://127.0.0.1:5173. `npm run build` produces `dist/`; `npm run preview` 
 - Optional self-described `metrics` display requires `{name, value: finite number, unit, occurred_at: ISO datetime, source, provenance}`. This is a display convention, **not** a shared-schema change. Other metric shapes are available in the inspector and shown as UNKNOWN in the overview until a typed contract is approved.
 - Replay controls affect fixtures only; there is no pause/reset endpoint or destructive failure injection. Reduced motion respects the OS preference and can also be selected in the footer. The inspector uses native modal focus containment, Escape dismissal and focus restoration.
 
+## Operator surface and offline contingency
+
+The terminal opens disconnected, never in a fixture run. The operator can follow an existing run using its scoped read token. One-click execution requires the integration lane's approved server-side runner; the frontend does not invent a start endpoint, accept privileged credentials or call a stored-run creation endpoint and label it execution.
+
+The footer offers an explicit **Offline contingency replay** only while disconnected. Its play/pause, scenario and illustrative-bond controls never enter the controller view. Returning to the operator clears the replay; disconnecting a live observer never starts a replay or cancels backend work.
+
+Controller mode removes unimplemented route comparisons, decorative depth bars and empty p95/throughput/queue tiles. Only self-described `MEASURED` telemetry is rendered. Simulated settlement amounts remain available in the raw snapshot but are not shown as operator money flows; the signed agreement's configured authorisation cap is not a funded balance. Chain-backed allocations keep their exact base units and confirmation labels. Actual returned signatures open a transaction inspector; only confirmed Devnet transactions get public explorer links.
+
+Accepted-unit progress comes from retained `MEASURED`, verifier-sourced receipts bound to the current agreement, terms and slot, not from saga position. Unsafe, mismatched or over-cap counts stay unknown. Measured worker checkpoint/restore acknowledgements expose their signed `subject_sha256` and raw event, without claiming independent browser verification or reference-weight equality. Bounded history can leave either observation unknown.
+
 ## Product clarity and accessibility
 
 - The live five-phase lifecycle highlights only the phase of the reported state; it never checks off earlier phases or infers missing events. Disputes, recovery, aborts and rejections have no active normal phase. Plain-language state guidance explains what is known and what still needs evidence. Replay retains its separate frame controls rather than duplicating the live rail.
