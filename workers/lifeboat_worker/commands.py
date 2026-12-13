@@ -56,21 +56,11 @@ def sign(
     return {"fields": fields, "signature": wire.sign("command", fields, controller_key)}
 
 
-def verify(
-    command: dict,
-    *,
-    terms: dict,
-    slot_id: str,
-    lease_epoch: int,
-    seen: MutableSet[str],
-    kind: str | None = None,
-    now: int | None = None,
-) -> str:
-    """Return the command kind name, or raise CommandRejected. Records the command id in `seen` on success.
+def check_binding(command: dict, *, terms: dict, slot_id: str, lease_epoch: int, kind: str) -> dict:
+    """Return the command's fields if it is bound to these terms, slot, epoch and kind, else raise CommandRejected.
 
     Binding (controller key, signature, network, agreement, terms hash, slot, epoch, kind,
-    deadline within the terms) is `lifeboat_schema.collateral.command_reject_reason`; the
-    worker adds its clock, the response window and replay.
+    deadline within the terms) is `lifeboat_schema.collateral.command_reject_reason`.
     """
     if not terms.get(CONTROLLER_FIELD):
         raise CommandRejected("terms bind no controller key")
@@ -78,14 +68,31 @@ def verify(
     if not isinstance(f, dict) or not isinstance(sig, str):
         raise CommandRejected("malformed command")
     try:
-        want = str(KIND[kind]) if kind is not None else str(f.get("kind"))
         reason = collateral.command_reject_reason(
-            f, sig, terms=terms, slot_id=slot_id, lease_epoch=lease_epoch, kind=want
+            f, sig, terms=terms, slot_id=slot_id, lease_epoch=lease_epoch, kind=str(KIND[kind])
         )
     except (ValueError, KeyError, TypeError):
         reason = "malformed command"
     if reason:
         raise CommandRejected(reason)
+    return f
+
+
+def verify(
+    command: dict,
+    *,
+    terms: dict,
+    slot_id: str,
+    lease_epoch: int,
+    seen: MutableSet[str],
+    kind: str,
+    now: int | None = None,
+) -> str:
+    """Return the command kind name, or raise CommandRejected. Records the command id in `seen` on success.
+
+    `check_binding`, then the worker's clock, the response window and replay.
+    """
+    f = check_binding(command, terms=terms, slot_id=slot_id, lease_epoch=lease_epoch, kind=kind)
     now = int(time.time()) if now is None else now
     if int(f["issued_at"]) > now + CLOCK_SKEW_SECS:
         raise CommandRejected("issued in the future")
@@ -107,17 +114,39 @@ def load(path: str | Path) -> dict:
     return doc
 
 
-class SeenCommands(set):
-    """Command ids this worker has acted on, kept durably next to its checkpoints so a restart cannot replay one."""
+class AckStore(dict):
+    """command_id -> the ack this worker signed for it, fsynced next to its checkpoints.
+
+    An id is spent only together with its signed ack (one record), so a restart or a lost
+    output can re-emit the identical ack instead of losing it or signing a second one.
+    A torn final record (crash mid-write) is ignored: its ack was never returned.
+    """
 
     def __init__(self, path: str | Path):
         self.path = Path(path)
-        super().__init__(self.path.read_text().split() if self.path.exists() else ())
+        super().__init__()
+        if not self.path.exists():
+            return
+        try:
+            text = self.path.read_bytes().decode("utf-8")
+            lines = text.split("\n")[:-1]  # drop the unterminated tail
+            for line in lines:
+                rec = json.loads(line)
+                if not isinstance(rec, dict) or not isinstance(rec.get("command_id"), str):
+                    raise ValueError("bad record")
+                if not isinstance(rec.get("ack"), dict):
+                    raise ValueError("bad record")
+                super().__setitem__(rec["command_id"], rec["ack"])
+        except (OSError, ValueError) as exc:
+            raise CommandRejected(f"command store {self.path.name} is unreadable: {exc}") from None
 
-    def add(self, command_id: str) -> None:
-        super().add(command_id)
+    def add(self, command_id: str, ack: dict) -> None:
+        if command_id in self:
+            raise CommandRejected("command replayed")
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        line = json.dumps({"command_id": command_id, "ack": ack}, separators=(",", ":"), sort_keys=True)
         with open(self.path, "a") as fh:
-            fh.write(command_id + "\n")
+            fh.write(line + "\n")
             fh.flush()
             os.fsync(fh.fileno())
+        super().__setitem__(command_id, ack)

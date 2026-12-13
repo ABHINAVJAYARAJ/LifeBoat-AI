@@ -6,7 +6,7 @@ import copy
 
 import pytest
 from lifeboat_schema import vectors, wire
-from lifeboat_worker.commands import CommandRejected, sign, verify
+from lifeboat_worker.commands import AckStore, CommandRejected, sign, verify
 
 CONTROLLER = vectors.key("controller")
 TERMS, _ = vectors.base_fields()["terms"]
@@ -34,9 +34,9 @@ def test_terms_bind_the_controller_key():
 
 def test_valid_command_is_accepted_once():
     seen: set[str] = set()
-    assert verify(cmd(), terms=TERMS, slot_id=SLOT, lease_epoch=EPOCH, seen=seen, now=NOW) == "stop"
+    assert verify(cmd(), terms=TERMS, slot_id=SLOT, lease_epoch=EPOCH, seen=seen, kind="stop", now=NOW) == "stop"
     with pytest.raises(CommandRejected, match="replayed"):
-        verify(cmd(), terms=TERMS, slot_id=SLOT, lease_epoch=EPOCH, seen=seen, now=NOW)
+        verify(cmd(), terms=TERMS, slot_id=SLOT, lease_epoch=EPOCH, seen=seen, kind="stop", now=NOW)
 
 
 OTHER_TERMS = {**TERMS, "rate_base_units": str(int(TERMS["rate_base_units"]) + 1)}
@@ -60,11 +60,30 @@ def test_attack_is_refused_and_records_nothing(name):
     seen = {vectors.uid("earlier")}
     before = copy.copy(seen)
     with pytest.raises(CommandRejected):
-        verify(ATTACKS[name](), terms=TERMS, slot_id=SLOT, lease_epoch=EPOCH, seen=seen, now=NOW)
+        verify(ATTACKS[name](), terms=TERMS, slot_id=SLOT, lease_epoch=EPOCH, seen=seen, kind="stop", now=NOW)
     assert seen == before
 
 
 def test_terms_without_a_controller_key_refuse_every_command():
     terms = {k: v for k, v in TERMS.items() if k != "controller_id"}
     with pytest.raises(CommandRejected, match="no controller"):
-        verify(cmd(), terms=terms, slot_id=SLOT, lease_epoch=EPOCH, seen=set(), now=NOW)
+        verify(cmd(), terms=terms, slot_id=SLOT, lease_epoch=EPOCH, seen=set(), kind="stop", now=NOW)
+
+
+def test_a_window_shorter_than_min_response_is_still_obeyed():
+    """The worker obeys an authenticated command with a short window; attribution calls it CONTROLLER_FAILURE."""
+    short = cmd(issued_at=NOW, respond_by=NOW + 1)
+    assert int(TERMS["min_response_secs"]) > 1
+    assert verify(short, terms=TERMS, slot_id=SLOT, lease_epoch=EPOCH, seen=set(), kind="stop", now=NOW) == "stop"
+
+
+def test_ack_store_keeps_acks_and_ignores_a_torn_tail(tmp_path):
+    path = tmp_path / "commands.seen"
+    store = AckStore(path)
+    store.add("a", {"fields": {"kind": "2"}, "signature": "s"})
+    with pytest.raises(CommandRejected, match="replayed"):
+        store.add("a", {"fields": {"kind": "2"}, "signature": "t"})
+    with open(path, "a") as fh:
+        fh.write('{"command_id":"b","ack":{')  # crash mid-write
+    again = AckStore(path)
+    assert again == {"a": {"fields": {"kind": "2"}, "signature": "s"}}

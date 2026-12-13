@@ -21,7 +21,7 @@ from lifeboat_worker.fence import (
 from lifeboat_worker.g1 import write_command
 from lifeboat_worker.identity import load_or_create
 
-from .compute_helpers import run_cli, terms_now
+from .compute_helpers import run_cli, spawn_cli, terms_now
 from .conftest import AUTH, TOKEN
 
 SLOT = vectors.uid("slot-current")
@@ -353,7 +353,7 @@ def _forged_stop(tmp_path, terms, key=None, **changes):
 
 @pytest.mark.parametrize(
     "case",
-    ["wrong signer", "wrong epoch", "wrong kind", "replayed", "unsigned"],
+    ["wrong signer", "wrong epoch", "wrong kind", "unsigned"],
 )
 def test_worker_refuses_an_unverified_command_before_acting(tmp_path, case):
     terms = terms_now()
@@ -373,15 +373,105 @@ def test_worker_refuses_an_unverified_command_before_acting(tmp_path, case):
         doc = json.loads(open(write_command(tmp_path, "c1", "stop", terms, SLOT, 7)).read())
         (tmp_path / "unsigned.json").write_text(json.dumps({"fields": doc["fields"], "signature": ""}))
         flag = ["--stop-command", "unsigned.json"]
-    else:
-        flag = ["--stop-command", write_command(tmp_path, "c1", "stop", terms, SLOT, 7)]
-        rc, out = run_cli([*base, *flag], tmp_path)
-        assert rc == 0 and len(out["acks"]) == 1
-        base[base.index("40")] = "50"
     rc, out = run_cli([*base, *flag], tmp_path)
     assert rc == 6 and out["outcome"] == "command_rejected" and out["acks"] == []
-    if case != "replayed":
-        assert training.checkpoint_name(40) not in [p.name for p in (tmp_path / "c").glob("*.ckpt")]
+    assert training.checkpoint_name(40) not in [p.name for p in (tmp_path / "c").glob("*.ckpt")]
+
+
+def _cmd_setup(tmp_path):
+    terms = terms_now()
+    (tmp_path / "terms.json").write_text(json.dumps(terms))
+    ident = load_or_create(tmp_path / "w.key")
+    lease_file(tmp_path / "lease", 7, ident.public_hex)
+    base = ["train", "--key", "w.key", "--lease-file", "lease", "--slot", SLOT, "--epoch", "7"]
+    return terms, ident, base + ["--dir", "c", "--terms", "terms.json"]
+
+
+def test_a_redelivered_stop_reemits_its_ack_and_does_nothing_else(tmp_path):
+    terms, _, base = _cmd_setup(tmp_path)
+    stop = ["--stop-command", write_command(tmp_path, "c1", "stop", terms, SLOT, 7)]
+    rc, first = run_cli([*base, "--stop-at", "40", *stop], tmp_path)
+    assert rc == 0 and len(first["acks"]) == 1
+    # A replay asking to stop somewhere else gets the same proof back and moves nothing.
+    rc, again = run_cli([*base, "--stop-at", "50", *stop], tmp_path)
+    assert rc == 0 and again["outcome"] == "redelivered" and again["acks"] == first["acks"]
+    assert training.checkpoint_name(50) not in [p.name for p in (tmp_path / "c").glob("*.ckpt")]
+    # The same id signed for another kind is still a replay.
+    other = ["--resume-command", write_command(tmp_path, "c1", "resume", terms, SLOT, 7)]
+    rc, out = run_cli([*base, *other], tmp_path)
+    assert rc == 6 and "replayed" in out["reason"]
+
+
+def _start_resume(tmp_path, terms, base):
+    rc, stopped = run_cli(
+        [*base, "--stop-at", "40", "--stop-command", write_command(tmp_path, "c1", "stop", terms, SLOT, 7)], tmp_path
+    )
+    assert rc == 0
+    resume = ["--resume-command", write_command(tmp_path, "c2", "resume", terms, SLOT, 7)]
+    proc = spawn_cli([*base, *resume, "--delay-ms", "800"], tmp_path)
+    store = tmp_path / "c" / "commands.seen"
+    deadline = time.time() + 30
+    while time.time() < deadline and vectors.uid("c2") not in (store.read_text() if store.exists() else ""):
+        time.sleep(0.02)
+    return stopped, resume, proc
+
+
+@pytest.mark.parametrize("failure", ["fenced", "lease lapsed", "killed"])
+def test_a_signed_resume_ack_survives_failure_and_redelivery(tmp_path, failure):
+    """ASR19-01: once the resume ack is signed it is in every output and re-emitted, never lost or re-signed."""
+    terms, ident, base = _cmd_setup(tmp_path)
+    stopped, resume, proc = _start_resume(tmp_path, terms, base)
+    if failure == "killed":
+        proc.kill()
+        proc.communicate(timeout=10)
+        lost = None
+    else:
+        lease_file(
+            tmp_path / "lease", 8 if failure == "fenced" else 7, ident.public_hex, ttl=60 if failure == "fenced" else -1
+        )
+        stdout, _ = proc.communicate(timeout=30)
+        out = json.loads(stdout.strip().splitlines()[-1])
+        assert proc.returncode == (3 if failure == "fenced" else 4) and len(out["acks"]) == 1
+        lost = out["acks"][0]
+    lease_file(tmp_path / "lease", 7, ident.public_hex)
+    rc, res = run_cli([*base, *resume], tmp_path)
+    assert rc == 0 and res["step"] == 100 and len(res["acks"]) == 1
+    if lost is not None:
+        assert res["acks"][0] == lost  # identical signature, not a second ack
+    acks.verify(
+        res["acks"][0],
+        terms=terms,
+        signer_hex=ident.public_hex,
+        kind="resume",
+        slot_id=SLOT,
+        lease_epoch=7,
+        command_id=vectors.uid("c2"),
+        subject_sha256=stopped["checkpoint_sha256"],
+    )
+
+
+def test_an_ack_signed_after_the_response_window_is_flagged_late(tmp_path):
+    """ASR19-02: the window is re-checked when the ack is signed."""
+    terms, _, base = _cmd_setup(tmp_path)
+    stop = _forged_stop(tmp_path, terms, vectors.key("controller"), respond_by=int(time.time()) + 1)
+    rc, out = run_cli([*base, "--stop-at", "40", "--stop-command", stop, "--delay-ms", "600"], tmp_path)
+    assert rc == 0 and len(out["acks"]) == 1
+    respond_by = json.loads(open(tmp_path / stop).read())["fields"]["respond_by"]
+    assert int(out["acks"][0]["fields"]["occurred_at"]) > int(respond_by)
+    assert out["late_acks"] == [vectors.uid("forged")]
+    stop2 = write_command(tmp_path, "c9", "stop", terms, SLOT, 7)
+    rc, out = run_cli([*base, "--stop-at", "50", "--stop-command", stop2], tmp_path)
+    assert rc == 0 and out["late_acks"] == []
+
+
+def test_an_unreadable_command_store_is_refused_with_exit_6(tmp_path):
+    terms, _, base = _cmd_setup(tmp_path)
+    (tmp_path / "c").mkdir()
+    (tmp_path / "c" / "commands.seen").write_bytes(b"\xff\xfe\n")
+    rc, out = run_cli(
+        [*base, "--stop-at", "40", "--stop-command", write_command(tmp_path, "c1", "stop", terms, SLOT, 7)], tmp_path
+    )
+    assert rc == 6 and "unreadable" in out["reason"] and out["acks"] == []
 
 
 def test_a_rejected_invocation_spends_no_command(tmp_path):
