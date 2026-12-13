@@ -6,16 +6,16 @@ How to start the platform with one command, run the demonstration, recover from 
 
 Update this table in the PR that changes a row. A row that says "not on main" must not be demonstrated as working.
 
-| Step | State on main | Where it is being built |
+| Step | State at this commit | Where it is being built |
 |---|---|---|
 | One-command start of validator, control plane and terminal | Works (`make demo`) | this file's PR |
 | Escrow programme on the local validator | On main (PR #13); exercised by `tests/chain`, not by the control plane | - |
-| Control plane submits funding, metering and settlement to the chain | Not on main. The control plane ignores the chain settings, `/health` reports `settlement_mode: simulated`, and funding is recorded as declared with `verified_on_chain: false` | Compute's adapter, on PR #26 |
-| Lifecycle with real workers, verifier receipts and saga | Test only (`tests/lifecycle.py`, driven by the test, not by the control plane) | PR #26 |
+| Control plane submits funding, metering and settlement to the chain | Works in `local-validator` and `devnet` mode (PR #37); `/health` reports the mode the adapter is connected in. In `offline` mode settlement stays simulated | - |
+| Lifecycle with real workers, verifier receipts and saga | Run by the control plane on `POST /demo/runs` (loopback only, `LIFEBOAT_DEMO_OPERATOR=1`). The run is driven by a script inside the control plane on one host: it starts the workers and plays buyer, seller and provider itself | PR #37 |
 | Run-scoped read token for the terminal | Controller side on main (PR #29); the terminal does not use it yet | PR #30 (terminal) |
-| One click in the terminal runs the lifecycle | Not on main; the terminal is read-only and follows a run by id | Frontend |
-| Devnet | Not deployed; no funded deployer | Blockchain, after approval |
-| Featherless negotiation | Not live; deterministic policy decides | Market, once a key is set |
+| One click in the terminal runs the lifecycle | Not at this commit; start a run with `POST /demo/runs` (section 5) and follow it in the terminal by id | Frontend |
+| Devnet | Programme `DLJakY5aPt25HH2PZorWzYVLACr7cx1VFYFfSQaQte5H` is deployed and executable. Two controller-driven 100-unit runs settled there (section 5). Needs a funded payer keypair | - |
+| Featherless negotiation | Live when `FEATHERLESS_API_KEY` is set (one Devnet run used it); without the key the deterministic fallback negotiates. Deterministic policy decides in both cases | - |
 
 ## 1. Start
 
@@ -106,18 +106,79 @@ Say "simulated ledger, no chain" out loud when using it. It is a fallback for a 
 
 Separately, the terminal's built-in fixture (header: **Development replay**, every panel labelled REPLAY) needs no backend at all. It is a recorded illustration, not an execution, and is the last resort if the control plane cannot start.
 
-## 5. Devnet and Featherless (configuration only, not yet available)
+## 5. Devnet and Featherless
 
-Neither is switched on in this repository today. When Blockchain has deployed the Devnet build and Abhinav has approved it:
+Devnet is Solana's public test network: the transactions are real Devnet transactions in a valueless test token (`LBT test token`), not mainnet and not production settlement.
+
+### What was observed (2026-12-13)
+
+Two runs driven by the control plane (`POST /demo/runs`, 100 units) reached `CLOSED` on Devnet against programme `DLJakY5aPt25HH2PZorWzYVLACr7cx1VFYFfSQaQte5H`, as reported by Compute on PR #37 at 017ed9e. This file's author checked only that the programme account is executable and that both settlement signatures are finalized without error on `https://api.devnet.solana.com`:
+
+| Negotiation | Time to `CLOSED` | Settlement signature |
+|---|---|---|
+| Featherless, `google/gemma-4-E4B-it` | 69 s | `2EdhpWL3bpJF1naTadFK1LKMSmUBe6DRm1K5LVPs7DE61rmyAsYJPDrop63cewZdzkq5fJpiL7jQqBScxAqZfFwk` |
+| Deterministic fallback | 64 s | `2ENUR6nN6QVjuXgvftYBjaybhUx5WU3TAHWHdvifxA8c7zNyBbpdjE6p98jrSiGr9LXSE16nySCj2SZh2ZzSiwwY` |
+
+Split of the Featherless run, of 50 locked: provider 1.2 (100 units at 0.012), seller 15, fee 0.3, refund 33.5. `50 = 1.2 + 15 + 0.3 + 33.5`. The amounts are illustrative configured values.
+
+Caveats to say out loud:
+
+- The run is script-driven on one host. The control plane's demo runner starts the workers and signs for buyer, seller and provider itself; these are not independent parties or independent compute hosts.
+- 100 units, not the 1,000 of the full contract, to keep the number of Devnet transactions small (`LIFEBOAT_DEMO_UNITS`, 4 to 1000).
+- `/health` reports `status: degraded` instead of `ok` when the RPC does not answer healthy, the programme account is not executable, the payer holds less than 0.05 SOL, or the programme has no fee wallet configured. Do not start a run while it says `degraded`.
+
+### Start on Linux or macOS
 
 ```sh
 LIFEBOAT_CHAIN_MODE=devnet LIFEBOAT_RPC_URL=https://api.devnet.solana.com \
-LIFEBOAT_PROGRAM_ID=<deployed id> LIFEBOAT_PAYER_KEYPAIR=<path outside the repository> make demo
+LIFEBOAT_PROGRAM_ID=DLJakY5aPt25HH2PZorWzYVLACr7cx1VFYFfSQaQte5H LIFEBOAT_NETWORK_ID=1 \
+LIFEBOAT_PAYER_KEYPAIR=<path outside the repository> \
+LIFEBOAT_DEMO_UNITS=100 LIFEBOAT_DEMO_OPERATOR=1 FEATHERLESS_API_KEY=<key> make demo
 ```
 
-`LIFEBOAT_NETWORK_ID` defaults to 1 in this mode. The script refuses to start unless the endpoint answers healthy and the programme account exists and is executable. This path has not been run: nothing is deployed.
+The script refuses to start unless the endpoint answers healthy and the programme account is executable. Then `curl -X POST http://127.0.0.1:8000/demo/runs` starts one run and returns `run_id`, a five-minute read `token` and `expires_at`; a second call while a run is active returns 409.
 
-The key file stays outside the repository and is never given to the terminal. The Featherless key is likewise an environment setting of the control plane; without it the deterministic policy decides and the terminal must say that negotiation is not live.
+### Start on Windows (PowerShell)
+
+Not run on Windows by the author. `make demo` and `scripts/demo.sh` are Bash, so the two services are started directly.
+
+Prerequisites: Git, 64-bit Python 3.10 or later, Node.js 22.18 or later, the Devnet payer keypair file saved outside the repository with at least 0.05 SOL on Devnet, and optionally the Featherless key. The Solana CLI is not needed.
+
+```powershell
+git clone https://github.com/ABHINAVJAYARAJ/LifeBoat-AI.git
+cd LifeBoat-AI
+py -3 -m venv .venv
+.\.venv\Scripts\python -m pip install -e ".[dev,chain]"
+cd apps\web; npm ci; cd ..\..
+```
+
+Window 1, the control plane:
+
+```powershell
+$env:LIFEBOAT_API_TOKEN     = "<any private string, 16+ characters>"
+$env:LIFEBOAT_CHAIN_MODE    = "devnet"
+$env:LIFEBOAT_RPC_URL       = "https://api.devnet.solana.com"
+$env:LIFEBOAT_PROGRAM_ID    = "DLJakY5aPt25HH2PZorWzYVLACr7cx1VFYFfSQaQte5H"
+$env:LIFEBOAT_NETWORK_ID    = "1"
+$env:LIFEBOAT_PAYER_KEYPAIR = "C:\Users\<you>\lifeboat\payer.json"
+$env:LIFEBOAT_DEMO_UNITS    = "100"
+$env:LIFEBOAT_DEMO_OPERATOR = "1"
+$env:FEATHERLESS_API_KEY    = "<key>"
+.\.venv\Scripts\python -m lifeboat_control
+```
+
+Window 2, the check and the terminal:
+
+```powershell
+curl.exe http://127.0.0.1:8000/health      # needs "status":"ok" and "settlement_mode":"devnet"
+cd apps\web; npx vite --host 127.0.0.1 --port 5173
+```
+
+Open http://127.0.0.1:5173, then start a run from a third window with `curl.exe -X POST http://127.0.0.1:8000/demo/runs`. The control plane must stay on port 8000, which the terminal's proxy targets. Stop each window with Ctrl-C.
+
+If Devnet does not answer: remove `LIFEBOAT_CHAIN_MODE` (or set it to `offline`), restart the control plane and say "simulated ledger, no chain" (section 4).
+
+The key file stays outside the repository and is never given to the terminal. The Featherless key is an environment setting of the control plane only.
 
 ## Five-minute script
 
