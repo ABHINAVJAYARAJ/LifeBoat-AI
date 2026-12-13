@@ -98,11 +98,16 @@ def quote_and_negotiate(
 
     agreement = result.signed_tier.agreement
     terms = agreement.terms
+    mandate = result.signed_tier.buyer_mandate
+    mandate_providers = frozenset(mandate.eligible_providers)
+    allowed_providers = (
+        mandate_providers if eligible_providers is None else mandate_providers & eligible_providers
+    )
     now = utc(clock())
     fee = min(int(terms.fee_cap_base_units), terms.max_units * int(terms.fee_rate_base_units))
     admissible = list(
         candidates(
-            market.inventory(now),
+            (q for q in market.inventory(now) if int(q.offer.rate_base_units) <= mandate.maximum_rate),
             buyer,
             now=now,
             units=terms.max_units,
@@ -111,7 +116,7 @@ def quote_and_negotiate(
             fee=fee,
             handover_at=terms.handover_deadline,
             resume_deadline=terms.resume_deadline,
-            eligible_providers=eligible_providers,
+            eligible_providers=allowed_providers,
         )
     )
     matching_plan = next(

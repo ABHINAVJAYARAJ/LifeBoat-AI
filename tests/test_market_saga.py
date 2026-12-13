@@ -579,3 +579,41 @@ def test_submit_quoted_offer_helper_and_invalid_market_detail_rejected(tmp_path,
             },
         )
         assert resp.status_code == 422
+
+
+def test_ineligible_direct_offer_does_not_block_valid_flex_quote(tmp_path):
+    now = _base_now()
+    current = _quote(now, 1, Route.FLEX, rate=12_000, seller_cost=2_000_000)
+    future = _quote(now, 2, Route.FUTURE, start=240, end=900, opportunity=8_000_000)
+    # Cheaper than flex's 38M economic cost, but above buyer mandate maximum_rate (12_000).
+    ineligible_spot = _quote(now, 4, Route.SPOT, rate=25_000)
+    market = Market(
+        tmp_path / "market_ineligible.sqlite3",
+        keys=KEYS,
+        slots={q.offer.slot_id: PROVIDER for q in (current, future, ineligible_spot)},
+        program_id=PROVIDER_KEY,
+        mint=PROVIDER_KEY,
+        verifier_id=PROVIDER_KEY,
+        controller_id=PROVIDER_KEY,
+    )
+    for q in (current, future, ineligible_spot):
+        market.publish(q, now)
+
+    buyer, seller = _workload(now, BUYER), _workload(now, SELLER)
+    tiers = [
+        _draft_tier(now, UUID(int=7301), 7301, current, future, seller_comp=price)
+        for price in (10_000_000, 15_000_000)
+    ]
+    result = quote_and_negotiate(
+        market,
+        tiers,
+        buyer=buyer,
+        seller=seller,
+        current_offer_id=current.offer.offer_id,
+        future_offer_id=future.offer.offer_id,
+        clock=lambda: now,
+        featherless_config=FeatherlessConfig.from_env({}),
+    )
+    assert result.accepted
+    assert result.evidence is not None
+    assert result.evidence.detail["route"] == "flex"
