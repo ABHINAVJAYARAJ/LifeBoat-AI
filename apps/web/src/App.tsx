@@ -73,7 +73,7 @@ export default function App() {
     ledger.fee_payable_base_units, ledger.refund_base_units, ledger.remaining_locked_base_units] : [];
   const escrow = ledger?.escrow_base_units ?? terms?.escrow_base_units ?? (replay ? '50000000' : null);
   const conserved = ledger ? balance(ledger) : null;
-  const collateral = replay ? fixtureCollateral(bond) : snapshot?.collateral ?? null;
+  const collateral = replay ? fixtureCollateral(bond) : simulatedLedger ? null : snapshot?.collateral ?? null;
   const collateralState = collateralView(collateral, state === 'DISPUTED');
   const epochEvidence = receiptEpochs(snapshot, run.events);
   const execution = executionEvidence(snapshot, run.events);
@@ -204,7 +204,7 @@ export default function App() {
     </Panel>
 
     <Panel id="settlement" number="03" title="Metered settlement" extra={<Source value={ledger?.provenance ?? source} />}>
-      <div className="escrow-heading"><span className="eyebrow">{ledger ? 'Agreement escrow' : 'Maximum authorisation'}</span><div className="escrow-value">{amount(escrow)}<span> {unit}</span></div><p>{replay ? 'Illustrative test token · no funds moved' : ledger ? `${ledger.settlement_mode.replace('_', ' ')} · chain ${ledger.chain_status}` : 'No funded ledger reported'}</p></div>
+      <div className="escrow-heading"><span className="eyebrow">{ledger ? 'Agreement escrow' : 'Maximum authorisation'}</span><div className="escrow-value">{amount(escrow)}<span> {unit}</span></div><p>{replay ? 'Illustrative test token · no funds moved' : ledger ? `${ledger.settlement_mode.replace('_', ' ')} · chain ${ledger.chain_status}` : simulatedLedger ? 'Configured cap · simulated balances withheld' : 'No chain-backed ledger reported'}</p></div>
       <p id="settlement-context" className="allocation-note">{simulatedLedger ? 'Controller uses simulated settlement. No payment amounts are shown.' : settlementDescription(ledger, replay)}</p>
       {ledger && <><div className="waterfall" aria-hidden="true">{allocations.map((amount, index) => <i key={index} className={`allocation-${index}`} style={{ flex: BigInt(ledger.escrow_base_units) > 0n ? Number(BigInt(amount) * 100_000n / BigInt(ledger.escrow_base_units)) : 0 }} />)}</div>
       <dl className="payouts" aria-label={`Escrow allocation in ${unit}`} aria-describedby="settlement-context">{['Provider accrued', 'Seller allocated', 'Fee allocated', 'Refund allocated', 'Still locked'].map((label, index) => <div className="payout" key={label}><dt><i className={`allocation-${index}`} aria-hidden="true" />{label}</dt><dd><strong>{amount(allocations[index])}</strong></dd></div>)}</dl>
