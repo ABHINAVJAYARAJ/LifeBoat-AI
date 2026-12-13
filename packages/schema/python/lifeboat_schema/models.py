@@ -259,6 +259,18 @@ class RunAccepted(Model):
     events_url: str
 
 
+class ReadTokenRequest(Model):
+    ttl_secs: Annotated[int, Field(strict=True, ge=60, le=3600)] = 900
+
+
+class ReadToken(Model):
+    """A bearer credential that reads one run's snapshot and events until `expires_at`."""
+
+    run_id: UUID
+    token: str
+    expires_at: datetime
+
+
 class Challenge(Model):
     challenge: Sha256Hex
     expires_at: datetime

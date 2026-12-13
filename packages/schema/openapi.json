@@ -902,6 +902,47 @@
         "title": "ProviderRegister",
         "type": "object"
       },
+      "ReadToken": {
+        "additionalProperties": false,
+        "description": "A bearer credential that reads one run's snapshot and events until `expires_at`.",
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "run_id": {
+            "format": "uuid",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "token": {
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "token",
+          "expires_at"
+        ],
+        "title": "ReadToken",
+        "type": "object"
+      },
+      "ReadTokenRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "ttl_secs": {
+            "default": 900,
+            "maximum": 3600.0,
+            "minimum": 60.0,
+            "title": "Ttl Secs",
+            "type": "integer"
+          }
+        },
+        "title": "ReadTokenRequest",
+        "type": "object"
+      },
       "Receipt": {
         "additionalProperties": false,
         "properties": {
@@ -1677,7 +1718,7 @@
     },
     "securitySchemes": {
       "HTTPBearer": {
-        "description": "Admin token, or the read-scoped UI token",
+        "description": "Admin token, the read-scoped UI token, or one run's read token",
         "scheme": "bearer",
         "type": "http"
       }
@@ -2201,6 +2242,69 @@
           }
         ],
         "summary": "Post /Runs/{Run Id}/Inject-Failure"
+      }
+    },
+    "/runs/{run_id}/read-token": {
+      "post": {
+        "description": "Issue a credential that reads this run's snapshot and events, and nothing else, until it expires.",
+        "operationId": "mint_read_token_runs__run_id__read_token_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ReadTokenRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadToken"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Mint Read Token"
       }
     }
   }

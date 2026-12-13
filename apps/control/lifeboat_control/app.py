@@ -18,6 +18,7 @@ import secrets
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from uuid import UUID
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
@@ -33,6 +34,8 @@ CLOCK_SKEW_SECS = 30
 HEARTBEAT_STALE_SECS = 6
 SSE_POLL_SECS = 0.2
 SSE_KEEPALIVE_SECS = 15
+READ_TOKEN_PREFIX = "lbr1"
+READ_TOKEN_TTL_SECS = 900
 RESOURCE_CLASS_CODE = {"cpu": "1", "gpu": "2"}
 NIL_UUID = "00000000-0000-0000-0000-000000000000"
 NOT_IN_FOUNDATION = {
@@ -74,7 +77,9 @@ def _unix(moment: datetime) -> int:
     return int(moment.timestamp())
 
 
-bearer_scheme = HTTPBearer(auto_error=False, description="Admin token, or the read-scoped UI token")
+bearer_scheme = HTTPBearer(
+    auto_error=False, description="Admin token, the read-scoped UI token, or one run's read token"
+)
 BEARER = Depends(bearer_scheme)
 
 
@@ -103,6 +108,39 @@ def create_app(db_path: str | Path | None = None, api_token: str | None = None, 
         """Read runs and events and start a run. Accepts the UI token or the admin token."""
         _bearer(request, api_token, ui_token)
 
+    # Read tokens are not stored: each is an HMAC over its run and expiry under a key derived
+    # from the admin token, so changing the admin token revokes every one of them.
+    read_key = hmac.new(api_token.encode(), b"LIFEBOAT_READ_TOKEN_V1", hashlib.sha256).digest()
+
+    def _read_token(run_id: str, expires_at: int) -> str:
+        scope = f"{READ_TOKEN_PREFIX}.{run_id}.{expires_at}"
+        return f"{scope}.{hmac.new(read_key, scope.encode(), hashlib.sha256).hexdigest()}"
+
+    def _read_token_expiry(request: Request, run_id: str) -> int | None:
+        """Expiry of the presented read token if it is genuine, for this run and unexpired; else None."""
+        scheme, _, given = request.headers.get("authorization", "").partition(" ")
+        parts = given.split(".")
+        if scheme != "Bearer" or len(parts) != 4 or parts[0] != READ_TOKEN_PREFIX or not parts[2].isascii():
+            return None
+        if not parts[2].isdigit() or len(parts[2]) > 12:
+            return None
+        expires_at = int(parts[2])
+        if not hmac.compare_digest(given.encode(), _read_token(parts[1], expires_at).encode()):
+            return None
+        if not hmac.compare_digest(parts[1].encode(), run_id.encode()) or time.time() >= expires_at:
+            return None
+        return expires_at
+
+    def reader(request: Request, run_id: str, _: HTTPAuthorizationCredentials | None = BEARER) -> int | None:
+        """Read one run. Accepts that run's unexpired read token, the UI token or the admin token.
+
+        Returns the read token's expiry, or None for the two static tokens, which do not expire.
+        """
+        expires_at = _read_token_expiry(request, run_id)
+        if expires_at is None:
+            _bearer(request, api_token, ui_token)
+        return expires_at
+
     @app.get("/health", response_model=models.Health)
     def health():
         return {
@@ -128,7 +166,27 @@ def create_app(db_path: str | Path | None = None, api_token: str | None = None, 
             "events_url": f"/runs/{run_id}/events",
         }
 
-    @app.get("/runs/{run_id}", response_model=models.RunSnapshot, dependencies=[Depends(ui)])
+    @app.post(
+        "/runs/{run_id}/read-token",
+        status_code=201,
+        response_model=models.ReadToken,
+        dependencies=[Depends(admin)],
+    )
+    def mint_read_token(run_id: UUID, body: models.ReadTokenRequest | None = None):
+        """Issue a credential that reads this run's snapshot and events, and nothing else, until it expires."""
+        run = str(run_id)
+        try:
+            store.get_run(run)
+        except NotFound as exc:
+            raise HTTPException(404, "run not found") from exc
+        expires_at = int(time.time()) + (body.ttl_secs if body else READ_TOKEN_TTL_SECS)
+        return {
+            "run_id": run,
+            "token": _read_token(run, expires_at),
+            "expires_at": datetime.fromtimestamp(expires_at, timezone.utc),
+        }
+
+    @app.get("/runs/{run_id}", response_model=models.RunSnapshot, dependencies=[Depends(reader)])
     def snapshot(run_id: str):
         try:
             run = store.get_run(run_id)
@@ -182,8 +240,10 @@ def create_app(db_path: str | Path | None = None, api_token: str | None = None, 
             reason = store.events_after(run_id, seq - 1)[0]["payload"]["reason"]
         return {"run_id": run_id, "seq": seq, "type": type_, "state": store.get_run(run_id)["state"], "reason": reason}
 
-    @app.get("/runs/{run_id}/events", dependencies=[Depends(ui)])
-    async def events(run_id: str, last_event_id: str | None = Header(default=None)):
+    @app.get("/runs/{run_id}/events", dependencies=[Depends(reader)])
+    async def events(
+        run_id: str, last_event_id: str | None = Header(default=None), token_expires_at: int | None = Depends(reader)
+    ):
         try:
             await asyncio.to_thread(store.get_run, run_id)
         except NotFound as exc:
@@ -199,6 +259,8 @@ def create_app(db_path: str | Path | None = None, api_token: str | None = None, 
             seq = cursor
             idle = 0.0
             while True:
+                if token_expires_at is not None and time.time() >= token_expires_at:
+                    return  # the read token expired: the reader reconnects with a new one and Last-Event-ID
                 batch = await asyncio.to_thread(store.events_after, run_id, seq)
                 for event in batch:
                     seq = event["seq"]
