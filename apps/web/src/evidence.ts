@@ -37,5 +37,6 @@ export function receiptEpochs(snapshot: Snapshot | null, events: RunEvent[]) {
   const rejection = relevant.filter(event => event.type === 'receipt.rejected').at(-1) ?? null;
   return { seller: epoch(terms?.current_slot_epoch), buyer: lease ? epoch(lease.payload.lease_epoch) : null,
     accepted: acceptedEpoch, matches: acceptedEpoch === null || receiptLease === null ? null : acceptedEpoch === receiptLease,
-    lease, receipt: accepted, rejection };
+    lease, receipt: accepted, rejection,
+    rejectionIsLatest: rejection !== null && (accepted === null || rejection.seq > accepted.seq) };
 }

@@ -49,7 +49,7 @@ export default function App() {
   const replay = mode === 'replay';
   const frames = fixtureStages.map((frame, index) => index === 7 && outcome === 'disputed' ? disputedFixture : frame);
   const fixture = frames[stage];
-  const ledger = replay ? fixtureLedger(outcome === 'disputed' && stage === 7 ? 6 : stage) : snapshot?.ledger ?? null;
+  const ledger = replay ? fixtureLedger(stage, outcome === 'disputed' && stage === 7) : snapshot?.ledger ?? null;
   const terms = snapshot?.agreement?.terms;
   const state = replay ? fixture.state : snapshot?.state;
   const terminal = state === 'CLOSED' || state === 'REJECTED';
@@ -177,7 +177,7 @@ export default function App() {
       <button className={`epoch-strip ${epochs.matches === false ? 'epoch-mismatch' : ''}`} onClick={() => open('Receipt epoch handover', replay ? { provenance: 'REPLAY', ...epochs, signature_verified: false } : { ...epochEvidence, retained_events: run.events.length, note: 'Controller evidence only. Not an independent signature or physical-isolation verification. Missing history stays unknown.' })}>
         <span className="eyebrow">Receipt epoch handover <span aria-hidden="true">↗</span></span>
         <span className="epoch-values"><span>Seller <b>{epochLabel(epochs.seller)}</b></span><span aria-hidden="true">→</span><span>Buyer <b>{epochLabel(epochs.buyer)}</b></span><span>Receipt <b>{epochLabel(epochs.accepted)}</b></span></span>
-        <small>{replay ? 'REPLAY · illustrative fencing, not signed evidence' : epochs.matches === false ? 'Receipt / lease mismatch · inspect evidence' : epochEvidence.rejection ? 'Rejected receipt recorded · inspect reason' : epochs.buyer !== null ? 'Last observed epochs · inspect controller evidence' : 'UNKNOWN · awaiting lease and receipt evidence'}</small>
+        <small>{replay ? 'REPLAY · illustrative fencing, not signed evidence' : epochs.matches === false ? 'Receipt / lease mismatch · inspect evidence' : epochEvidence.rejectionIsLatest ? 'Rejected receipt recorded · inspect reason' : epochs.buyer !== null ? 'Last observed epochs · inspect controller evidence' : 'UNKNOWN · awaiting lease and receipt evidence'}</small>
       </button>
     </Panel>
 

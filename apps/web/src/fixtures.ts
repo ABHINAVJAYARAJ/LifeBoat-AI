@@ -20,7 +20,9 @@ export const fixtureStages: { state: State; title: string; detail: string; event
   { state: 'SELLER_RESUMED', title: 'Both workloads keep their value.', detail: 'Fixture: seller resumes within deadline. Only then is the proportional platform fee eligible.', event: 'workload.resumed' },
   { state: 'CLOSED', title: '30.00 spent. Both workloads delivered.', detail: 'Illustrative local ledger: 12 provider + 15 seller + 3 fee + 20 refund. No chain transaction.', event: 'run.closed' },
 ];
-export function fixtureLedger(stage: number): Ledger | null {
+export function fixtureLedger(requestedStage: number, disputed = false): Ledger | null {
+  // The controller's disputed ledger leaves all funded escrow unallocated.
+  const stage = disputed && requestedStage >= 2 ? 2 : requestedStage;
   if (stage < 2) return null;
   const closed = stage === 7;
   return {

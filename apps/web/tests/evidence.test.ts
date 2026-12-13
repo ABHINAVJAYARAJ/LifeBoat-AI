@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { collateralView, receiptEpochs } from '../src/evidence.ts';
-import { fixtureCollateral } from '../src/fixtures.ts';
+import { fixtureCollateral, fixtureLedger } from '../src/fixtures.ts';
 import type { RunEvent, Snapshot } from '../src/contracts.ts';
 
 test('separate collateral stays held after completion; dispute never implies a payout', () => {
@@ -14,6 +14,19 @@ test('separate collateral stays held after completion; dispute never implies a p
   const split = { ...bond, buyer_claim_base_units: '20000000', returned_base_units: '5000000', remaining_locked_base_units: '0' };
   assert.equal(collateralView(split, false).status, 'Allocated');
   assert.equal(collateralView(split, false).conserved, true);
+});
+
+test('disputed replay matches controller escrow: no payables or refund, all 50 locked', () => {
+  const disputed = fixtureLedger(7, true)!;
+  assert.equal(disputed.escrow_base_units, '50000000');
+  assert.equal(disputed.provider_payable_base_units, '0');
+  assert.equal(disputed.seller_payable_base_units, '0');
+  assert.equal(disputed.fee_payable_base_units, '0');
+  assert.equal(disputed.refund_base_units, '0');
+  assert.equal(disputed.remaining_locked_base_units, '50000000');
+  assert.equal(fixtureLedger(7)!.remaining_locked_base_units, '0');
+  assert.equal(fixtureLedger(7)!.refund_base_units, '20000000');
+  assert.equal(fixtureLedger(0, true), null);
 });
 
 const snapshot = { run_id: 'run', latest_seq: 12, agreement: { agreement_id: 'agreement', terms_hash: 'hash',
@@ -45,6 +58,20 @@ test('a later failover does not retroactively invalidate an earlier accepted epo
   assert.equal(result.accepted, 8);
   assert.equal(result.matches, true);
   assert.equal(result.rejection?.payload.reason, 'wrong lease epoch');
+  assert.equal(result.rejectionIsLatest, true);
   assert.equal(receiptEpochs(snapshot, [...events, event(5, 'receipt.accepted', receipt(8))]).matches, false);
   assert.equal(receiptEpochs(snapshot, [events[1]]).matches, null);
+});
+
+test('a later accepted receipt clears the rejection summary but keeps rejected history inspectable', () => {
+  const events = [event(1, 'swap.committed', { lease_epoch: 8 }),
+    event(2, 'receipt.rejected', { reason: 'wrong lease epoch' }), event(3, 'receipt.accepted', receipt(8))];
+  const accepted = receiptEpochs(snapshot, events);
+  assert.equal(accepted.rejectionIsLatest, false);
+  assert.equal(accepted.accepted, 8);
+  assert.equal(accepted.matches, true);
+  assert.equal(accepted.rejection?.seq, 2);
+  assert.equal(receiptEpochs(snapshot, events.slice(0, 2)).rejectionIsLatest, true);
+  assert.equal(receiptEpochs(snapshot, []).rejectionIsLatest, false);
+  assert.equal(receiptEpochs(snapshot, [...events, event(4, 'receipt.rejected', {})]).rejectionIsLatest, true);
 });
