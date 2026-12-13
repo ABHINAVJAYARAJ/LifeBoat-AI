@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import json
 import sqlite3
+import threading
 import time
 from datetime import datetime
 
@@ -202,7 +203,7 @@ def _funded(db, run, ev: models.Evidence, chain_result: ChainFundingResult | Non
             raise Refused(422, "a transaction signature is required on a chain and forbidden when simulated")
     if mode != "simulated" and NETWORK_OF_MODE[mode] != terms["network_id"]:
         raise Refused(409, "settlement mode names a different network from the signed terms")
-    if now > int(terms["funding_deadline"]):
+    if chain_result is None and now > int(terms["funding_deadline"]):
         raise Refused(409, "funding deadline has passed")
     bond_funded = bool(d.get("bond_funded"))
     if bond_funded and not int(terms["bond_base_units"]):
@@ -627,9 +628,46 @@ def _signed_enrolment(enrolment_json: dict) -> dict:
     }
 
 
+_RUN_LOCKS_GUARD = threading.Lock()
+_RUN_LOCKS: dict[str, threading.Lock] = {}
+_ON_CHAIN_EVENTS = frozenset(
+    {
+        "workload.interrupted",
+        "lease.revoked",
+        "delivery.accepted",
+        "run.recovering",
+        "workload.resumed",
+        "settlement.confirmed",
+    }
+)
+
+
+def _run_lock(run_id: str) -> threading.Lock:
+    with _RUN_LOCKS_GUARD:
+        lock = _RUN_LOCKS.get(run_id)
+        if lock is None:
+            lock = threading.Lock()
+            _RUN_LOCKS[run_id] = lock
+        return lock
+
+
 def submit_evidence(store, run_id: str, ev: models.Evidence, received_at: int, chain_adapter=None) -> tuple[int, str]:
     """Two-phase evidence submission: confirm on chain first when an adapter is active, then advance the saga."""
+    with _run_lock(run_id):
+        return _submit_evidence_locked(store, run_id, ev, received_at, chain_adapter)
+
+
+def _submit_evidence_locked(
+    store, run_id: str, ev: models.Evidence, received_at: int, chain_adapter=None
+) -> tuple[int, str]:
     if chain_adapter is None:
+        if ev.type in _ON_CHAIN_EVENTS:
+            rows = store.read("SELECT chain_status FROM agreements WHERE run_id=?", (run_id,))
+            if rows and rows[0]["chain_status"] == "confirmed":
+                raise Refused(
+                    409,
+                    "run was funded on chain; restart controller with matching chain adapter before advancing or settling",
+                )
         return store.advance(run_id, lambda db, run: decide(db, run, ev, received_at))
 
     run = store.get_run(run_id)
@@ -737,8 +775,11 @@ def submit_evidence(store, run_id: str, ev: models.Evidence, received_at: int, c
                     store.mark_receipts_posted_on_chain(run_id, chain_result.last_sequence)
             elif on_chain and ev.type == "workload.resumed":
                 with store._tx() as db:
-                    _, _, fields, sig_hex, _, _ = _validate_ack(db, run, ev, received_at)
-                chain_result = chain_adapter.confirm_resume(run_id, terms, ack={"fields": fields, "signature": sig_hex})
+                    _, _, fields, sig_hex, _, effective = _validate_ack(db, run, ev, received_at)
+                if effective <= int(terms["resume_deadline"]):
+                    chain_result = chain_adapter.confirm_resume(
+                        run_id, terms, ack={"fields": fields, "signature": sig_hex}
+                    )
             elif on_chain and ev.type == "settlement.confirmed":
                 if (
                     run["interrupted"]
