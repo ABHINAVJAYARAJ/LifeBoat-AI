@@ -249,6 +249,7 @@ def _negotiate_demo_quote(
         db_path,
         keys=keys_map,
         slots={q.offer.slot_id: provider_uuid for q in (current_q, future_q, spot_q)},
+        network_id=int(terms["network_id"]),
         program_id=_b58_hex(terms["program_id"]),
         mint=_b58_hex(terms["mint"]),
         verifier_id=_b58_hex(terms["verifier_id"]),
