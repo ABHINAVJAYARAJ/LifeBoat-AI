@@ -20,11 +20,12 @@ from lifeboat_schema.collateral import (
     attribute,
     command_reject_reason,
     open_claim,
+    reachable_at,
     settle_bond,
     step_evidence,
     verdict,
 )
-from lifeboat_schema.settlement import TermsError
+from lifeboat_schema.settlement import MAX_BASE_UNITS, MAX_RATE, MAX_UNITS, TermsError
 
 from .assurance.test_slashing_adversarial import (
     ACK,
@@ -288,3 +289,74 @@ def test_controller_failure_is_never_provider_fault():
         assert decide(now, too_late, published_at=RESPOND_BY - 1, heard_at=RESPOND_BY) is Verdict.RELEASE
     assert bond(Cause.CONTROLLER_FAILURE).returned == BOND
     assert ACK["command_id"] == COMMAND["command_id"]
+
+
+def test_a_replayed_old_provider_message_does_not_prove_reachability():
+    """Assurance PR17-R1: only a message the provider signed after publication shows it was reachable then."""
+    silent = messages()
+    now = CLOSES + 1
+    assert verdict(**silent, now=now) is Verdict.DISPUTED
+    replayed = {
+        "another step, signed before publication, submitted at the deadline": heard(
+            RESPOND_BY, occurred_at=str(ISSUED - 1000)
+        ),
+        "the same, naming a different lease epoch": heard(
+            RESPOND_BY, occurred_at=str(ISSUED - 1000), lease_epoch=str(int(COMMAND["lease_epoch"]) - 1)
+        ),
+        "signed one second before publication": heard(RESPOND_BY, occurred_at=str(ISSUED - 1)),
+        "signed in the window but submitted after it closed": heard(CLOSES + 1, occurred_at=str(CLOSES)),
+    }
+    for name, message in replayed.items():
+        assert verdict(**{**silent, "provider_messages": (message,)}, now=now) is Verdict.DISPUTED, name
+    assert verdict(**{**silent, "provider_messages": tuple(replayed.values())}, now=now) is Verdict.DISPUTED
+    window = dict(terms=TERMS, provider_key_id=PROVIDER_KEY, since=ISSUED, until=CLOSES)
+    assert reachable_at(tuple(replayed.values()), **window) is None
+    assert reachable_at((heard(CLOSES), heard(RESPOND_BY)), **window) == RESPOND_BY
+    # Signed at exactly the publication time, or at exactly the close, it counts.
+    for signed, received in ((ISSUED, RESPOND_BY), (ISSUED, ISSUED), (CLOSES, CLOSES)):
+        fresh = heard(received, occurred_at=str(signed))
+        assert verdict(**{**silent, "provider_messages": (fresh,)}, now=now) is Verdict.SLASH
+
+
+def test_this_step_s_own_answer_is_never_proof_of_reachability():
+    """Assurance PR17-R1: an answer signed in time and received late is DISPUTED, however it is passed."""
+    late = answered(RESPOND_BY + 5, occurred_at=str(RESPOND_BY))
+    now = CLOSES + 1
+    assert decide(now, answer=late) is Verdict.DISPUTED
+    withheld = {**messages(), "provider_messages": (late,)}
+    assert verdict(**withheld, now=now) is Verdict.DISPUTED
+    assert verdict(**{**messages(answer=late), "provider_messages": (late,)}, now=now) is Verdict.DISPUTED
+    # A message for another command of the same step still counts.
+    other = answered(RESPOND_BY, occurred_at=str(RESPOND_BY), command_id=vectors.uid("command-revoke-again"))
+    assert verdict(**{**messages(), "provider_messages": (other,)}, now=now) is Verdict.SLASH
+
+
+@pytest.mark.parametrize("missing", ["command", "command_signature_hex"])
+def test_a_command_without_its_signature_or_a_signature_without_its_command_is_no_command(missing):
+    half = {**messages(heard_at=RESPOND_BY), missing: None}
+    for now in (RESPOND_BY, CLOSES, CLOSES + 1):
+        assert verdict(**half, now=now) is Verdict.RELEASE
+    assert step_evidence(**half).command_signed_at is None
+
+
+def test_bond_terms_and_claim_inputs_are_bounded_exactly():
+    top = MAX_BASE_UNITS
+    BondTerms(top, top, 0, top).validate()
+    BondTerms(0, 0, 0, 0).validate()
+    for bad in (BondTerms(top + 1, 0, 0, 0), BondTerms(top, 0, 0, top + 1), BondTerms(top, -1, 0, 0)):
+        with pytest.raises(TermsError):
+            bad.validate()
+    with pytest.raises(TermsError):
+        BondTerms(top, 0, -1, 0).validate()
+    quiet = dict(funded=True, handover=Cause.NONE, resume=Cause.NONE)
+    limits = dict(
+        seller_comp_paid=MAX_BASE_UNITS, rate=MAX_RATE, replacement_rate=MAX_RATE, undelivered_units=MAX_UNITS
+    )
+    assert settle_bond(BOND_TERMS, **quiet, **limits).returned == BOND
+    assert settle_bond(BOND_TERMS, **quiet, **{name: 0 for name in limits}, late_secs=0).returned == BOND
+    for name, limit in limits.items():
+        with pytest.raises(TermsError):
+            settle_bond(BOND_TERMS, **quiet, **{**limits, name: limit + 1})
+    for name in (*limits, "late_secs"):
+        with pytest.raises(TermsError):
+            settle_bond(BOND_TERMS, **quiet, **{name: -1})
