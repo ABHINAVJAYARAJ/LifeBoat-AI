@@ -1,0 +1,42 @@
+import type { Collateral, RunEvent, Snapshot } from './contracts.ts';
+
+/** A closed run does not release a separate bond. Only reported ledger movements do. */
+export function collateralView(collateral: Collateral | null, disputed: boolean) {
+  if (!collateral) return { status: 'Unknown', conserved: null, held: null };
+  const held = BigInt(collateral.remaining_locked_base_units);
+  const conserved = BigInt(collateral.bond_base_units) === held + BigInt(collateral.buyer_claim_base_units) +
+    BigInt(collateral.seller_claim_base_units) + BigInt(collateral.returned_base_units);
+  const status = !conserved ? 'Ledger mismatch' : disputed ? 'Disputed' : held > 0n ? 'Held' :
+    BigInt(collateral.bond_base_units) === 0n ? 'Unfunded' : 'Allocated';
+  return { status, conserved, held: held.toString() };
+}
+
+const epoch = (value: unknown): number | null =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+const object = (value: unknown): Record<string, unknown> | null =>
+  value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
+
+/** Display observed controller evidence, not an independent signature or scheduler verification. */
+export function receiptEpochs(snapshot: Snapshot | null, events: RunEvent[]) {
+  const agreement = snapshot?.agreement;
+  const terms = agreement?.terms;
+  const relevant = events.filter(event => event.run_id === snapshot?.run_id && event.seq <= snapshot.latest_seq);
+  const leases = relevant.filter(event => ['swap.committed', 'workload.started'].includes(event.type) &&
+    epoch(event.payload.lease_epoch) !== null);
+  const lease = leases.at(-1) ?? null;
+  const accepted = relevant.filter(event => {
+    if (event.type !== 'receipt.accepted' || !agreement) return false;
+    const receipt = object(event.payload.receipt);
+    return receipt && receipt.agreement_id === agreement.agreement_id && receipt.terms_hash === agreement.terms_hash &&
+      receipt.slot_id === terms?.current_slot_id && epoch(receipt.lease_epoch) !== null;
+  }).at(-1) ?? null;
+  const acceptedEpoch = accepted ? epoch(object(accepted.payload.receipt)?.lease_epoch) : null;
+  // Compare to the lease observed at acceptance, not a later failover lease.
+  const leaseAtReceipt = accepted ? leases.filter(event => event.seq < accepted.seq).at(-1) : null;
+  const receiptLease = leaseAtReceipt ? epoch(leaseAtReceipt.payload.lease_epoch) : null;
+  const rejection = relevant.filter(event => event.type === 'receipt.rejected').at(-1) ?? null;
+  return { seller: epoch(terms?.current_slot_epoch), buyer: lease ? epoch(lease.payload.lease_epoch) : null,
+    accepted: acceptedEpoch, matches: acceptedEpoch === null || receiptLease === null ? null : acceptedEpoch === receiptLease,
+    lease, receipt: accepted, rejection,
+    rejectionIsLatest: rejection !== null && (accepted === null || rejection.seq > accepted.seq) };
+}
