@@ -48,3 +48,31 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+
+  escrow:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - name: Install Solana CLI 4.4.2
+        run: |
+          sh -c "$(curl -sSfL https://release.anza.xyz/v4.4.2/install)"
+          echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
+      - run: pip install -e ".[dev,chain]"
+      - run: cargo fmt -p lifeboat_escrow --check
+      - run: cargo clippy -p lifeboat_escrow --locked --all-targets -- -D warnings
+      - name: Parsers and settlement arithmetic against the golden vectors
+        run: cargo test -p lifeboat_escrow --locked
+      - name: Build the programme
+        run: cargo build-sbf --manifest-path programs/lifeboat_escrow/Cargo.toml -- --locked
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Terminal dependencies (the start script test runs the real terminal)
+        run: npm ci --no-audit --no-fund
+        working-directory: apps/web
+      - name: Local-validator tests
+        run: LIFEBOAT_REQUIRE_CHAIN=1 pytest -q tests/chain

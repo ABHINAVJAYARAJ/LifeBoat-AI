@@ -44,6 +44,18 @@ stop_all() {
   for pid in "${PIDS[@]:-}"; do
     [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
   done
+  # A service that ignores TERM is killed after 10 s, so stopping never hangs.
+  for _ in $(seq 1 40); do
+    local alive=0
+    for pid in "${PIDS[@]:-}"; do
+      [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && alive=1
+    done
+    [ "$alive" = 0 ] && break
+    sleep 0.25
+  done
+  for pid in "${PIDS[@]:-}"; do
+    [ -n "$pid" ] && kill -9 "$pid" 2>/dev/null || true
+  done
   wait 2>/dev/null || true
 }
 trap stop_all EXIT
@@ -93,6 +105,10 @@ chmod 700 "$STATE"
 rm -f "$STATE/lifeboat.sqlite3"* "$LOGS"/*.log
 
 # --- chain mode ----------------------------------------------------------------------------
+rpc() { # method, params (JSON)
+  curl -fsS --max-time 10 -X POST -H 'content-type: application/json' \
+    -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$1\",\"params\":$2}" "$LIFEBOAT_RPC_URL"
+}
 chain_unavailable() {
   [ -d programs/lifeboat_escrow ] || { echo "this checkout has no escrow programme"; return; }
   command -v solana-test-validator >/dev/null 2>&1 || { echo "solana-test-validator is not installed"; return; }
@@ -108,7 +124,12 @@ case "$MODE" in
     [ -z "$reason" ] || die "LIFEBOAT_CHAIN_MODE=local-validator but $reason" ;;
   devnet)
     [ -n "${LIFEBOAT_RPC_URL:-}" ] && [ -n "${LIFEBOAT_PROGRAM_ID:-}" ] && [ -n "${LIFEBOAT_PAYER_KEYPAIR:-}" ] \
-      || die "devnet needs LIFEBOAT_RPC_URL, LIFEBOAT_PROGRAM_ID and LIFEBOAT_PAYER_KEYPAIR (DEMO.md, Devnet)" ;;
+      || die "devnet needs LIFEBOAT_RPC_URL, LIFEBOAT_PROGRAM_ID and LIFEBOAT_PAYER_KEYPAIR (DEMO.md, Devnet)"
+    [ -f "$LIFEBOAT_PAYER_KEYPAIR" ] || die "LIFEBOAT_PAYER_KEYPAIR does not name a file"
+    rpc getHealth '[]' | grep -q '"result":"ok"' || die "the RPC endpoint $LIFEBOAT_RPC_URL did not answer healthy"
+    rpc getAccountInfo "[\"$LIFEBOAT_PROGRAM_ID\",{\"encoding\":\"base64\",\"dataSlice\":{\"offset\":0,\"length\":0}}]" \
+      | grep -q '"executable":true' || die "no executable programme $LIFEBOAT_PROGRAM_ID at $LIFEBOAT_RPC_URL"
+    LIFEBOAT_NETWORK_ID="${LIFEBOAT_NETWORK_ID:-1}" ;;
   offline) OFFLINE_REASON="${OFFLINE_REASON:-requested}" ;;
   *) die "LIFEBOAT_CHAIN_MODE must be auto, offline, local-validator or devnet" ;;
 esac
@@ -125,18 +146,20 @@ if [ "$MODE" = local-validator ]; then
   LIFEBOAT_PROGRAM_ID="$("$PY" -c 'from lifeboat_chain.instructions import PROGRAM_ID; print(PROGRAM_ID)')"
   LIFEBOAT_RPC_URL="http://127.0.0.1:$RPC_PORT"
   LIFEBOAT_PAYER_KEYPAIR="$STATE/payer.json"
+  LIFEBOAT_NETWORK_ID=0
   solana-test-validator --ledger "$STATE/ledger" --reset --quiet --bind-address 127.0.0.1 \
     --rpc-port "$RPC_PORT" --gossip-port 18000 --dynamic-port-range 18001-18040 --mint "$PAYER" \
     --upgradeable-program "$LIFEBOAT_PROGRAM_ID" "$PROGRAM_SO" "$PAYER" >"$LOGS/validator.log" 2>&1 &
   PIDS+=($!)
-  validator_healthy() {
-    curl -fsS -X POST -H 'content-type: application/json' \
-      -d '{"jsonrpc":"2.0","id":1,"method":"getHealth"}' "$LIFEBOAT_RPC_URL" | grep -q '"result":"ok"'
-  }
+  validator_healthy() { rpc getHealth '[]' | grep -q '"result":"ok"'; }
   wait_for "local validator" $! "$LOGS/validator.log" validator_healthy
 fi
 export LIFEBOAT_CHAIN_MODE="$MODE"
-[ "$MODE" = offline ] || export LIFEBOAT_RPC_URL LIFEBOAT_PROGRAM_ID LIFEBOAT_PAYER_KEYPAIR
+if [ "$MODE" != offline ]; then
+  export LIFEBOAT_RPC_URL LIFEBOAT_PROGRAM_ID LIFEBOAT_PAYER_KEYPAIR LIFEBOAT_NETWORK_ID
+  # Temporary: the name the chain client read before it was aligned to LIFEBOAT_PROGRAM_ID.
+  export LIFEBOAT_ESCROW_PROGRAM_ID="$LIFEBOAT_PROGRAM_ID"
+fi
 
 # --- control plane -------------------------------------------------------------------------
 umask 077
@@ -162,12 +185,27 @@ say ""
 say "LifeBoat is running (commit $(git rev-parse --short HEAD 2>/dev/null || echo unknown))"
 say "  Terminal       http://127.0.0.1:$WEB_PORT"
 say "  Control plane  http://127.0.0.1:$API_PORT/health"
+# What settles is what the control plane reports, never what this script started.
+SETTLEMENT="$(curl -fsS "http://127.0.0.1:$API_PORT/health" \
+  | "$PY" -c 'import json,sys; print(json.load(sys.stdin).get("settlement_mode") or "unknown")' 2>/dev/null || echo unknown)"
 case "$MODE" in
-  local-validator) say "  Chain          LOCAL VALIDATOR $LIFEBOAT_RPC_URL, programme $LIFEBOAT_PROGRAM_ID (throwaway ledger, not Devnet)" ;;
-  devnet)          say "  Chain          DEVNET $LIFEBOAT_RPC_URL, programme $LIFEBOAT_PROGRAM_ID" ;;
+  local-validator) say "  Chain          LOCAL VALIDATOR running at $LIFEBOAT_RPC_URL, programme $LIFEBOAT_PROGRAM_ID (throwaway ledger, not Devnet)"
+                   EXPECTED=local_validator ;;
+  devnet)          say "  Chain          DEVNET reachable at $LIFEBOAT_RPC_URL, programme $LIFEBOAT_PROGRAM_ID"
+                   EXPECTED=devnet ;;
   offline)         say "  Chain          OFFLINE CONTINGENCY: no chain is running ($OFFLINE_REASON)."
-                   say "                 Settlement is the control plane's simulated ledger; no transaction exists." ;;
+                   EXPECTED=simulated ;;
 esac
+if [ "$SETTLEMENT" = simulated ]; then
+  say "  Settlement     SIMULATED: the control plane reports settlement_mode=simulated."
+  [ "$MODE" = offline ] || say "                 The control plane is NOT connected to the chain above; a run creates no transaction."
+  say "                 Any ledger is the control plane's own arithmetic; no transaction exists."
+elif [ "$SETTLEMENT" = "$EXPECTED" ]; then
+  say "  Settlement     the control plane reports settlement_mode=$SETTLEMENT"
+else
+  say "  Settlement     MISMATCH: the control plane reports settlement_mode=$SETTLEMENT, this script expected $EXPECTED."
+  say "                 Treat settlement as unverified."
+fi
 say "  Operator token $STATE/api-token   (terminal token: $STATE/ui-token)"
 say "  Logs           $LOGS/"
 say ""

@@ -1,7 +1,7 @@
 # LifeBoat AI
 Autonomous compute liquidity, workload continuity and programmable settlement.
 
-**Status:** foundation gate (shared contracts, golden vectors and a control-plane skeleton) plus reference prototypes. Not an implemented production system: there is no market, worker, verifier, escrow program or terminal yet. Challenge 3 — On-chain Compute Markets. Pre-event development is permitted; the hackathon MVP schedule is the minimum viable fallback, not the development ceiling. The demo customer names and economic inputs are fictional. No live provider or production funds are connected.
+**Status:** foundation gate (shared contracts, golden vectors and a control-plane skeleton) plus reference prototypes. Not an implemented production system: there is no market, worker, verifier or terminal yet, and the escrow programme (`docs/escrow-programme.md`) runs on a local validator only and is not wired into the control plane. Challenge 3 — On-chain Compute Markets. Pre-event development is permitted; the hackathon MVP schedule is the minimum viable fallback, not the development ceiling. The demo customer names and economic inputs are fictional. No live provider or production funds are connected.
 
 ## Start here
 - `AGENTS.md` — shared engineering operating contract and detailed design.
