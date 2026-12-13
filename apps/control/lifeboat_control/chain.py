@@ -649,13 +649,15 @@ class EscrowChainAdapter:
             if target > 0:
                 self.await_clock(max(int(r["fields"]["issued_at"]) for r in receipts))
 
-            sent = 0
+            sent: list[Any] = []
             for attempt in range(5):
                 try:
-                    sent += ag.meter_to(
-                        target,
-                        receipt=lambda n: _triple("receipt", receipts[n - 1]),
-                        wait_secs=self.config.wait_secs,
+                    sent.extend(
+                        ag.meter_to(
+                            target,
+                            receipt=lambda n: _triple("receipt", receipts[n - 1]),
+                            wait_secs=self.config.wait_secs,
+                        )
                     )
                     break
                 except MeteringStalled as exc:

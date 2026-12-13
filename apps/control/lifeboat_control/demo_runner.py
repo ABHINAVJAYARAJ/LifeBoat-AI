@@ -11,15 +11,16 @@ import base64
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from lifeboat_schema import models, wire
@@ -142,6 +143,228 @@ def _provider_ack(f: dict[str, str], kind: str, key: Ed25519PrivateKey, *, subje
         "signer_id": _b58_pub(key),
         "signature": _b64_sig(wire.sign("ack", fields, key)),
     }
+
+
+def _sanitize_error(exc: Exception) -> str:
+    """Return a single-line, bounded, path-free error message safe for browser run events."""
+    raw = str(exc) or exc.__class__.__name__
+    cleaned = " ".join(raw.split())
+    cleaned = re.sub(r"(/[A-Za-z0-9._-]+){2,}", "<path>", cleaned)
+    if len(cleaned) > 180:
+        cleaned = cleaned[:177] + "..."
+    return cleaned
+
+
+def _negotiate_demo_quote(
+    *,
+    db_path: Path,
+    run_id: str,
+    now_s: int,
+    terms: dict[str, str],
+    buyer_key: Ed25519PrivateKey,
+    seller_key: Ed25519PrivateKey,
+    provider_key: Ed25519PrivateKey,
+) -> dict[str, Any]:
+    """Run Market discovery + bounded negotiation (live Featherless when configured, else NOT LIVE fallback)."""
+    from .market.inventory import Market
+    from .market.negotiation import SignedTier
+    from .market.policy import Policy, Quote, Route, policy_bytes, quote_bytes, terms_hash, workload_hash
+    from .market.saga import quote_and_negotiate
+
+    now_dt = datetime.fromtimestamp(now_s, timezone.utc)
+    buyer_uuid = UUID(terms["buyer_id"])
+    seller_uuid = UUID(terms["seller_id"])
+    provider_uuid = UUID(terms["provider_id"])
+    slot_uuid = UUID(terms["current_slot_id"])
+    future_slot_uuid = UUID(terms["future_slot_id"])
+    run_uuid = UUID(run_id)
+
+    role_keys = {"buyer": buyer_key, "seller": seller_key, "provider": provider_key}
+    role_ids = {"buyer": buyer_uuid, "seller": seller_uuid, "provider": provider_uuid}
+    keys_map = {(role, party_id): _b58_pub(role_keys[role]) for role, party_id in role_ids.items()}
+
+    def _signed_quote(
+        route: Route,
+        *,
+        owner: UUID,
+        slot_id: UUID,
+        lease_epoch: int,
+        rate: int,
+        start: int,
+        end: int,
+        opportunity: int = 0,
+        seller_cost: int = 0,
+    ) -> Quote:
+        offer = models.Offer(
+            offer_id=uuid4(),
+            provider_id=provider_uuid,
+            slot_id=slot_id,
+            resource_class="cpu",
+            quantity=1,
+            start_at=now_dt + timedelta(seconds=start),
+            end_at=now_dt + timedelta(seconds=end),
+            owner_id=owner,
+            lease_epoch=lease_epoch,
+            transfer_allowed=route in {Route.FLEX, Route.FUTURE},
+            expires_at=now_dt + timedelta(seconds=min(end, 600)),
+            rate_base_units=str(rate),
+            billing_unit="accepted_unit",
+            signature=base64.b64encode(bytes(64)).decode("ascii"),
+        )
+        q = Quote(offer=offer, route=route, opportunity=opportunity, seller_cost=seller_cost)
+        offer.signature = base64.b64encode(provider_key.sign(quote_bytes(q))).decode("ascii")
+        return q
+
+    current_q = _signed_quote(
+        Route.FLEX,
+        owner=seller_uuid,
+        slot_id=slot_uuid,
+        lease_epoch=int(terms["current_slot_epoch"]),
+        rate=int(terms["rate_base_units"]),
+        start=0,
+        end=2400,
+        seller_cost=2_000_000,
+    )
+    future_q = _signed_quote(
+        Route.FUTURE,
+        owner=buyer_uuid,
+        slot_id=future_slot_uuid,
+        lease_epoch=int(terms["future_slot_epoch"]),
+        rate=0,
+        start=240,
+        end=2400,
+        opportunity=8_000_000,
+    )
+    spot_q = _signed_quote(
+        Route.SPOT,
+        owner=provider_uuid,
+        slot_id=uuid4(),
+        lease_epoch=1,
+        rate=60_000,
+        start=0,
+        end=2400,
+    )
+    market = Market(
+        db_path,
+        keys=keys_map,
+        slots={q.offer.slot_id: provider_uuid for q in (current_q, future_q, spot_q)},
+        program_id=_b58_hex(terms["program_id"]),
+        mint=_b58_hex(terms["mint"]),
+        verifier_id=_b58_hex(terms["verifier_id"]),
+        controller_id=_b58_hex(terms["controller_id"]),
+    )
+    for q in (current_q, future_q, spot_q):
+        market.publish(q, now_dt)
+
+    buyer_w = models.Workload(
+        workload_id=uuid4(),
+        tenant_id=buyer_uuid,
+        resource_class="cpu",
+        quantity=1,
+        max_delay_ms=1_500_000,
+        deadline_at=now_dt + timedelta(minutes=35),
+        estimated_remaining_ms=60_000,
+        input_sha256=terms["buyer_workload_sha256"],
+        checkpoint_sha256=None,
+        verification_policy="recompute_all",
+        max_spend_base_units=terms["escrow_base_units"],
+    )
+    seller_w = models.Workload(
+        workload_id=uuid4(),
+        tenant_id=seller_uuid,
+        resource_class="cpu",
+        quantity=1,
+        max_delay_ms=1_500_000,
+        deadline_at=now_dt + timedelta(minutes=45),
+        estimated_remaining_ms=60_000,
+        input_sha256=terms["seller_workload_sha256"],
+        checkpoint_sha256="bb" * 32,
+        verification_policy="recompute_all",
+        max_spend_base_units=terms["escrow_base_units"],
+    )
+
+    market_terms = models.Terms.model_validate(
+        {
+            **_terms_body(terms),
+            "buyer_workload_sha256": workload_hash(buyer_w),
+            "seller_workload_sha256": workload_hash(seller_w),
+        }
+    )
+    m_hash = terms_hash(market_terms)
+
+    def _make_policy(role: str, limit: int) -> Policy:
+        extra = (
+            {"maximum_escrow": limit, "maximum_rate": int(terms["rate_base_units"])}
+            if role == "buyer"
+            else {"minimum_net_compensation": limit, "maximum_interruption_ms": 1_500_000}
+        )
+        p = Policy(
+            role=role,
+            party_id=role_ids[role],
+            agreement_id=UUID(terms["agreement_id"]),
+            terms_hash=m_hash,
+            eligible_providers=(provider_uuid,),
+            expires_at=market_terms.expires_at,
+            signature=base64.b64encode(bytes(64)).decode("ascii"),
+            **extra,
+        )
+        sig = base64.b64encode(role_keys[role].sign(policy_bytes(p))).decode("ascii")
+        return p.model_copy(update={"signature": sig})
+
+    m_consents = [
+        models.Consent.model_validate(
+            {
+                "role": role,
+                "party_id": str(role_ids[role]),
+                "agreement_id": terms["agreement_id"],
+                "terms_hash": m_hash,
+                "expires_at": _iso(int(terms["expires_at"])),
+                "signer_id": _b58_pub(role_keys[role]),
+                "signature": _b64_sig(
+                    wire.sign(
+                        "consent",
+                        {
+                            "version": "1",
+                            "network_id": terms["network_id"],
+                            "role": {"buyer": "1", "seller": "2", "provider": "3"}[role],
+                            "party_id": str(role_ids[role]),
+                            "agreement_id": terms["agreement_id"],
+                            "terms_hash": m_hash,
+                            "expires_at": terms["expires_at"],
+                            "signer_id": wire.public_key_hex(role_keys[role]),
+                        },
+                        role_keys[role],
+                    )
+                ),
+            }
+        )
+        for role in ("buyer", "seller", "provider")
+    ]
+    tier = SignedTier(
+        models.Agreement(
+            agreement_id=market_terms.agreement_id,
+            run_id=run_uuid,
+            terms=market_terms,
+            terms_hash=m_hash,
+            consents=m_consents,
+            state="draft",
+        ),
+        _make_policy("buyer", int(terms["escrow_base_units"])),
+        _make_policy("seller", 10_000_000),
+    )
+
+    quote_result = quote_and_negotiate(
+        market,
+        [tier],
+        buyer=buyer_w,
+        seller=seller_w,
+        current_offer_id=current_q.offer.offer_id,
+        future_offer_id=future_q.offer.offer_id,
+        clock=lambda: now_dt,
+    )
+    if not quote_result.accepted or quote_result.evidence is None:
+        raise RuntimeError(f"market negotiation declined demo tier: {quote_result.negotiation.rejections}")
+    return dict(quote_result.evidence.detail)
 
 
 def run_autonomous_lifecycle(store: Store, run_id: str, chain_adapter: Any | None) -> None:
@@ -293,8 +516,17 @@ def run_autonomous_lifecycle(store: Store, run_id: str, chain_adapter: Any | Non
         write_lease_file(lease, slot, epoch, wire.public_key_hex(seller_worker), DEMO_LEASE_TTL_SECS)
         (work / "terms.json").write_text(json.dumps(terms))
 
-        # 1. Quote, consents, future lock, and escrow funding (on-chain when adapter is active).
-        submit("offer.quoted", terms=_terms_body(terms))
+        # 1. Market discovery + bounded negotiation (live Featherless if configured, else NOT LIVE fallback).
+        market_detail = _negotiate_demo_quote(
+            db_path=work / "market.sqlite3",
+            run_id=run_id,
+            now_s=now,
+            terms=terms,
+            buyer_key=buyer,
+            seller_key=seller,
+            provider_key=provider,
+        )
+        submit("offer.quoted", terms=_terms_body(terms), detail=market_detail)
         submit(
             "consent.accepted",
             consents=[
@@ -572,8 +804,9 @@ class DemoRunner:
             def _worker():
                 try:
                     self._runner_fn(self._store, run_id, self._chain_adapter)
-                except Exception as exc:  # pragma: no cover - surfaced in logs + run events + last_error
+                except Exception as exc:  # pragma: no cover - surfaced in logs + sanitized run events + last_error
                     logger.exception("demo run %s failed", run_id)
+                    safe_err = _sanitize_error(exc)
                     self.last_error = str(exc)
                     for failure_event in ("run.rejected", "run.aborting", "run.disputed"):
                         try:
@@ -582,7 +815,7 @@ class DemoRunner:
                                 failure_event,
                                 "controller",
                                 "MEASURED",
-                                {"error": str(exc)},
+                                {"error": safe_err, "reason": safe_err},
                             )
                             break
                         except Exception:

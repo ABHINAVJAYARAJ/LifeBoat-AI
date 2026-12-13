@@ -44,14 +44,21 @@ def test_demo_route_refuses_non_loopback_clients_and_forwarded_headers(tmp_path,
     assert loopback.post("/demo/runs", headers={"X-Forwarded-For": "127.0.0.1, 10.0.0.5"}).status_code == 403
     # RFC 7239 Forwarded header -> 403.
     assert loopback.post("/demo/runs", headers={"Forwarded": "for=127.0.0.1"}).status_code == 403
+    # Non-loopback Origin header -> 403; loopback Origin -> 201.
+    assert loopback.post("/demo/runs", headers={"Origin": "https://evil.example"}).status_code == 403
     assert started == []
+
+    good_origin = loopback.post("/demo/runs", headers={"Origin": "http://localhost:5173"})
+    assert good_origin.status_code == 201, good_origin.text
+    app.state.demo_runner.wait(timeout=5.0)
+    assert len(started) == 1
 
     # IPv6 loopback ::1 is accepted.
     v6 = TestClient(app, client=("::1", 50000))
     res = v6.post("/demo/runs")
     assert res.status_code == 201, res.text
     app.state.demo_runner.wait(timeout=5.0)
-    assert len(started) == 1
+    assert len(started) == 2
 
 
 def test_demo_route_rejects_second_concurrent_run_with_409_and_scopes_token(tmp_path, monkeypatch):
@@ -133,14 +140,20 @@ def test_demo_route_runs_real_autonomous_lifecycle_in_offline_mode(tmp_path, mon
     assert snap["ledger"]["seller_payable_base_units"] == "15000000"
     assert snap["ledger"]["fee_payable_base_units"] == "3000000"
     assert snap["ledger"]["refund_base_units"] == "20000000"
+    quoted = [e for e in app.state.store.events_after(body["run_id"], 0) if e["type"] == "offer.quoted"]
+    assert len(quoted) == 1
+    market_meta = quoted[0]["payload"].get("market")
+    assert market_meta and market_meta["route"] == "flex"
+    assert market_meta["current_offer_id"] and market_meta["future_offer_id"]
+    assert "negotiation_mode" in market_meta
 
 
 def test_failed_demo_run_records_run_failed_event(tmp_path, monkeypatch):
-    """ASR37-04: a background demo failure must be visible in the run's event stream."""
+    """ASR37-04: a background demo failure must be visible as a sanitized run event."""
     monkeypatch.setenv("LIFEBOAT_DEMO_OPERATOR", "1")
 
     def boom(store, run_id, adapter):
-        raise RuntimeError("simulated chain failure")
+        raise RuntimeError("simulated chain failure at /home/ubuntu/secret/key.json\nstack")
 
     app = create_app(tmp_path / "fail.sqlite3", api_token=API_TOKEN, ui_token=UI_TOKEN, demo_runner_fn=boom)
     client = TestClient(app, client=("127.0.0.1", 50000))
@@ -148,11 +161,13 @@ def test_failed_demo_run_records_run_failed_event(tmp_path, monkeypatch):
     assert res.status_code == 201
     run_id = res.json()["run_id"]
     app.state.demo_runner.wait(timeout=5.0)
-    assert app.state.demo_runner.last_error == "simulated chain failure"
+    assert "simulated chain failure" in (app.state.demo_runner.last_error or "")
 
     events = app.state.store.events_after(run_id, 0)
     failed = [e for e in events if e["type"] in ("run.rejected", "run.aborting", "run.disputed")]
     assert len(failed) == 1
-    assert failed[0]["payload"]["error"] == "simulated chain failure"
+    assert "/home/ubuntu" not in failed[0]["payload"]["error"]
+    assert "<path>" in failed[0]["payload"]["error"]
+    assert failed[0]["payload"]["reason"] == failed[0]["payload"]["error"]
     snap = client.get(f"/runs/{run_id}", headers={"Authorization": f"Bearer {res.json()['token']}"}).json()
     assert snap["state"] == "REJECTED"

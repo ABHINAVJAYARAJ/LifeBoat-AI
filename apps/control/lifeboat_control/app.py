@@ -98,6 +98,17 @@ def _is_loopback_host(host: str | None) -> bool:
     return addr.is_loopback
 
 
+def _is_loopback_origin(origin: str) -> bool:
+    from urllib.parse import urlparse
+
+    parsed = urlparse(origin.strip())
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return False
+    if parsed.path not in ("", "/") or parsed.params or parsed.query or parsed.fragment:
+        return False
+    return parsed.hostname.lower() == "localhost" or _is_loopback_host(parsed.hostname)
+
+
 def _require_loopback(request: Request) -> None:
     host = request.client.host if request.client else None
     if not _is_loopback_host(host):
@@ -109,6 +120,9 @@ def _require_loopback(request: Request) -> None:
             raise HTTPException(403, "demo operator is restricted to loopback clients")
     if request.headers.get("forwarded"):
         raise HTTPException(403, "demo operator does not accept Forwarded headers")
+    origin = request.headers.get("origin")
+    if origin is not None and not _is_loopback_origin(origin):
+        raise HTTPException(403, "demo operator rejects non-loopback Origin")
 
 
 def create_app(
