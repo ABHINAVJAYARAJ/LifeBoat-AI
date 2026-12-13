@@ -1655,5 +1655,69 @@
         "2YctAeyWsEA16bxzwAZ3gKxpe2AGbBuTWmJFTtC6xsqaqF73NAVci7oEXScSMzeAK88noS5di4LnKRopjMyyXSwL"
       ]
     }
+  },
+  "setup_token_transactions": {
+    "note": "Not recorded by the script during the run. Read back from the deployer's Devnet transaction history afterwards; order and instruction types checked with getTransaction.",
+    "transactions": [
+      {
+        "step": "create LBT test token mint",
+        "signature": "46ejxopjZiXvfp3bwSUTpUNUUzrqJx7sz9WmaqrCcxYfUFDYadV9ae7PeHmWgE3pLZTfE8axRi6uur9kZfvF8c3K",
+        "slot": 532586885,
+        "explorer": "https://explorer.solana.com/tx/46ejxopjZiXvfp3bwSUTpUNUUzrqJx7sz9WmaqrCcxYfUFDYadV9ae7PeHmWgE3pLZTfE8axRi6uur9kZfvF8c3K?cluster=devnet"
+      },
+      {
+        "step": "create buyer token account",
+        "signature": "3qhcUFj19fjS4qn1YwFi8va5e5ruHZGrq2MqBrqhSUVioLmyBMjSNyHZgNh96WfACpJM3EDNZH1eCGjNdjF895aM",
+        "slot": 532586896,
+        "explorer": "https://explorer.solana.com/tx/3qhcUFj19fjS4qn1YwFi8va5e5ruHZGrq2MqBrqhSUVioLmyBMjSNyHZgNh96WfACpJM3EDNZH1eCGjNdjF895aM?cluster=devnet"
+      },
+      {
+        "step": "create seller token account",
+        "signature": "4zibskngjQ7KqJsDht8ufp7FzC6gccRTajTsUcthmYovh56UJqFd8rc5sr3BYiGqjJ9eoepyMhTXr6zqDoeQjQKP",
+        "slot": 532586909,
+        "explorer": "https://explorer.solana.com/tx/4zibskngjQ7KqJsDht8ufp7FzC6gccRTajTsUcthmYovh56UJqFd8rc5sr3BYiGqjJ9eoepyMhTXr6zqDoeQjQKP?cluster=devnet"
+      },
+      {
+        "step": "create provider token account",
+        "signature": "5Ljsg6WAX9xettA3smXZ5KfLHKtKAwDjTzNtk5nRHHB3F9qxcgNmFXjCzcRqw2ge8MqxcaSd236W8cVvLfQM3kvE",
+        "slot": 532586920,
+        "explorer": "https://explorer.solana.com/tx/5Ljsg6WAX9xettA3smXZ5KfLHKtKAwDjTzNtk5nRHHB3F9qxcgNmFXjCzcRqw2ge8MqxcaSd236W8cVvLfQM3kvE?cluster=devnet"
+      },
+      {
+        "step": "create fee token account",
+        "signature": "2xdbQT6fViYEB8dZEdrdUU1jsvig54mGFLxtnKK6mFWzKKo3ymy1bj9YPA334UcU2g8jnfsUQ9qsBi6YbjD6jpxF",
+        "slot": 532586930,
+        "explorer": "https://explorer.solana.com/tx/2xdbQT6fViYEB8dZEdrdUU1jsvig54mGFLxtnKK6mFWzKKo3ymy1bj9YPA334UcU2g8jnfsUQ9qsBi6YbjD6jpxF?cluster=devnet"
+      },
+      {
+        "step": "mint 200.000000 LBT to buyer",
+        "signature": "5DEU6fKtiexDM9z6dxS6oXnghn1aQTwzL7N1bUjYbZyhGBRN96P58WYttvMMjP5CgjrmjGxs8vZnvh1jgPTNZgqW",
+        "slot": 532586938,
+        "explorer": "https://explorer.solana.com/tx/5DEU6fKtiexDM9z6dxS6oXnghn1aQTwzL7N1bUjYbZyhGBRN96P58WYttvMMjP5CgjrmjGxs8vZnvh1jgPTNZgqW?cluster=devnet"
+      },
+      {
+        "step": "mint 100.000000 LBT to provider",
+        "signature": "4ccWbJGJhggiWjNvTZydYhxhowvF2sYEprfPKqNpkFiK5ssai92SJjJGrCijZ3Mea7cR2rbwWJEWT9mupa5tdNP7",
+        "slot": 532586947,
+        "explorer": "https://explorer.solana.com/tx/4ccWbJGJhggiWjNvTZydYhxhowvF2sYEprfPKqNpkFiK5ssai92SJjJGrCijZ3Mea7cR2rbwWJEWT9mupa5tdNP7?cluster=devnet"
+      }
+    ]
+  },
+  "meter_batch_transactions_note": {
+    "note": "meter_batch_transactions lists every metering transaction sent, not only those accepted. Counts read back afterwards with getSignatureStatuses. The failed ones were refused by the programme as out of order (SequenceGap) or already accepted (ReplayedReceipt) and their receipts were sent again; the accepted count on chain is 1,000 per run.",
+    "without_bond": {
+      "sent": 590,
+      "succeeded": 500,
+      "failed": 90
+    },
+    "with_bond": {
+      "sent": 564,
+      "succeeded": 500,
+      "failed": 64
+    },
+    "run_seconds_open_to_last_payout_by_block_time": {
+      "without_bond": 378,
+      "with_bond": 377
+    }
   }
 }

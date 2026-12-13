@@ -131,7 +131,7 @@ Deployed on 2026-12-13 after Abhinav funded the deployer and approved it. No mai
 - Deploy transaction: [`34TY9aZs…h2LD4`](https://explorer.solana.com/tx/34TY9aZsDCrhPBRpBsEWWFpa8eGmeAMeEn9R9LfPQX4dfNLXJFSeFfAXoE3pcFZKuAM4ATjZrbBH89hYGyMh2LD4?cluster=devnet).
 - Deployer and upgrade authority: `AEoZm1c3T9SkbejXhgXSHy37Bthc1uDjwqoyitnFDWH7` (keypair held outside the repository).
 
-`scripts/devnet_lifecycle.py` then ran the same unbonded and bonded lifecycle as `tests/chain/test_evidence.py` against that deployment. It refuses any cluster whose genesis hash is not Devnet's. Every step's signature, status (all `finalized`), Explorer link and the token balances the cluster reported are in `docs/evidence/escrow-devnet.json`.
+`scripts/devnet_lifecycle.py` then ran the same unbonded and bonded lifecycle as `tests/chain/test_evidence.py` against that deployment. It refuses any cluster whose genesis hash is not Devnet's. Every lifecycle step's signature, status (all `finalized` and successful), Explorer link and the token balances the cluster reported are in `docs/evidence/escrow-devnet.json`.
 
 | Run | Agreement | Settle transaction | Provider | Seller | Fee | Buyer | Vaults after |
 |---|---|---|---|---|---|---|---|
@@ -142,7 +142,9 @@ What these runs are and are not:
 
 - The token is an `LBT test token` mint created for the run (`BY3NtpDbqcBQPQPH9k7iX9fCA1UjrVu94XzxsVfzUZNd`), not USDC, and has no value.
 - The script signs with its own test keys for every party. The runs were not driven by the control-plane saga and metered no real workload.
-- Each run submitted 1,000 receipts in about 580 transactions and took about 13 minutes on the free public RPC.
+- Each run had 1,000 receipts accepted. 1,154 metering transactions were sent in total (590 and 564); 500 per run succeeded, and 154 (90 and 64) were refused by the programme as out of order (`SequenceGap`, 153) or already accepted (`ReplayedReceipt`, 1), after which `meter_to` sent those receipts again. The refusals had no financial effect, but `meter_batch_transactions` in the JSON lists every transaction sent, so about 13% of those signatures open a failed transaction on Explorer. Counts are from `getSignatureStatuses` after the run (found by Assurance, ASR38-01).
+- Each run took about 6.3 minutes by block time (378 s and 377 s from `open` to the last payout) on the free public RPC; both runs together, from the deploy, about 13 minutes.
+- Setup sent ten transactions: the three in `setup` and seven for the token (the mint, four token accounts, two `mintTo`). The script did not record those seven; they were read back from the deployer's transaction history and are in `setup_token_transactions`.
 - The two runs cost the deployer 0.170796075 SOL in fees and account rent. The script does not call `close_jobs`, so the job-ledger rent of both agreements is still held there.
 
 To repeat on a fresh deployment:
