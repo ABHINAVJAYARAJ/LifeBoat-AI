@@ -1,6 +1,6 @@
 [workspace]
 members = ["programs/*"]
-exclude = ["packages/schema/rust"]
+exclude = ["packages/schema/rust", "tests/assurance/rust_oracle"]
 resolver = "2"
 
 [workspace.package]
