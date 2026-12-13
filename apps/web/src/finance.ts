@@ -23,8 +23,8 @@ export function settlementDescription(ledger: Ledger | null, replay: boolean): s
     return `Controller reports ${ledger.chain_status} settlement. Inspect transaction evidence.`;
   return 'Ledger allocations only. No confirmed transaction reported.';
 }
-export function explorer(ledger: Ledger | null, replay: boolean): string | null {
-  if (replay || !ledger || ledger.settlement_mode !== 'devnet' || ledger.network_id !== 1 ||
+export function explorer(ledger: Ledger | null, replay: boolean, configuredMode: string | null): string | null {
+  if (replay || configuredMode !== 'devnet' || !ledger || ledger.settlement_mode !== 'devnet' || ledger.network_id !== 1 ||
       !['confirmed', 'finalized'].includes(ledger.chain_status) ||
       !ledger.tx_signature || !/^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(ledger.tx_signature)) return null;
   return `https://explorer.solana.com/tx/${encodeURIComponent(ledger.tx_signature)}?cluster=devnet`;
