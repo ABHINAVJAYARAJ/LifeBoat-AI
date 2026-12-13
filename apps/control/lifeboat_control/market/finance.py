@@ -1,20 +1,11 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from enum import Enum
 
+from lifeboat_schema.collateral import BondTerms, Cause, StepEvidence, attribute, settle_bond
 from lifeboat_schema.models import Terms
-from lifeboat_schema.settlement import MAX_BASE_UNITS, MAX_RATE, Settlement, SettlementTerms, settle
+from lifeboat_schema.settlement import MAX_BASE_UNITS, MAX_RATE, Settlement, SettlementTerms, TermsError, settle
 
-from .policy import MarketError, terms_hash, utc
-
-
-class Attribution(str, Enum):
-    UNKNOWN = "unknown"
-    PROVIDER_HANDOVER = "provider_handover"
-    PROVIDER_RESUME = "provider_resume"
-    CONTROLLER = "controller"
-    NETWORK = "network"
-    DELAYED_SUBMISSION = "delayed_submission"
+from .policy import MarketError, seconds, terms_hash, utc
 
 
 @dataclass(frozen=True)
@@ -22,19 +13,31 @@ class CollateralPolicy:
     bond: int = 25_000_000
     buyer_cap: int = 20_000_000
     seller_cap: int = 5_000_000
-    per_started_minute: int = 1_000_000
 
     def __post_init__(self) -> None:
-        values = (self.bond, self.buyer_cap, self.seller_cap, self.per_started_minute)
+        values = (self.bond, self.buyer_cap, self.seller_cap)
         if any(type(v) is not int or not 0 <= v <= MAX_BASE_UNITS for v in values):
             raise MarketError("invalid collateral parameters")
         if self.buyer_cap + self.seller_cap > self.bond:
             raise MarketError("bond does not cover both claim caps")
 
-    def validate_terms(self, t: Terms) -> None:
-        agreed = (int(t.bond_base_units), int(t.buyer_claim_cap_base_units), int(t.seller_claim_cap_base_units))
-        if agreed not in {(0, 0, 0), (self.bond, self.buyer_cap, self.seller_cap)}:
+    def validate_terms(self, t: Terms) -> BondTerms:
+        terms = BondTerms(
+            int(t.bond_base_units),
+            int(t.buyer_claim_cap_base_units),
+            int(t.seller_claim_cap_base_units),
+            int(t.late_rate_base_units),
+        )
+        if (terms.bond, terms.buyer_cap, terms.seller_cap) not in {
+            (0, 0, 0),
+            (self.bond, self.buyer_cap, self.seller_cap),
+        }:
             raise MarketError("collateral terms do not match configured policy")
+        try:
+            terms.validate()
+        except TermsError as exc:
+            raise MarketError("invalid signed bond terms") from exc
+        return terms
 
 
 @dataclass(frozen=True)
@@ -53,6 +56,19 @@ class FinancialGrid:
 DEFAULT_COLLATERAL = CollateralPolicy()
 
 
+def _step_cause(evidence: StepEvidence | None, deadline: datetime, t: Terms, now: int | None) -> Cause:
+    if evidence is None:
+        return Cause.UNATTRIBUTED
+    if type(now) is not int or evidence.respond_by > int(seconds(deadline)):
+        raise MarketError("step evidence requires chain time and a response deadline within the signed terms")
+    return attribute(
+        evidence,
+        now=now,
+        dispute_window_secs=t.dispute_window_secs,
+        min_response_secs=t.min_response_secs,
+    )
+
+
 def project_settlement(
     t: Terms,
     *,
@@ -60,16 +76,18 @@ def project_settlement(
     interrupted: bool,
     verified_resumed_at: datetime | None = None,
     funded_bond: int = 0,
-    attribution: Attribution = Attribution.UNKNOWN,
+    handover_evidence: StepEvidence | None = None,
+    resume_evidence: StepEvidence | None = None,
+    now: int | None = None,
     replacement_rate: int | None = None,
     collateral: CollateralPolicy = DEFAULT_COLLATERAL,
     verified_funding_terms_hash: str | None = None,
 ) -> FinancialGrid:
-    """Project final cash flows from already verified facts; this does not verify or submit claims."""
-    collateral.validate_terms(t)
+    """Project cash flows from verified step evidence and chain time; does not verify signatures or submit claims."""
+    bond_terms = collateral.validate_terms(t)
     if type(funded_bond) is not int or funded_bond < 0:
         raise MarketError("invalid funded bond")
-    if funded_bond and (funded_bond != int(t.bond_base_units) or verified_funding_terms_hash != terms_hash(t)):
+    if funded_bond and (funded_bond != bond_terms.bond or verified_funding_terms_hash != terms_hash(t)):
         raise MarketError("funded bond is not bound to the signed terms")
     if replacement_rate is not None and (type(replacement_rate) is not int or not 0 <= replacement_rate <= MAX_RATE):
         raise MarketError("invalid replacement rate")
@@ -88,17 +106,16 @@ def project_settlement(
     split = settle(
         funds, accepted=accepted, interrupted=interrupted, resumed=resumed_at is not None and resumed_at <= deadline
     )
-    buyer_claim = seller_claim = 0
-    provider_default = attribution in {Attribution.PROVIDER_HANDOVER, Attribution.PROVIDER_RESUME}
-    if funded_bond and provider_default:
-        replacement_delta = max(0, replacement_rate - funds.rate) if replacement_rate is not None else 0
-        reimbursement = split.seller if attribution == Attribution.PROVIDER_HANDOVER else 0
-        buyer_claim = min(
-            int(t.buyer_claim_cap_base_units), reimbursement + (funds.max_units - accepted) * replacement_delta
-        )
-    if funded_bond and attribution == Attribution.PROVIDER_RESUME and resumed_at is not None and resumed_at > deadline:
-        minutes, remainder = divmod(resumed_at - deadline, timedelta(minutes=1))
-        seller_claim = min(
-            int(t.seller_claim_cap_base_units), (minutes + bool(remainder)) * collateral.per_started_minute
-        )
-    return FinancialGrid(split, funded_bond, buyer_claim, seller_claim, funded_bond - buyer_claim - seller_claim)
+    delay = max(timedelta(), resumed_at - deadline) if resumed_at is not None else timedelta()
+    bond = settle_bond(
+        bond_terms,
+        funded=bool(funded_bond),
+        handover=_step_cause(handover_evidence, t.handover_deadline, t, now),
+        resume=_step_cause(resume_evidence, deadline, t, now),
+        seller_comp_paid=split.seller,
+        rate=funds.rate,
+        replacement_rate=replacement_rate if replacement_rate is not None else funds.rate,
+        undelivered_units=funds.max_units - accepted,
+        late_secs=delay.days * 86400 + delay.seconds + bool(delay.microseconds),
+    )
+    return FinancialGrid(split, funded_bond, bond.buyer, bond.seller, bond.returned)

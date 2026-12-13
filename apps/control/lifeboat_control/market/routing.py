@@ -120,11 +120,11 @@ def candidates(
             cash = usage + compensation + fee
             economic = cash + cost + f.opportunity + f.overhead + f.risk
             net = compensation - q.seller_cost - f.seller_cost
-            if cash <= buyer_limit and economic <= buyer_limit and net >= 0:
+            if cash <= buyer_limit and net >= 0:
                 flex.append(Plan(q, f, start, resume, cash, economic, net))
     yield from direct
-    outside_option = min((p.economic for p in direct), default=buyer_limit)
-    yield from (p for p in flex if p.economic <= outside_option)
+    outside_option = min((p.economic for p in direct), default=None)
+    yield from (p for p in flex if outside_option is None or p.economic <= outside_option)
 
 
 def best_route(plans: Iterable[Plan]) -> Plan | None:
