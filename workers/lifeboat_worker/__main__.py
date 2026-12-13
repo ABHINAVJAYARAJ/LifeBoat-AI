@@ -95,6 +95,8 @@ def cmd_train(args) -> int:
                 continue
             if not terms or args.no_lease:
                 raise commands.CommandRejected("commands need --terms and a lease")
+            if kind in ("checkpoint", "stop") and args.stop_at is None:
+                raise commands.CommandRejected(f"a {kind} command needs --stop-at, the chunk boundary to stop at")
             doc = commands.load(path)
             commands.verify(doc, terms=terms, slot_id=args.slot, lease_epoch=args.epoch, seen=scratch, kind=kind)
             verified[kind] = doc["fields"]["command_id"]

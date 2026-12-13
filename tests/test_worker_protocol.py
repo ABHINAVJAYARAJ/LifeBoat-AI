@@ -397,3 +397,14 @@ def test_a_rejected_invocation_spends_no_command(tmp_path):
     stop = ["--stop-command", write_command(tmp_path, "c2", "stop", terms, SLOT, 7)]
     rc, out = run_cli([*base, *good, *stop], tmp_path)
     assert rc == 0 and [a["fields"]["kind"] for a in out["acks"]] == ["1", "2"]
+
+
+def test_a_stop_command_without_a_stop_step_is_refused(tmp_path):
+    terms = terms_now()
+    (tmp_path / "terms.json").write_text(json.dumps(terms))
+    ident = load_or_create(tmp_path / "w.key")
+    lease_file(tmp_path / "lease", 7, ident.public_hex)
+    base = ["train", "--key", "w.key", "--lease-file", "lease", "--slot", SLOT, "--epoch", "7"]
+    base += ["--dir", "c", "--terms", "terms.json"]
+    rc, out = run_cli([*base, "--stop-command", write_command(tmp_path, "c1", "stop", terms, SLOT, 7)], tmp_path)
+    assert rc == 6 and "--stop-at" in out["reason"] and not list((tmp_path / "c").glob("*.ckpt"))
