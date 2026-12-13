@@ -576,7 +576,7 @@ def test_the_same_terms_cannot_be_opened_twice_by_anyone(world):
     attacker = Keypair()
     world.airdrop(attacker.pubkey())
     assert world.rejected(deal.open_ix()) == "instruction 0: Custom(0)"
-    clone = ix.open_agreement(attacker.pubkey(), world.mint, deal.terms_bytes)
+    clone = deal.open_ix(payer=attacker.pubkey())
     assert world.rejected(clone, payer=attacker) == "instruction 0: Custom(0)"
     # Terms that differ in any byte are another agreement, and its evidence does not cross over.
     twin = Deal.build(world, window=301, agreement_id=deal.terms["agreement_id"]).funded()
@@ -777,7 +777,7 @@ def test_validator_rejects_non_canonical_ed25519_signatures(world, live):
 def test_job_ledger_rent_is_reclaimed_only_after_the_agreement_closes(world):
     deal = Deal.build(world, max_units=6, escrow_base_units=30 * TOKEN).active()
     jobs = ix.jobs_address(deal.address)
-    opener = world.payer.pubkey()
+    opener = world.payer.pubkey()  # also the rent recipient: open_ix names the payer by default
     close = ix.close_jobs(deal.address, opener)
     assert "InvalidState" in world.rejected(close)
     world.send(deal.meter_ixs(6))
@@ -807,3 +807,59 @@ def test_job_ledger_rent_is_reclaimed_only_after_the_agreement_closes(world):
     assert world.rejected(deal.open_ix()) == "instruction 0: Custom(0)"
     assert "InvalidState" in world.rejected(deal.meter_raw(*deal.receipt(7)))
     assert deal.state().state is State.CLOSED
+
+
+def test_only_the_controller_can_open_and_it_names_who_gets_the_job_rent(world):
+    """ASR13-D1: a stranger cannot open the terms first and collect the
+    relayer's job-id rent; the rent goes to the wallet named in the
+    controller-signed open."""
+    stranger, relayer = Keypair(), Keypair()
+    world.airdrop(stranger.pubkey())
+    world.airdrop(relayer.pubkey(), 4_000_000_000)
+    deal = Deal.build(world, max_units=6, escrow_base_units=30 * TOKEN)
+    # The stranger signs as "controller" with its own key: not the terms' controller.
+    forged = ix.open_agreement(
+        stranger.pubkey(), world.mint, deal.terms_bytes, controller=stranger.pubkey(), rent_recipient=stranger.pubkey()
+    )
+    assert "UnauthorizedSigner" in world.rejected(forged, payer=stranger)
+    # The stranger names the real controller but has no signature from it.
+    unsigned = deal.open_ix(payer=stranger.pubkey(), rent_recipient=stranger.pubkey())
+    accounts = [
+        AccountMeta(m.pubkey, False, m.is_writable) if m.pubkey == world.controller_keypair.pubkey() else m
+        for m in unsigned.accounts
+    ]
+    assert world.rejected(Instruction(unsigned.program_id, unsigned.data, accounts), payer=stranger)
+    assert world.rpc.account_data(deal.address) is None
+
+    # The programme's own accounts cannot be the recipient: the rent would be stuck there.
+    for own in (ix.jobs_address(deal.address), deal.address, ix.vault_address(deal.address)):
+        assert "WrongRecipient" in world.rejected(deal.open_ix(rent_recipient=own))
+    # The controller-signed open names the relayer; the opener is another wallet.
+    world.send(deal.open_ix(rent_recipient=relayer.pubkey()))
+    world.send(deal.parties_ixs())
+    deal.bind()
+    if int(deal.terms["bond_base_units"]):
+        deal.fund_bond()
+    deal.fund()
+    world.send(deal.release_ixs())
+    opener_before = world.rpc.lamports(world.payer.pubkey())
+    relayer_before = world.rpc.lamports(relayer.pubkey())
+    for n in range(1, 7):
+        world.send(ix.accept_meter(deal.address, *deal.receipt(n), payer=relayer.pubkey()), payer=relayer)
+    paid = relayer_before - world.rpc.lamports(relayer.pubkey())
+    world.send(deal.resume_ixs(), payer=stranger)
+    world.send(ix.settle(deal.address), payer=stranger)
+    for recipient in Recipient:
+        if deal.state().owed[recipient]:
+            world.send(deal.payout_ix(recipient), payer=stranger)
+    rent = world.rpc.lamports(ix.jobs_address(deal.address))
+    assert "WrongRecipient" in world.rejected(ix.close_jobs(deal.address, stranger.pubkey()), payer=stranger)
+    assert "WrongRecipient" in world.rejected(ix.close_jobs(deal.address, world.payer.pubkey()), payer=stranger)
+    world.send(ix.close_jobs(deal.address, relayer.pubkey()), payer=stranger)
+    # The relayer is out only its transaction fees; it also receives the
+    # 16-byte empty ledger's rent the opener paid.
+    after = world.rpc.lamports(relayer.pubkey())
+    assert after == relayer_before - paid + rent
+    assert rent >= 6 * (world.rpc.rent_exempt_minimum(32) - world.rpc.rent_exempt_minimum(16))
+    assert relayer_before - after <= 6 * 15_000
+    assert world.rpc.lamports(world.payer.pubkey()) == opener_before

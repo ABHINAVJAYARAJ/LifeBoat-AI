@@ -53,6 +53,19 @@ pub mod lifeboat_escrow {
                 && t.mint == ctx.accounts.mint.key().to_bytes(),
             EscrowError::TermsBindingMismatch
         );
+        require!(
+            ctx.accounts.controller.key().to_bytes() == t.controller_id,
+            EscrowError::UnauthorizedSigner
+        );
+        // The ledger cannot refund itself, and lamports sent to the agreement
+        // or its vault could never be withdrawn.
+        let rent_recipient = ctx.accounts.rent_recipient.key();
+        require!(
+            rent_recipient != ctx.accounts.jobs.key()
+                && rent_recipient != ctx.accounts.agreement.key()
+                && rent_recipient != ctx.accounts.vault.key(),
+            EscrowError::WrongRecipient
+        );
         let economics = settlement::Economics {
             escrow: t.escrow,
             rate: t.rate,
@@ -99,7 +112,7 @@ pub mod lifeboat_escrow {
         a.fee_wallet = ctx.accounts.config.fee_wallet;
         a.verifier = Pubkey::new_from_array(t.verifier_id);
         a.controller = Pubkey::new_from_array(t.controller_id);
-        a.rent_payer = ctx.accounts.payer.key();
+        a.rent_recipient = ctx.accounts.rent_recipient.key();
         a.mint = ctx.accounts.mint.key();
         a.escrow = t.escrow;
         a.rate = t.rate;
@@ -664,7 +677,7 @@ pub mod lifeboat_escrow {
     }
 
     /// Delete the job ledger of a Closed agreement and send its rent to the
-    /// wallet that opened the agreement. The agreement account stays, so the
+    /// wallet the controller named at `open`. The agreement account stays, so the
     /// same terms can never be opened again and no receipt can meter.
     pub fn close_jobs(ctx: Context<CloseJobs>) -> Result<()> {
         require!(
@@ -673,7 +686,7 @@ pub mod lifeboat_escrow {
         );
         let jobs = ctx.accounts.jobs.to_account_info();
         require_keys_eq!(*jobs.owner, crate::ID, EscrowError::InvalidState);
-        let recipient = ctx.accounts.rent_payer.to_account_info();
+        let recipient = ctx.accounts.rent_recipient.to_account_info();
         let lamports = jobs.lamports();
         **recipient.try_borrow_mut_lamports()? = recipient
             .lamports()
@@ -830,10 +843,15 @@ pub struct Configure<'info> {
 #[derive(Accounts)]
 #[instruction(terms: Vec<u8>)]
 pub struct Open<'info> {
-    /// Pays the rent. Anyone may open terms: the address depends only on
-    /// their hash, so the same terms cannot have two agreements.
+    /// Pays the rent. The address depends only on the terms hash, so the
+    /// same terms cannot have two agreements.
     #[account(mut)]
     pub payer: Signer<'info>,
+    /// Must be the terms' `controller_id` (checked in the handler): only a
+    /// transaction the controller signed can open its terms.
+    pub controller: Signer<'info>,
+    /// CHECK: any wallet; recorded as the receiver of the job ledger's rent.
+    pub rent_recipient: UncheckedAccount<'info>,
     #[account(
         init,
         payer = payer,
@@ -983,8 +1001,8 @@ pub struct CloseJobs<'info> {
     #[account(mut, seeds = [JOBS_SEED, agreement.key().as_ref()], bump)]
     pub jobs: UncheckedAccount<'info>,
     /// CHECK: only receives lamports; fixed to the wallet recorded at `open`.
-    #[account(mut, address = agreement.rent_payer @ EscrowError::WrongRecipient)]
-    pub rent_payer: UncheckedAccount<'info>,
+    #[account(mut, address = agreement.rent_recipient @ EscrowError::WrongRecipient)]
+    pub rent_recipient: UncheckedAccount<'info>,
 }
 
 #[event]

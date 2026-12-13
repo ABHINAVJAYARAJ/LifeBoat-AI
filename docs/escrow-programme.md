@@ -12,7 +12,7 @@ An Anchor programme that holds a buyer's escrow in a programme-owned SPL token v
 | Instruction | Who can call | Evidence checked on-chain | Effect |
 |---|---|---|---|
 | `configure` | programme upgrade authority | signer equals the upgrade authority in the programme-data account | sets the platform fee wallet |
-| `open` | anyone (pays rent) | canonical 444-byte terms: programme id, mint, economics bounds, `max_units × rate + seller_comp + fee_cap ≤ escrow`, `max_units ≤ 600,000`, bond covers both claim caps, deadline order; stores `SHA-256(terms)` | creates the agreement PDA at an address derived from the terms hash alone, its empty vault and its empty job ledger; state Draft |
+| `open` | anyone pays rent, with the transaction signature of the terms' `controller_id` | canonical 444-byte terms: programme id, mint, economics bounds, `max_units × rate + seller_comp + fee_cap ≤ escrow`, `max_units ≤ 600,000`, bond covers both claim caps, deadline order; stores `SHA-256(terms)` | creates the agreement PDA at an address derived from the terms hash alone, its empty vault and its empty job ledger; state Draft |
 | `bind_parties` | anyone | Ed25519-verified `LIFEBOAT_PARTIES_V1` message signed by the terms' `controller_id`, naming this network, programme, agreement and terms hash | sets the buyer, seller and provider wallets and the seller worker key, once |
 | `confirm_party` | anyone | Ed25519-verified seller consent, provider consent, or provider enrolment grant | marks one controller-named key as confirmed by its owner |
 | `fund_bond` | provider wallet | provider confirmed; before the funding deadline | moves exactly `bond_base_units` into a separate bond vault |
@@ -24,7 +24,7 @@ An Anchor programme that holds a buyer's escrow in a programme-owned SPL token v
 | `payout` | anyone | destination token account is owned by the recorded wallet; amount not already paid | pays one recipient once; Closed when all are paid |
 | `expire_refund` | anyone, or with the seller's signature | never interrupted and the handover window has passed, or the seller waives | returns the whole escrow to the buyer; Closed |
 | `return_bond` | anyone | agreement is Settling or Closed | returns the bond to the provider wallet |
-| `close_jobs` | anyone | agreement is Closed; recipient is the wallet that paid for `open` | deletes the job ledger and returns its rent to that wallet |
+| `close_jobs` | anyone | agreement is Closed; recipient is the wallet named at `open` | deletes the job ledger and returns its rent to that wallet |
 
 "Anyone" means the transaction's fee payer needs no authority: the instruction can only do what the signed evidence and the stored terms allow, and money only moves to the recorded wallets. That lets the controller, or any party, submit evidence and trigger payouts without holding a key that can redirect funds.
 
@@ -45,7 +45,7 @@ A receipt is accepted only when all of these hold:
 
 The provider is paid `accepted × rate` once, at settlement.
 
-Accepted job ids are kept in a per-agreement ledger account (`["jobs", agreement]`): a sorted array that grows by 16 bytes per receipt, searched before each insert. Whoever submits the receipt pays that rent (about 0.00011 SOL per job; about 0.11 SOL for 1,000). An account cannot exceed 10 MiB, which is why `open` refuses terms with `max_units` above 600,000. Once the agreement is Closed, anyone can call `close_jobs`: it deletes the ledger and sends all of its rent to the wallet that paid for `open` (`rent_payer` on the agreement), not to the individual receipt submitters. The agreement account itself stays, so the same terms can never be opened again.
+Accepted job ids are kept in a per-agreement ledger account (`["jobs", agreement]`): a sorted array that grows by 16 bytes per receipt, searched before each insert. Whoever submits the receipt pays that rent (about 0.00011 SOL per job; about 0.11 SOL for 1,000). An account cannot exceed 10 MiB, which is why `open` refuses terms with `max_units` above 600,000. Once the agreement is Closed, anyone can call `close_jobs`: it deletes the ledger and sends all of its rent to the wallet named at `open` (`rent_recipient` on the agreement), not to the individual receipt submitters. Because `open` needs the controller's transaction signature, a stranger cannot open the terms first and name itself (ASR13-D1). The programme's own accounts (the ledger, the agreement, its vault) are refused as recipient. The controller should name the wallet that will relay the receipts; if several wallets relay, they settle the rent between themselves off chain. The agreement account itself stays, so the same terms can never be opened again.
 
 Cost of rule 5 and 6: every unit is its own receipt on chain. Two receipts fit in one transaction, so 1,000 units take about 500 transactions. The measured local run is in `docs/evidence/escrow-programme.md`.
 
@@ -94,9 +94,11 @@ The programme is also safe by itself against repeats: every instruction is eithe
 
 ## Integration steps for the controller
 
+`lifeboat_chain.AgreementClient(client, terms, mint, payer)` wraps the steps below for one agreement (`open`, `bind_parties`, `confirm_party`, `fund_bond`, `fund`, `accept_release`, `meter_to`, `confirm_resume`, `settle`, `payout`, `return_bond`, `close_jobs`, `state`). It takes evidence already signed, as `(public key, signature, canonical bytes)`, never signs a wire message, and journals each step under `<agreement address>:<step>` so a repeated call reconciles the first transaction instead of sending another. `meter_to(units, receipt)` takes a callable returning receipt `n` already signed.
+
 1. `make setup-chain build-chain`, then start a validator with the programme loaded as upgradeable (see `lifeboat_chain.localnet.local_validator`) and call `configure` once with the fee wallet.
 2. At `CONSENTED`: build the terms with `lifeboat_schema.wire.encode("terms", …)`; `program_id` is `lifeboat_chain.PROGRAM_ID`, `mint` the test mint.
-3. Anyone submits `open_agreement(payer, mint, terms)`. The controller signs `Parties(buyer, seller, provider, seller worker).message(...)` with the key in the terms' `controller_id`; submit it with `bind_parties`. Submit `confirm_party` three times with the seller consent, provider consent and enrolment grant the control plane already holds. If the terms carry a bond, the provider signs `fund_bond`. Buyer signs `fund`.
+3. Submit `open_agreement(payer, mint, terms, controller=…, rent_recipient=…)` in a transaction that the controller key also signs (it is a transaction signer here, not an Ed25519 message); `rent_recipient` is the wallet that will pay for `accept_meter` and defaults to the payer. The controller signs `Parties(buyer, seller, provider, seller worker).message(...)` with the key in the terms' `controller_id`; submit it with `bind_parties`. Submit `confirm_party` three times with the seller consent, provider consent and enrolment grant the control plane already holds. If the terms carry a bond, the provider signs `fund_bond`. Buyer signs `fund`.
 4. Before emitting `escrow.funded`: read the account with `decode_agreement` and require `state == FUNDED`.
 5. `LEASE_REVOKED`: submit `accept_release` with the controller's signed stop or revocation command and the signed stop ack or provider revocation that carries the same `command_id`. The command must be issued after the deposit.
 6. `DELIVERY_ACCEPTED`: submit `accept_meter` once per accepted job, in order, each with the verifier's receipt for that job (`sequence` and `cumulative_accepted_units` both one above the last). `Deal.meter_to` in `tests/chain/harness.py` shows batching two receipts per transaction and re-reading the count after each batch.

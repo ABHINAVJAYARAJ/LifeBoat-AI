@@ -51,6 +51,10 @@ class World:
     seller_worker: Ed25519PrivateKey = field(default_factory=wire_key)
     tokens: dict[str, Pubkey] = field(default_factory=dict)
 
+    @property
+    def controller_keypair(self) -> Keypair:
+        return Keypair.from_seed(self.controller.private_bytes_raw())
+
     # -- transactions -----------------------------------------------------
     def send(self, instructions, signers=(), *, payer: Keypair | None = None) -> Intent:
         """Submit through the journalled client and require confirmation."""
@@ -61,6 +65,12 @@ class World:
     def try_send(self, instructions, signers=(), *, payer: Keypair | None = None) -> Intent:
         if not isinstance(instructions, list | tuple):
             instructions = [instructions]
+        # `open` needs the controller's transaction signature; add it when asked for.
+        signers = list(signers)
+        controller = self.controller_keypair
+        wanted = {m.pubkey for i in instructions for m in i.accounts if m.is_signer}
+        if controller.pubkey() in wanted and controller not in signers:
+            signers.append(controller)
         return self.client.submit(f"test-{next(_counter)}", list(instructions), payer or self.payer, list(signers))
 
     def rejected(self, instructions, signers=(), *, payer: Keypair | None = None) -> str:
@@ -302,9 +312,22 @@ class Deal:
         return decode_agreement(self.world.rpc.account_data(self.address))
 
     # -- instructions -----------------------------------------------------
-    def open_ix(self, mint: Pubkey | None = None, terms: bytes | None = None):
+    def open_ix(
+        self,
+        mint: Pubkey | None = None,
+        terms: bytes | None = None,
+        *,
+        payer: Pubkey | None = None,
+        rent_recipient: Pubkey | None = None,
+    ):
         w = self.world
-        return ix.open_agreement(w.payer.pubkey(), mint or w.mint, terms or self.terms_bytes)
+        return ix.open_agreement(
+            payer or w.payer.pubkey(),
+            mint or w.mint,
+            terms or self.terms_bytes,
+            controller=w.controller_keypair.pubkey(),
+            rent_recipient=rent_recipient,
+        )
 
     def parties_ixs(self, parties: Parties | None = None, *, key: Ed25519PrivateKey | None = None, **overrides):
         """The controller's signed binding of the four party keys."""

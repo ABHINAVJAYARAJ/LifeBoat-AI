@@ -13,6 +13,16 @@ export function balance(ledger: Ledger) {
     ledger.fee_payable_base_units, ledger.refund_base_units, ledger.remaining_locked_base_units].map(BigInt);
   return allocations.reduce((a, b) => a + b, 0n) === BigInt(ledger.escrow_base_units);
 }
+export function settlementDescription(ledger: Ledger | null, replay: boolean): string {
+  if (replay) return 'Replay allocations only. No funds moved.';
+  if (!ledger) return 'No ledger reported. Funding and payments are unknown.';
+  if (ledger.settlement_mode === 'simulated') return 'Simulated allocations only. No on-chain payment evidenced.';
+  if (ledger.chain_status === 'pending') return 'Transaction pending. Allocations are not confirmed payments.';
+  if (ledger.chain_status === 'failed') return 'Transaction failed. Allocations are not confirmed payments.';
+  if (['confirmed', 'finalized'].includes(ledger.chain_status) && ledger.tx_signature)
+    return `Controller reports ${ledger.chain_status} settlement. Inspect transaction evidence.`;
+  return 'Ledger allocations only. No confirmed transaction reported.';
+}
 export function explorer(ledger: Ledger | null, replay: boolean): string | null {
   if (replay || !ledger || ledger.settlement_mode !== 'devnet' || ledger.network_id !== 1 ||
       !['confirmed', 'finalized'].includes(ledger.chain_status) ||

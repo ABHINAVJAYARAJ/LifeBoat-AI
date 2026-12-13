@@ -140,8 +140,12 @@ def ed25519_verify(public_key: bytes, signature: bytes, message: bytes) -> Instr
     return Instruction(ED25519_PROGRAM_ID, header + public_key + signature + message, [])
 
 
-def open_agreement(payer: Pubkey, mint: Pubkey, terms: bytes) -> Instruction:
-    """Anyone may pay to open terms; the wallets come later from `bind_parties`."""
+def open_agreement(
+    payer: Pubkey, mint: Pubkey, terms: bytes, *, controller: Pubkey, rent_recipient: Pubkey | None = None
+) -> Instruction:
+    """Open terms. `controller` (the terms' `controller_id`) must sign the
+    transaction; `rent_recipient` (default: the payer) later receives the job
+    ledger's rent from `close_jobs`. The wallets come from `bind_parties`."""
     agreement = agreement_address(terms)
     data = _disc("open") + struct.pack("<I", len(terms)) + terms
     return Instruction(
@@ -149,6 +153,8 @@ def open_agreement(payer: Pubkey, mint: Pubkey, terms: bytes) -> Instruction:
         data,
         [
             _rw(payer, True),
+            _ro(controller, True),
+            _ro(rent_recipient or payer),
             _rw(agreement),
             _rw(jobs_address(agreement)),
             _ro(config_address()),
@@ -295,10 +301,10 @@ def return_bond(agreement: Pubkey, provider_token: Pubkey, mint: Pubkey) -> Inst
     )
 
 
-def close_jobs(agreement: Pubkey, rent_payer: Pubkey) -> Instruction:
-    """Delete a Closed agreement's job ledger; its rent goes to the wallet that opened the agreement."""
+def close_jobs(agreement: Pubkey, rent_recipient: Pubkey) -> Instruction:
+    """Delete a Closed agreement's job ledger; its rent goes to the wallet named at `open`."""
     return Instruction(
         PROGRAM_ID,
         _disc("close_jobs"),
-        [_ro(agreement), _rw(jobs_address(agreement)), _rw(rent_payer)],
+        [_ro(agreement), _rw(jobs_address(agreement)), _rw(rent_recipient)],
     )
