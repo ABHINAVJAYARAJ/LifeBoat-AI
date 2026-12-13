@@ -1,13 +1,22 @@
 from base64 import b64encode
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from itertools import product
+from threading import Event
 from uuid import UUID
 
 import pytest
 from lifeboat_control.market.finance import CollateralPolicy, project_settlement
 from lifeboat_control.market.inventory import Market
-from lifeboat_control.market.negotiation import FALLBACK_LABEL, SignedTier, negotiate
+from lifeboat_control.market.negotiation import (
+    FALLBACK_LABEL,
+    DeterministicFallback,
+    Proposal,
+    Round,
+    SignedTier,
+    negotiate,
+)
 from lifeboat_control.market.policy import (
     MarketError,
     Policy,
@@ -491,6 +500,7 @@ def test_negotiation_returns_approved_package_when_terms_hash_is_shared(book):
     packages = [rejected_tier, *tiers]
     result = negotiate(market, packages, **args, clock=lambda: NOW)
     assert result.proposal.terms_hash == rejected.terms_hash
+    assert result.rejections == ((rejected.terms_hash, "buyer mandate limit exceeded"),)
     package = result.signed_tier
     assert package == tiers[2]
     assert market.reserve_flex(
@@ -500,6 +510,67 @@ def test_negotiation_returns_approved_package_when_terms_hash_is_shared(book):
         seller_policy=package.seller_policy,
         now=NOW,
     )
+
+
+def test_negotiated_package_binding_survives_restart_and_blocks_other_tiers(book):
+    market, tiers, args, (selected, reserve_args) = negotiation_tiers(book)
+    _, current, future, path, config = book
+    result = negotiate(market, tiers, **args, clock=lambda: NOW)
+    assert result.signed_tier == tiers[2]
+    restarted = Market(path, **config)
+    assert len(restarted.inventory(NOW)) == 3
+    different_price, price_args = draft(150, current, future, seller_compensation=10_000_000)
+    different_policy, policy_args = draft(150, current, future, min_net=1)
+    assert different_policy.terms_hash == selected.terms_hash
+    for alternative, alternative_args in ((different_price, price_args), (different_policy, policy_args)):
+        with pytest.raises(MarketError, match="bound to a different negotiated tier"):
+            restarted.reserve_flex(alternative, **alternative_args)
+    assert restarted.reserve_flex(selected, **reserve_args)
+    assert restarted.reserve_flex(selected, **reserve_args) is False
+
+
+def test_valid_packages_with_same_terms_are_chosen_independently_of_input_order(book):
+    market, tiers, args, _ = negotiation_tiers(book)
+    _, current, future, path, config = book
+    reversed_book = Market(path.with_name("reversed.sqlite"), **config)
+    for quote_ in market.inventory(NOW):
+        reversed_book.publish(quote_, NOW)
+    alternative, alternative_args = draft(150, current, future, min_net=1)
+    extra = SignedTier(alternative, alternative_args["mandate"], alternative_args["seller_policy"])
+    assert extra != tiers[2] and extra.agreement.terms_hash == tiers[2].agreement.terms_hash
+    packages = [*tiers, extra]
+    first = negotiate(market, packages, **args, clock=lambda: NOW)
+    second = negotiate(reversed_book, packages[::-1], **args, clock=lambda: NOW)
+    assert first.signed_tier is not None and first.signed_tier == second.signed_tier
+
+
+def test_buyer_fallback_does_not_echo_unapproved_counter():
+    approved = Proposal("a" * 64, 10_000_000, "current", "future")
+    counter = approved._replace(seller_compensation=15_000_000)
+    with pytest.raises(MarketError, match="unapproved counter"):
+        DeterministicFallback().propose(Round("buyer_reply", (approved,), counter))
+
+
+@pytest.mark.parametrize("source", ["clock", "validator", "buyer"])
+def test_negotiation_surfaces_unexpected_errors(book, monkeypatch, source):
+    market, tiers, args, _ = negotiation_tiers(book)
+
+    def broken(*_args, **_kwargs):
+        raise ValueError(f"{source} failed")
+
+    class BrokenBuyer:
+        propose = broken
+
+    if source == "validator":
+        monkeypatch.setattr(market, "validate_flex", broken)
+    with pytest.raises(ValueError, match=f"{source} failed"):
+        negotiate(
+            market,
+            tiers,
+            **args,
+            clock=broken if source == "clock" else lambda: NOW,
+            buyer_agent=BrokenBuyer() if source == "buyer" else None,
+        )
 
 
 @pytest.mark.parametrize("limits", [{"min_net": 18_000_001}, {"max_escrow": 49_999_999}])
@@ -534,3 +605,27 @@ def test_negotiation_revalidates_reply_against_fresh_clock(book):
     with pytest.raises(MarketError, match="inconsistent draft"):
         negotiate(market, tiers, **args, clock=lambda: next(times))
     assert len(market.inventory(NOW)) == 3
+
+
+def test_negotiation_rechecks_expiry_after_waiting_for_binding_lock(book, monkeypatch):
+    market, tiers, args, (agreement, _) = negotiation_tiers(book)
+    write = market._write
+    binding_started = Event()
+    now = NOW
+
+    @contextmanager
+    def observed_write():
+        binding_started.set()
+        with write() as db:
+            yield db
+
+    monkeypatch.setattr(market, "_write", observed_write)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        with write():
+            future = executor.submit(negotiate, market, tiers, **args, clock=lambda: now)
+            assert binding_started.wait(timeout=5)
+            now = agreement.terms.funding_deadline + timedelta(seconds=1)
+        with pytest.raises(MarketError, match="inconsistent draft"):
+            future.result(timeout=5)
+    with closing(market._connect()) as db:
+        assert db.execute("SELECT 1 FROM market_negotiations").fetchone() is None
