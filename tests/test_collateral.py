@@ -156,3 +156,15 @@ def test_acknowledgement_landing_after_the_window_needs_a_deliverable_command():
     assert attribute(StepEvidence(100, 50, 50, **late_landing), **kwargs) is Cause.UNATTRIBUTED
     reachable = StepEvidence(100, 50, 50, **late_landing, provider_seen_at=120)
     assert attribute(reachable, **kwargs) is Cause.PROVIDER_DEFAULT
+
+
+def test_a_late_answer_is_a_default_only_after_the_dispute_window_expires():
+    """Assurance ASR16-03: no claim is paid or projected while the window is still open."""
+    late = StepEvidence(T, T - 60, T - 60, ack_occurred_at=T + 1, ack_submitted_at=T + 1)
+    for now in (T + 1, T + 2, T + WINDOW):
+        got = attribute(late, now=now, dispute_window_secs=WINDOW, min_response_secs=MIN)
+        assert got is Cause.PENDING and VERDICT[got] is Verdict.PENDING
+        with pytest.raises(TermsError):
+            settle_bond(DEMO, funded=True, handover=got, resume=Cause.NONE, seller_comp_paid=15_000_000)
+    got = attribute(late, now=T + WINDOW + 1, dispute_window_secs=WINDOW, min_response_secs=MIN)
+    assert got is Cause.PROVIDER_DEFAULT
