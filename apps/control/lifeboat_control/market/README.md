@@ -96,16 +96,22 @@ win/tie/loss counts and p50/p95 are in the [measured tables](../../../../docs/ev
 | Fully mutual compatibility | 108/108/0 | 6/194/16 | −10 | 156/60/0 |
 | Mixed resource class, region and start deadline | 83/133/0 | 70/137/9 | +99 | 28/188/0 |
 
+Greedy cycles is a weak comparator: taking the best cycle available at each step can block a better
+combination. Beating it says little about performance against stronger cycle matchers.
+
 The one-way model makes bilateral compatibility rare: at the tight setting, only 1.6% of possible
-directed edges were present with a reverse edge, versus 11.6% in the mutual control. The mutual case
-did not gain volume overall; higher-welfare three-way cycles can displace two bilateral swaps.
+directed edges were present with a reverse edge, versus 11.6% in the mutual control. In the mutual case,
+higher-welfare three-way cycles can displace two bilateral swaps, contributing to the net loss of 10 matches.
+Whether to trade a match for more welfare is a product decision, not a conclusion of the benchmark.
 In the loose 16-slot mutual group, both exact matchers reassigned all 16 reservations in every inventory.
 Exact cycles gained 91.50 synthetic welfare units per inventory (paired 95% CI [80.29, 103.29]),
 but p95 rose from 8.137 ms to 97.195 ms.
 
 The loose 16-slot mixed group gained 1.29 matches per inventory versus exact bilateral (paired 95% CI
 [0.92, 1.67]); p95 rose from 0.255 ms to 1.693 ms (greedy cycles: 0.678 ms). In the tight 16-slot mixed group,
-greedy and exact cycles tied on the objective in all 24 inventories. These simulated mixes are not
-calibrated to actual providers, prices or customer demand. The matcher still cannot safely execute a
+greedy and exact cycles tied on the objective in all 24 inventories. Treat the mixed model's +99 as near the
+optimistic end of plausible outcomes: it depends on the assumed compatibility density, regional portability
+and start-time flexibility. These mixes are not calibrated to actual providers, prices or customer demand.
+The matcher still cannot safely execute a
 cross-provider exchange: production use needs per-leg verification, atomic hold acquisition and a
 reconciliation protocol for partially executed trades.
