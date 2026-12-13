@@ -129,12 +129,19 @@ Not deployed. Nothing in this repository has run on Devnet, and there are no Dev
 
 Prepared: the `devnet` build above, and `scripts/devnet_lifecycle.py`, which runs the same bonded and unbonded lifecycle as `tests/chain/test_evidence.py` against the Devnet deployment with an `LBT test token` mint and writes the signatures and balances the cluster reports. It refuses any cluster whose genesis hash is not Devnet's.
 
-Deployment is on hold until Abhinav approves it and funds the deployer. Blocked on test SOL (about 1.1 SOL: 0.98 rent for the 381,736-byte programme plus fees and account rent). On 2026-12-13 the Devnet RPC faucet answered `410 The RPC faucet is closed on this cluster`, and the only funded `devnet-pow` proof-of-work faucet paid 0.0000001 SOL per solution. The web faucet at faucet.solana.com asks automated agents not to use it. A person can fund the deployer address `AEoZm1c3T9SkbejXhgXSHy37Bthc1uDjwqoyitnFDWH7` there for free; then:
+Deployment is on hold until Abhinav approves it and funds the deployer. Blocked on test SOL: fund the deployer with 2 Devnet SOL (`solana rent` reports 1.077 SOL for the 418,040-byte programme; the rest covers fees, account rent and the lifecycle run). On 2026-12-13 the Devnet RPC faucet answered `410 The RPC faucet is closed on this cluster`, and the only funded `devnet-pow` proof-of-work faucet paid 0.0000001 SOL per solution. The web faucet at faucet.solana.com asks automated agents not to use it. A person can fund the deployer address `AEoZm1c3T9SkbejXhgXSHy37Bthc1uDjwqoyitnFDWH7` there for free; then:
 
 ```
 make build-chain-devnet
 solana program deploy -u devnet -k DEPLOYER.json --program-id PROGRAM.json target/deploy-devnet/lifeboat_escrow.so
 python scripts/devnet_lifecycle.py DEPLOYER.json docs/evidence/escrow-devnet.json
 ```
+
+Configuration for a process that talks to the Devnet deployment (nothing else changes):
+
+- `LIFEBOAT_ESCROW_PROGRAM_ID=DLJakY5aPt25HH2PZorWzYVLACr7cx1VFYFfSQaQte5H`
+- `LIFEBOAT_NETWORK_ID=1` (terms and signed messages must carry network 1)
+- RPC URL `https://api.devnet.solana.com`, the free public endpoint, passed to `lifeboat_chain.Rpc`
+- a fee-paying wallet holding Devnet SOL: about 0.11 SOL of job-ledger rent per 1,000 units, returned at `close_jobs`, plus 5,000 lamports per transaction
 
 Devnet USDC: Circle's documentation lists mint `4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU` for Solana Devnet, and that mint exists on Devnet under the legacy token programme with 6 decimals. Balances of it come only from Circle's web faucet, so the script uses its own `LBT test token` mint and labels it as such.
