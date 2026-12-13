@@ -28,6 +28,6 @@ export function Drawer({ title, close, children, connection = false }: { title: 
     }}
     onClick={event => { if (event.target === event.currentTarget) close(); }}>
     <div className="drawer-content"><header><div><span className="eyebrow">{connection ? 'Controller connection' : 'Evidence inspector'}</span><h2 ref={heading} tabIndex={-1} id="drawer-title">{title}</h2></div>
-      <button aria-label="Close inspector" onClick={close}>Close ×</button></header>{children}</div>
+      <button aria-label={connection ? 'Close connection dialog' : 'Close inspector'} onClick={close}>Close ×</button></header>{children}</div>
   </dialog>;
 }

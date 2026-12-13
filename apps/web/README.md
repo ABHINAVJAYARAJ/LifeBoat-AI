@@ -47,4 +47,6 @@ Open http://127.0.0.1:5173. `npm run build` produces `dist/`; `npm run preview` 
 
 ## Integration handoff
 
+Buyer lease absence is never inferred from the bounded event tape. With no observed lease, the card says **Buyer lease unknown** until retained events form a contiguous history from sequence 1 through the snapshot watermark. This covers loading snapshots and running/closed runs whose lease event has left the 200-event window. Positive retained lease evidence remains visible even when other history is partial.
+
 No backend or shared-contract files are changed. Merge/reconcile the Principal's read-token work separately. CI for this module is isolated in `.github/workflows/web.yml`; it installs the lockfile, checks types, runs Node tests and builds the production bundle. Full real-worker / on-chain acceptance remains a cross-specialist integration gate, not something fixtures establish.

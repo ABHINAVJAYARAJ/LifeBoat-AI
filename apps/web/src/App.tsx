@@ -115,7 +115,7 @@ export default function App() {
           {replay ? 'Development replay' : connection === 'following' ? 'Controller connected' : connection === 'closed' ? 'Stream complete' : connection}</button>
       </div></header>
 
-    <main id="terminal" tabIndex={-1}><section className="intro"><div><div className="eyebrow">A market for scheduling flexibility</div>
+    <main id="terminal" tabIndex={-1}><section className="intro"><div><div className="eyebrow">{!replay && snapshot ? <>Run <span className="mono">{snapshot.run_id}</span> · {snapshot.scenario_id}</> : 'A market for scheduling flexibility'}</div>
       <h1>{replay ? fixture.title : guidance?.title ?? 'Compute continuity, without the guesswork.'}</h1>
       <p>{replay ? fixture.detail : guidance?.detail ?? 'Connect a run to follow actual capacity, workload evidence and settlement.'}</p>
     </div><div className="primary-controls">{replay ? <><button className="primary" onClick={() => {
@@ -167,7 +167,7 @@ export default function App() {
         return <div className={`workload ${index ? 'seller' : 'buyer'}`} key={role}><div className="eyebrow">{role}</div><h3>{replay ? index ? 'Research lab' : 'Meridian · risk desk' : short(tenant)}</h3>
           <p>{replay ? index ? 'Deterministic training · CPU' : 'Synthetic risk calculations · CPU' : workload ? `${workload.resource_class.toUpperCase()} · ${workload.verification_policy}` : 'Workload not reported'}</p>
           {replay ? <><div className="workload-value">{index ? stage >= 6 ? '100' : '40' : stage >= 5 ? '1,000' : '0'}<span>{index ? ' / 100 steps' : ' / 1,000 accepted'}</span></div>
-          <Progress value={progress} label={`${role}: ${progress}% illustrative progress`} /></> : <div className="workload-observation"><b>{index ? snapshot?.resumed ? 'Resumption reported' : snapshot?.interrupted ? 'Interruption reported' : 'Awaiting interruption evidence' : epochEvidence.buyer !== null ? 'Buyer lease observed' : 'Awaiting buyer lease'}</b><small>Work completed: unknown</small></div>}
+          <Progress value={progress} label={`${role}: ${progress}% illustrative progress`} /></> : <div className="workload-observation"><b>{index ? snapshot?.resumed ? 'Resumption reported' : snapshot?.interrupted ? 'Interruption reported' : 'Awaiting interruption evidence' : epochEvidence.buyerObservation}</b><small>Work completed: unknown</small></div>}
           <small>{replay ? index ? stage >= 6 ? 'Fixture resumed within deadline' : stage >= 3 ? 'Fixture checkpoint preserved' : 'Fixture running in current slot' : stage >= 5 ? 'Fixture delivery accepted' : stage >= 4 ? 'Fixture workload started' : 'Awaiting immediate capacity' : workload ? `Deadline ${time(workload.deadline_at)} UTC` : 'UNKNOWN · awaiting workload evidence'}</small>
           {workload && <button className="inline-button" aria-label={`Inspect commitment for ${role.toLowerCase()} workload`} aria-haspopup="dialog" onClick={() => open(`${role} workload commitment`, workload)}>Inspect commitment ↗</button>}
         </div>;
