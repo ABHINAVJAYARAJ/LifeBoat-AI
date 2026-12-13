@@ -65,10 +65,13 @@ The buyer opens at the lowest feasible tier, the seller counters with the signed
 (ties favor the lower price), and the buyer can accept or decline. No feasible tier means no deal.
 
 The `Negotiator` interface receives only a read-only list of proposal IDs, prices and offer IDs; any reply must
-exactly match a signed tier revalidated using the current clock. The result is advisory and labelled **NOT LIVE**.
-Pass the agreement and policies from the result's exact `signed_tier` to `Market.reserve_flex` with fresh time
-to revalidate and commit a hold atomically. Distinct policy packages can share a terms hash; do not use it to
-look up a package. The prototype has no external model, credentials, API calls, or agent-owned keys.
+exactly match a signed tier revalidated using the current clock. An accepted result is **NOT LIVE** and binds the
+exact validated package and quote IDs durably to the agreement, without holding either slot. Pass the result's
+`signed_tier` to `Market.reserve_flex` with fresh time to revalidate and commit the hold atomically; it refuses
+all other packages even after a restart. If that tier becomes unavailable, negotiate a new agreement ID.
+Distinct eligible packages with the same terms hash are ordered by their serialized package, not input order.
+Expected policy denials are reported in `rejections`; clock, agent and unexpected validator errors propagate.
+The prototype has no external model, credentials, API calls, or agent-owned keys.
 An eventual Featherless adapter should run outside the trusted policy process and treat replies as untrusted data.
 
 ## SIMULATED — bounded reservation exchanges

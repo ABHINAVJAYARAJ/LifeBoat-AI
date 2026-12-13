@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import closing, contextmanager
 from datetime import datetime, timedelta
 from hashlib import sha256
@@ -55,6 +55,9 @@ class Market:
                 );
                 CREATE TABLE IF NOT EXISTS market_reservations (
                     agreement TEXT PRIMARY KEY, request TEXT NOT NULL, released INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS market_negotiations (
+                    agreement TEXT PRIMARY KEY, request TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS market_holds (
                     slot TEXT PRIMARY KEY, agreement TEXT NOT NULL REFERENCES market_reservations(agreement)
@@ -147,6 +150,36 @@ class Market:
         with closing(self._connect()) as db:
             return tuple(self._available(db, now))
 
+    @staticmethod
+    def _reservation_request(
+        agreement: Agreement,
+        buyer: Workload,
+        seller: Workload,
+        mandate: Policy,
+        seller_policy: Policy,
+        current_offer_id: UUID,
+        future_offer_id: UUID,
+    ) -> str:
+        return sha256(
+            "\0".join(
+                (
+                    agreement.model_dump_json(),
+                    workload_hash(buyer),
+                    workload_hash(seller),
+                    mandate.model_dump_json(),
+                    seller_policy.model_dump_json(),
+                    str(current_offer_id),
+                    str(future_offer_id),
+                )
+            ).encode()
+        ).hexdigest()
+
+    @staticmethod
+    def _check_binding(db: sqlite3.Connection, agreement: str, request: str) -> None:
+        bound = db.execute("SELECT request FROM market_negotiations WHERE agreement = ?", (agreement,)).fetchone()
+        if bound is not None and bound[0] != request:
+            raise MarketError("agreement is bound to a different negotiated tier")
+
     def validate_flex(
         self,
         agreement: Agreement,
@@ -157,15 +190,22 @@ class Market:
         seller_policy: Policy,
         current_offer_id: UUID,
         future_offer_id: UUID,
-        now: datetime,
+        now: datetime | Callable[[], datetime],
+        bind: bool = False,
     ) -> None:
-        """Validate a proposal without a hold; only reserve_flex can commit one."""
-        with closing(self._connect()) as db:
-            db.execute("BEGIN")
-            if db.execute(
-                "SELECT 1 FROM market_reservations WHERE agreement = ?", (str(agreement.agreement_id),)
-            ).fetchone():
+        """Validate a proposal; binding requires a clock read inside the write transaction."""
+        if bind and not callable(now):
+            raise MarketError("binding requires a trusted clock")
+        key = str(agreement.agreement_id)
+        request = self._reservation_request(
+            agreement, buyer, seller, mandate, seller_policy, current_offer_id, future_offer_id
+        )
+        with self._write() if bind else closing(self._connect()) as db:
+            if not bind:
+                db.execute("BEGIN")
+            if db.execute("SELECT 1 FROM market_reservations WHERE agreement = ?", (key,)).fetchone():
                 raise MarketError("agreement id already used or released")
+            self._check_binding(db, key, request)
             self._validate_flex(
                 db,
                 agreement,
@@ -175,8 +215,14 @@ class Market:
                 seller_policy,
                 current_offer_id,
                 future_offer_id,
-                now,
+                utc(now()) if callable(now) else now,
             )
+            if bind:
+                db.execute(
+                    "INSERT INTO market_negotiations (agreement, request) VALUES (?, ?) "
+                    "ON CONFLICT(agreement) DO NOTHING",
+                    (key, request),
+                )
 
     def reserve_flex(
         self,
@@ -193,20 +239,11 @@ class Market:
         """Reserve both whole slots, or neither; False is an exact retry of a successful hold."""
         t = agreement.terms
         key = str(agreement.agreement_id)
-        request = sha256(
-            "\0".join(
-                (
-                    agreement.model_dump_json(),
-                    workload_hash(buyer),
-                    workload_hash(seller),
-                    mandate.model_dump_json(),
-                    seller_policy.model_dump_json(),
-                    str(current_offer_id),
-                    str(future_offer_id),
-                )
-            ).encode()
-        ).hexdigest()
+        request = self._reservation_request(
+            agreement, buyer, seller, mandate, seller_policy, current_offer_id, future_offer_id
+        )
         with self._write() as db:
+            self._check_binding(db, key, request)
             previous = db.execute(
                 "SELECT request, released FROM market_reservations WHERE agreement = ?",
                 (key,),
