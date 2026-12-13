@@ -25,10 +25,9 @@ transfer funds, attest hardware, infer provider fault, or claim that configured/
    time (`now`, Unix seconds). The caller authenticates and binds evidence to the agreement and step;
    the market attributes each step using the signed `min_response_secs` and dispute window. A missing
    acknowledgement alone does not establish default. A step with no evidence yet, or whose evidence window is
-   still open, is pending: the grid shows the unclaimed bond as `provider_bond_pending`, never held, so the happy
-   path never shows a hold. Only a step whose window closed without establishing fault moves it to
-   `provider_bond_held`, even while the other step is still pending; claims + returned + held + pending equals
-   the funded bond. A handover default can reimburse the buyer, including
+   still open, is pending: while any step is pending the grid sets `bond_pending`, holds the full bond and
+   projects no claim and no return. Once both steps are closed, a step whose window closed without establishing
+   fault keeps the bond held; claims + returned + held equals the funded bond. A handover default can reimburse the buyer, including
    a replacement rate from the verified replacement actually used; a resumption default can also compensate
    the seller. Late compensation uses verified resumption time and signed `late_rate_base_units`. The demo
    terms are 25/20/5/1 tokens at six decimals with no premium. No transfer is submitted by this program.

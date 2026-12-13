@@ -47,12 +47,8 @@ class FinancialGrid:
     buyer_claim: int
     seller_claim: int
     provider_bond_return: int
-    provider_bond_held: int = 0  # a step's evidence window closed without establishing fault
-    provider_bond_pending: int = 0  # a step has no evidence yet or its evidence window is still open
-
-    @property
-    def bond_pending(self) -> bool:
-        return self.provider_bond_pending > 0
+    provider_bond_held: int = 0  # locked while a step is pending or its fault is undetermined
+    bond_pending: bool = False  # a step has no evidence yet or its window is open: no claim exists yet
 
     @property
     def collateral_status(self) -> str:
@@ -119,8 +115,9 @@ def project_settlement(
     delay = max(timedelta(), resumed_at - deadline) if resumed_at is not None else timedelta()
     handover = _step_cause(handover_evidence, t.handover_deadline, t, now)
     resume = _step_cause(resume_evidence, deadline, t, now)
-    pending = Cause.PENDING in (handover, resume)
-    # A pending step cannot be settled yet: project only claims already established on the other step.
+    if funded_bond and Cause.PENDING in (handover, resume):
+        # Nothing is established while a step is pending; settlement itself is refused until it closes.
+        return FinancialGrid(split, funded_bond, 0, 0, 0, funded_bond, bond_pending=True)
     bond = settle_bond(
         bond_terms,
         funded=bool(funded_bond),
@@ -132,7 +129,4 @@ def project_settlement(
         undelivered_units=funds.max_units - accepted,
         late_secs=delay.days * 86400 + delay.seconds + bool(delay.microseconds),
     )
-    if pending and not bond.held:
-        # A step already closed as DISPUTED keeps the bond held even while the other step is open.
-        return FinancialGrid(split, funded_bond, bond.buyer, bond.seller, 0, 0, bond.returned)
     return FinancialGrid(split, funded_bond, bond.buyer, bond.seller, bond.returned, bond.held)
