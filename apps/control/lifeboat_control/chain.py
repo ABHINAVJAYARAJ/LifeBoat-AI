@@ -290,6 +290,88 @@ class EscrowChainAdapter:
             raise ChainError("chain adapter has no SPL mint configured (set LIFEBOAT_MINT or ChainConfig.mint)")
         return AgreementClient(client, wire.encode("terms", terms), self.mint, self.config.payer)
 
+    def ensure_mint_and_tokens(self, *, escrow_base_units: int, decimals: int = 6) -> None:
+        """Ensure an SPL test mint, party token accounts, and buyer balance exist for autonomous runs."""
+        from lifeboat_chain import instructions as ix
+        from lifeboat_chain import spl
+        from solders.keypair import Keypair
+
+        with self._client() as client:
+            if self.mint is None:
+                mint_kp = Keypair()
+                rent = int(self.rpc.call("getMinimumBalanceForRentExemption", spl.MINT_SIZE))
+                self._require_confirmed(
+                    "setup:create_mint",
+                    client.submit(
+                        f"setup:create_mint:{mint_kp.pubkey()}",
+                        spl.create_mint(
+                            self.config.payer.pubkey(),
+                            mint_kp.pubkey(),
+                            self.config.payer.pubkey(),
+                            decimals,
+                            rent,
+                            ix.TOKEN_PROGRAM_ID,
+                        ),
+                        self.config.payer,
+                        [mint_kp],
+                        wait_secs=self.config.wait_secs,
+                    ),
+                )
+                self.mint = mint_kp.pubkey()
+
+            owners = {
+                "buyer": self.config.buyer.pubkey(),
+                "provider": self.config.provider.pubkey(),
+                "seller": (self.config.seller or self.config.payer).pubkey(),
+                "fee": self.config.payer.pubkey(),
+            }
+            acct_rent: int | None = None
+            for name in PARTY_NAMES:
+                if name in self.tokens:
+                    continue
+                if acct_rent is None:
+                    acct_rent = int(self.rpc.call("getMinimumBalanceForRentExemption", spl.ACCOUNT_SIZE))
+                acct_kp = Keypair()
+                self._require_confirmed(
+                    f"setup:token_account:{name}",
+                    client.submit(
+                        f"setup:token_account:{name}:{acct_kp.pubkey()}",
+                        spl.create_token_account(
+                            self.config.payer.pubkey(),
+                            acct_kp.pubkey(),
+                            self.mint,
+                            owners[name],
+                            acct_rent,
+                            ix.TOKEN_PROGRAM_ID,
+                        ),
+                        self.config.payer,
+                        [acct_kp],
+                        wait_secs=self.config.wait_secs,
+                    ),
+                )
+                self.tokens[name] = acct_kp.pubkey()
+
+            buyer_balance = int(self.rpc.token_balance(self.tokens["buyer"]))
+            if buyer_balance < escrow_base_units:
+                deficit = escrow_base_units - buyer_balance
+                self._require_confirmed(
+                    "setup:mint_to_buyer",
+                    client.submit(
+                        f"setup:mint_to:{self.tokens['buyer']}:{uuid.uuid4()}",
+                        [
+                            spl.mint_to(
+                                self.mint,
+                                self.tokens["buyer"],
+                                self.config.payer.pubkey(),
+                                deficit,
+                            )
+                        ],
+                        self.config.payer,
+                        [],
+                        wait_secs=self.config.wait_secs,
+                    ),
+                )
+
     def agreement_address(self, terms: dict[str, str]):
         from lifeboat_chain import instructions as ix
 
