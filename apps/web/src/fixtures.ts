@@ -1,7 +1,12 @@
-import type { Ledger, State } from './contracts.ts';
+import type { Collateral, Ledger, State } from './contracts.ts';
 
 /** Presentation-only fixtures, deliberately NOT signed API objects or execution evidence. */
 export const fixtureTime = '2026-12-13T08:00:00Z';
+export const disputedFixture = { state: 'DISPUTED' as const, title: 'Dispute open. Settlement paused.',
+  detail: 'REPLAY · buyer escrow and provider collateral remain separate. An open dispute is not a fault verdict or payment.', event: 'run.disputed' };
+export const fixtureCollateral = (funded: boolean): Collateral => ({ bond_base_units: funded ? '25000000' : '0',
+  buyer_claim_base_units: '0', seller_claim_base_units: '0', returned_base_units: '0',
+  remaining_locked_base_units: funded ? '25000000' : '0', settlement_mode: 'simulated', provenance: 'REPLAY' });
 export const fixtureStages: { state: State; title: string; detail: string; event: string }[] = [
   { state: 'OBSERVE', title: 'Urgent compute. No idle capacity.', detail: 'A buyer needs immediate CPU capacity. A flexible renter holds the current slot.', event: 'run.created' },
   { state: 'CONSENTED', title: 'Flexibility becomes liquidity.', detail: 'Illustrative consent and a compatible later entitlement make a voluntary exchange possible.', event: 'consent.accepted' },

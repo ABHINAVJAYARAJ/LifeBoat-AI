@@ -38,13 +38,14 @@ export interface Agreement {
     [key: string]: unknown;
   };
 }
+export interface Collateral {
+  bond_base_units: string; buyer_claim_base_units: string; seller_claim_base_units: string;
+  returned_base_units: string; remaining_locked_base_units: string; settlement_mode: string; provenance: Provenance;
+}
 export interface Snapshot {
   run_id: string; scenario_id: string; state: State; interrupted: boolean; resumed: boolean; latest_seq: number;
   workers: Worker[]; offers: Offer[]; agreement: Agreement | null; workloads: Workload[];
-  ledger: Ledger | null; collateral: {
-    bond_base_units: string; buyer_claim_base_units: string; seller_claim_base_units: string;
-    returned_base_units: string; remaining_locked_base_units: string; settlement_mode: string; provenance: Provenance;
-  } | null;
+  ledger: Ledger | null; collateral: Collateral | null;
   metrics: Record<string, unknown>[]; error: string | null;
 }
 export interface RunEvent {
