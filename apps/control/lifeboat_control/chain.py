@@ -1,28 +1,39 @@
 """Controller-to-chain escrow adapter for the `lifeboat_escrow` Solana programme.
 
-Submits `open`, `bind_parties`, `confirm_party`, `fund` (and optional `fund_bond`),
-`accept_release`, batched `accept_meter` (`meter_to`), `confirm_resume`, `settle`,
-`payout`, `expire_refund`, and `close_jobs` through `lifeboat_chain.EscrowClient`
-(SQLite-journalled, idempotent) and verifies every transition by reading back the
-confirmed on-chain `Agreement` account and SPL token balances.
+Delegates `open`, `bind_parties`, `confirm_party`, `fund`, `fund_bond`,
+`accept_release`, `meter_to`, `confirm_resume`, `settle`, `payout`,
+`return_bond`, and `close_jobs` to `lifeboat_chain.AgreementClient` (SQLite-
+journalled, idempotent) and verifies every transition by reading back confirmed
+on-chain `Agreement` state and SPL token balances.
 
-Only imports `lifeboat_chain` / `solders` when `EscrowChainAdapter` is instantiated,
-so the control plane still runs in simulated mode without the optional `chain` extra.
+Only imports `lifeboat_chain` / `solders` when an on-chain mode is active, so
+the control plane still runs in `offline` (simulated) mode without the optional
+`chain` extra.
 """
 
 from __future__ import annotations
 
-import base64
+import json
+import os
 import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+import threading
 from typing import Any
 
 from lifeboat_schema import wire
 
-BATCH_TRANSACTIONS = 20
+CLOCK_MARGIN_SECS = 30
 PARTY_NAMES = ("buyer", "provider", "seller", "fee")
+MODE_TO_SETTLEMENT = {
+    "offline": None,
+    "simulated": None,
+    "local-validator": "local_validator",
+    "local_validator": "local_validator",
+    "devnet": "devnet",
+}
 
 
 class ChainError(RuntimeError):
@@ -78,16 +89,17 @@ class ChainSettleResult:
 class ChainConfig:
     rpc_url: str
     journal_path: Path | str
-    payer: Any  # solders.keypair.Keypair
-    controller: Any  # cryptography Ed25519PrivateKey
+    payer: Any  # solders.keypair.Keypair (fee payer, mint creator, upgrade authority)
+    controller: Any  # cryptography Ed25519PrivateKey (matches terms.controller_id)
     buyer: Any  # solders.keypair.Keypair
     provider: Any  # solders.keypair.Keypair
-    mint: Any  # solders.pubkey.Pubkey
-    tokens: dict[str, Any]  # {"buyer": Pubkey, "seller": Pubkey, "provider": Pubkey, "fee": Pubkey}
+    mint: Any | None = None  # solders.pubkey.Pubkey (optional; created on demand on local-validator)
+    tokens: dict[str, Any] | None = None  # {"buyer", "seller", "provider", "fee"} -> Pubkey
     settlement_mode: str = "local_validator"
     commitment: str = "confirmed"
     wait_secs: float = 30.0
     seller: Any | None = None  # optional solders.keypair.Keypair for early expire_refund
+    program_id: str | None = None
 
 
 def _triple(message: str, signed: dict[str, Any]) -> tuple[bytes, bytes, bytes]:
@@ -97,26 +109,152 @@ def _triple(message: str, signed: dict[str, Any]) -> tuple[bytes, bytes, bytes]:
     return bytes.fromhex(signer), bytes.fromhex(signed["signature"]), wire.encode(message, fields)
 
 
+def load_solana_keypair(path: str | Path):
+    """Load a standard Solana CLI 64-byte JSON keypair file."""
+    from solders.keypair import Keypair
+
+    raw = json.loads(Path(path).read_text())
+    if not isinstance(raw, list) or len(raw) != 64:
+        raise ChainError(f"keypair file {path} must be a 64-byte JSON integer array")
+    return Keypair.from_bytes(bytes(raw))
+
+
+def _ed25519_from_keypair(kp):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    return Ed25519PrivateKey.from_private_bytes(bytes(kp)[:32])
+
+
+def adapter_from_env(db_path: str | Path) -> EscrowChainAdapter | None:
+    """Build an `EscrowChainAdapter` from environment variables, or None for `offline` mode.
+
+    Reads:
+      - `LIFEBOAT_CHAIN_MODE`: `offline` (default) | `local-validator` | `devnet`
+      - `LIFEBOAT_RPC_URL`: Solana JSON-RPC URL (default `http://127.0.0.1:8899` for local-validator)
+      - `LIFEBOAT_PROGRAM_ID`: escrow programme public key (forwarded to `LIFEBOAT_ESCROW_PROGRAM_ID`)
+      - `LIFEBOAT_PAYER_KEYPAIR`: path to Solana JSON keypair (fee payer, mint creator, upgrade authority)
+    Optional overrides:
+      - `LIFEBOAT_CONTROLLER_KEYPAIR`, `LIFEBOAT_BUYER_KEYPAIR`, `LIFEBOAT_PROVIDER_KEYPAIR`
+      - `LIFEBOAT_MINT`, `LIFEBOAT_BUYER_TOKEN`, `LIFEBOAT_SELLER_TOKEN`,
+        `LIFEBOAT_PROVIDER_TOKEN`, `LIFEBOAT_FEE_TOKEN`, `LIFEBOAT_CHAIN_JOURNAL`
+    """
+    raw_mode = os.environ.get("LIFEBOAT_CHAIN_MODE", "offline").strip().lower()
+    if raw_mode not in MODE_TO_SETTLEMENT:
+        raise RuntimeError(
+            f"LIFEBOAT_CHAIN_MODE must be one of offline, local-validator, devnet (got {raw_mode!r})"
+        )
+    settlement_mode = MODE_TO_SETTLEMENT[raw_mode]
+    if settlement_mode is None:
+        return None
+
+    program_id = os.environ.get("LIFEBOAT_PROGRAM_ID") or os.environ.get("LIFEBOAT_ESCROW_PROGRAM_ID")
+    if program_id:
+        os.environ["LIFEBOAT_ESCROW_PROGRAM_ID"] = program_id
+
+    rpc_url = os.environ.get("LIFEBOAT_RPC_URL")
+    if not rpc_url:
+        if settlement_mode == "local_validator":
+            rpc_url = "http://127.0.0.1:8899"
+        else:
+            raise RuntimeError("LIFEBOAT_RPC_URL must be set when LIFEBOAT_CHAIN_MODE=devnet")
+
+    payer_path = os.environ.get("LIFEBOAT_PAYER_KEYPAIR")
+    if not payer_path:
+        raise RuntimeError(f"LIFEBOAT_PAYER_KEYPAIR must be set when LIFEBOAT_CHAIN_MODE={raw_mode}")
+    payer = load_solana_keypair(payer_path)
+
+    from solders.pubkey import Pubkey
+
+    controller_kp = (
+        load_solana_keypair(os.environ["LIFEBOAT_CONTROLLER_KEYPAIR"])
+        if os.environ.get("LIFEBOAT_CONTROLLER_KEYPAIR")
+        else payer
+    )
+    buyer_kp = (
+        load_solana_keypair(os.environ["LIFEBOAT_BUYER_KEYPAIR"])
+        if os.environ.get("LIFEBOAT_BUYER_KEYPAIR")
+        else payer
+    )
+    provider_kp = (
+        load_solana_keypair(os.environ["LIFEBOAT_PROVIDER_KEYPAIR"])
+        if os.environ.get("LIFEBOAT_PROVIDER_KEYPAIR")
+        else payer
+    )
+    mint = Pubkey.from_string(os.environ["LIFEBOAT_MINT"]) if os.environ.get("LIFEBOAT_MINT") else None
+    tokens: dict[str, Any] | None = None
+    if all(os.environ.get(f"LIFEBOAT_{p.upper()}_TOKEN") for p in PARTY_NAMES):
+        tokens = {p: Pubkey.from_string(os.environ[f"LIFEBOAT_{p.upper()}_TOKEN"]) for p in PARTY_NAMES}
+
+    journal = os.environ.get("LIFEBOAT_CHAIN_JOURNAL") or f"{db_path}.chain.sqlite3"
+    config = ChainConfig(
+        rpc_url=rpc_url,
+        journal_path=journal,
+        payer=payer,
+        controller=_ed25519_from_keypair(controller_kp),
+        buyer=buyer_kp,
+        provider=provider_kp,
+        mint=mint,
+        tokens=tokens,
+        settlement_mode=settlement_mode,
+        program_id=program_id,
+    )
+    return EscrowChainAdapter(config)
+
+
 class EscrowChainAdapter:
-    """Submits control-plane saga actions to `lifeboat_escrow` and confirms chain state."""
+    """Submits control-plane saga actions to `lifeboat_escrow` via `AgreementClient`."""
 
     def __init__(self, config: ChainConfig, *, rpc: Any | None = None, client: Any | None = None):
-        from lifeboat_chain import EscrowClient, Rpc
+        if config.program_id:
+            os.environ["LIFEBOAT_ESCROW_PROGRAM_ID"] = config.program_id
+        from lifeboat_chain import Rpc
         from solders.keypair import Keypair
 
         self.config = config
         self.settlement_mode = config.settlement_mode
-        self._owns_client = client is None
+        self._injected_client = client
+        self._lock = threading.Lock()
         self.rpc = rpc or Rpc(config.rpc_url, commitment=config.commitment)
-        self.client = client or EscrowClient(self.rpc, config.journal_path)
         self._controller_keypair = Keypair.from_seed(config.controller.private_bytes_raw())
+        self.mint = config.mint
+        self.tokens: dict[str, Any] = dict(config.tokens) if config.tokens else {}
 
     def close(self) -> None:
-        if self._owns_client:
-            self.client.close()
+        return None
+
+    @contextmanager
+    def _client(self):
+        """Thread-safe `EscrowClient` handle (FastAPI runs sync endpoints in a worker threadpool)."""
+        from lifeboat_chain import EscrowClient
+
+        with self._lock:
+            if self._injected_client is not None:
+                yield self._injected_client
+                return
+            client = EscrowClient(self.rpc, self.config.journal_path)
+            try:
+                yield client
+            finally:
+                client.close()
 
     def chain_time(self) -> int:
         return int(self.rpc.chain_time())
+
+    def await_clock(self, signed_at: int, *, timeout: float = 120.0) -> None:
+        """Wait until the cluster clock is within `CLOCK_MARGIN_SECS` of a wall-clock signed timestamp."""
+        target = signed_at - CLOCK_MARGIN_SECS
+        deadline = time.monotonic() + timeout
+        while self.chain_time() < target:
+            if time.monotonic() >= deadline:
+                raise ChainError(f"cluster clock {self.chain_time()} did not reach {target} within {timeout}s")
+            time.sleep(0.25)
+
+    def _agreement_client(self, client, terms: dict[str, str]):
+        from lifeboat_chain import AgreementClient
+
+        if self.mint is None:
+            raise ChainError("chain adapter has no SPL mint configured (set LIFEBOAT_MINT or ChainConfig.mint)")
+        return AgreementClient(client, wire.encode("terms", terms), self.mint, self.config.payer)
 
     def agreement_address(self, terms: dict[str, str]):
         from lifeboat_chain import instructions as ix
@@ -134,7 +272,7 @@ class EscrowChainAdapter:
     def balances(self, agreement=None) -> dict[str, int]:
         from lifeboat_chain import instructions as ix
 
-        out = {name: int(self.rpc.token_balance(account)) for name, account in self.config.tokens.items()}
+        out = {name: int(self.rpc.token_balance(account)) for name, account in self.tokens.items()}
         if agreement is not None:
             vault = ix.vault_address(agreement)
             if self.rpc.account_data(vault) is not None:
@@ -144,21 +282,12 @@ class EscrowChainAdapter:
                 out["bond_vault"] = int(self.rpc.token_balance(bond_vault))
         return out
 
-    def _submit_confirmed(self, key: str, instructions, signers=(), *, payer=None):
+    def _require_confirmed(self, step: str, intent):
         from lifeboat_chain import Outcome
 
-        if not isinstance(instructions, list | tuple):
-            instructions = [instructions]
-        intent = self.client.submit(
-            key,
-            list(instructions),
-            payer or self.config.payer,
-            list(signers),
-            wait_secs=self.config.wait_secs,
-        )
         if intent.outcome is not Outcome.CONFIRMED:
             raise ChainError(
-                f"on-chain step {key!r} did not confirm: outcome={intent.outcome.value} "
+                f"on-chain step {step!r} did not confirm: outcome={intent.outcome.value} "
                 f"sig={intent.signature} error={intent.error}"
             )
         return intent
@@ -171,14 +300,18 @@ class EscrowChainAdapter:
         command_id: str | None = None,
         slot_id: str | None = None,
         lease_epoch: int | None = None,
-        respond_secs: int = 60,
+        respond_secs: int = 120,
         funded_at: int | None = None,
     ) -> dict[str, Any]:
-        """Sign a canonical controller `command` bound to the agreement's terms."""
+        """Sign a canonical controller `command` bound to the agreement's terms.
+
+        Dated by the wall clock (clamped >= funded_at) so workers dating their acks by the wall clock
+        always answer within `[issued_at, respond_by]`.
+        """
         controller_hex = wire.public_key_hex(self.config.controller)
         if controller_hex != terms["controller_id"]:
             raise ChainError("adapter controller key does not match terms.controller_id")
-        now = self.chain_time()
+        now = int(time.time())
         issued_at = max(now, funded_at) if funded_at is not None else now
         handover_deadline = int(terms["handover_deadline"])
         respond_by = min(issued_at + respond_secs, handover_deadline)
@@ -216,111 +349,88 @@ class EscrowChainAdapter:
     ) -> ChainFundingResult:
         """Execute `open`, `bind_parties`, `confirm_party` (x3), optional `fund_bond`, and `fund`."""
         from lifeboat_chain import Parties, State
-        from lifeboat_chain import instructions as ix
         from solders.pubkey import Pubkey
 
         controller_hex = wire.public_key_hex(self.config.controller)
         if controller_hex != terms["controller_id"]:
             raise ChainError("adapter controller key does not match terms.controller_id")
+        if "buyer" not in self.tokens:
+            raise ChainError("chain adapter has no buyer token account configured")
 
-        terms_bytes = wire.encode("terms", terms)
-        terms_hash = bytes.fromhex(wire.digest("terms", terms))
-        agreement = ix.agreement_address(terms_bytes)
-        balances_before = self.balances()
-        signatures: dict[str, str] = {}
+        with self._client() as client:
+            ag = self._agreement_client(client, terms)
+            terms_hash = bytes.fromhex(wire.digest("terms", terms))
+            balances_before = self.balances()
+            signatures: dict[str, str] = {}
 
-        open_intent = self._submit_confirmed(
-            f"{run_id}:open",
-            ix.open_agreement(
-                self.config.payer.pubkey(),
-                self.config.mint,
-                terms_bytes,
-                controller=self._controller_keypair.pubkey(),
-            ),
-            [self._controller_keypair],
-        )
-        signatures["open"] = open_intent.signature
+            signatures["open"] = self._require_confirmed(
+                f"{run_id}:open", ag.open(self._controller_keypair)
+            ).signature
 
-        parties = Parties(
-            buyer_wallet=Pubkey.from_bytes(bytes.fromhex(buyer_wallet)),
-            seller_wallet=Pubkey.from_bytes(bytes.fromhex(seller_wallet)),
-            provider_wallet=Pubkey.from_bytes(bytes.fromhex(provider_wallet)),
-            seller_ack_key=Pubkey.from_bytes(bytes.fromhex(seller_ack_key)),
-        )
-        parties_msg = parties.message(
-            int(terms["network_id"]),
-            uuid.UUID(terms["agreement_id"]).bytes,
-            terms_hash,
-            bytes.fromhex(controller_hex),
-        )
-        bind_intent = self._submit_confirmed(
-            f"{run_id}:bind_parties",
-            ix.bind_parties(
-                agreement,
+            parties = Parties(
+                buyer_wallet=Pubkey.from_bytes(bytes.fromhex(buyer_wallet)),
+                seller_wallet=Pubkey.from_bytes(bytes.fromhex(seller_wallet)),
+                provider_wallet=Pubkey.from_bytes(bytes.fromhex(provider_wallet)),
+                seller_ack_key=Pubkey.from_bytes(bytes.fromhex(seller_ack_key)),
+            )
+            parties_msg = parties.message(
+                int(terms["network_id"]),
+                uuid.UUID(terms["agreement_id"]).bytes,
+                terms_hash,
                 bytes.fromhex(controller_hex),
-                self.config.controller.sign(parties_msg),
-                parties_msg,
-            ),
-        )
-        signatures["bind_parties"] = bind_intent.signature
-
-        for label, message_type, signed_doc in (
-            ("confirm_seller", "consent", seller_consent),
-            ("confirm_provider", "consent", provider_consent),
-            ("confirm_enrolment", "enrolment", seller_enrolment),
-        ):
-            intent = self._submit_confirmed(
-                f"{run_id}:{label}",
-                ix.confirm_party(agreement, *_triple(message_type, signed_doc)),
             )
-            signatures[label] = intent.signature
+            signatures["bind_parties"] = self._require_confirmed(
+                f"{run_id}:bind_parties",
+                ag.bind_parties((bytes.fromhex(controller_hex), self.config.controller.sign(parties_msg), parties_msg)),
+            ).signature
 
-        if bond_funded and int(terms["bond_base_units"]) > 0:
-            bond_intent = self._submit_confirmed(
-                f"{run_id}:fund_bond",
-                ix.fund_bond(
-                    self.config.provider.pubkey(),
-                    agreement,
-                    self.config.tokens["provider"],
-                    self.config.mint,
-                ),
-                payer=self.config.provider,
+            for label, message_type, signed_doc in (
+                ("seller", "consent", seller_consent),
+                ("provider", "consent", provider_consent),
+                ("enrolment", "enrolment", seller_enrolment),
+            ):
+                signatures[f"confirm_{label}"] = self._require_confirmed(
+                    f"{run_id}:confirm_{label}",
+                    ag.confirm_party(label, _triple(message_type, signed_doc)),
+                ).signature
+
+            if bond_funded and int(terms["bond_base_units"]) > 0:
+                if "provider" not in self.tokens:
+                    raise ChainError("chain adapter has no provider token account configured for bond funding")
+                signatures["fund_bond"] = self._require_confirmed(
+                    f"{run_id}:fund_bond",
+                    ag.fund_bond(self.config.provider, self.tokens["provider"]),
+                ).signature
+
+            fund_intent = self._require_confirmed(
+                f"{run_id}:fund",
+                ag.fund(self.config.buyer, self.tokens["buyer"]),
             )
-            signatures["fund_bond"] = bond_intent.signature
+            signatures["fund"] = fund_intent.signature
 
-        fund_intent = self._submit_confirmed(
-            f"{run_id}:fund",
-            ix.fund(
-                self.config.buyer.pubkey(),
-                agreement,
-                self.config.tokens["buyer"],
-                self.config.mint,
-            ),
-            [self.config.buyer],
-        )
-        signatures["fund"] = fund_intent.signature
+            state = ag.state()
+            if state is None:
+                raise ChainError("agreement account missing after fund")
+            balances_after = self.balances(ag.address)
+            expected_escrow = int(terms["escrow_base_units"])
+            if state.state is not State.FUNDED or not state.parties_bound or state.deposited != expected_escrow:
+                raise ChainError(
+                    f"unexpected on-chain state after fund: state={state.state.name} "
+                    f"parties_bound={state.parties_bound} deposited={state.deposited}"
+                )
+            if balances_after.get("vault") != expected_escrow:
+                raise ChainError(f"vault balance {balances_after.get('vault')} != escrow {expected_escrow}")
 
-        state = self.agreement_state(agreement)
-        balances_after = self.balances(agreement)
-        expected_escrow = int(terms["escrow_base_units"])
-        if state.state is not State.FUNDED or not state.parties_bound or state.deposited != expected_escrow:
-            raise ChainError(
-                f"unexpected on-chain state after fund: state={state.state.name} "
-                f"parties_bound={state.parties_bound} deposited={state.deposited}"
+            return ChainFundingResult(
+                agreement_address=str(ag.address),
+                tx_signature=fund_intent.signature,
+                signatures=signatures,
+                chain_state=state.state.name,
+                funded_at=state.funded_at,
+                deposited=state.deposited,
+                balances_before=balances_before,
+                balances_after=balances_after,
             )
-        if balances_after.get("vault") != expected_escrow:
-            raise ChainError(f"vault balance {balances_after.get('vault')} != escrow {expected_escrow}")
-
-        return ChainFundingResult(
-            agreement_address=str(agreement),
-            tx_signature=fund_intent.signature,
-            signatures=signatures,
-            chain_state=state.state.name,
-            funded_at=state.funded_at,
-            deposited=state.deposited,
-            balances_before=balances_before,
-            balances_after=balances_after,
-        )
 
     def accept_release(
         self,
@@ -332,125 +442,94 @@ class EscrowChainAdapter:
     ) -> ChainStepResult:
         """Submit controller `command` + worker stop / provider revoke `ack` to `accept_release`."""
         from lifeboat_chain import State
-        from lifeboat_chain import instructions as ix
 
-        agreement = self.agreement_address(terms)
-        current = self.agreement_state(agreement)
-        if current.state is State.ACTIVE and current.interrupted:
-            existing = self.client.intent(f"{run_id}:accept_release")
-            return ChainStepResult(
-                agreement_address=str(agreement),
-                tx_signature=existing.signature if existing else "",
-                chain_state=current.state.name,
+        with self._client() as client:
+            ag = self._agreement_client(client, terms)
+            current = ag.state()
+            if current is None:
+                raise ChainError("agreement is not open on chain")
+            if current.state is State.ACTIVE and current.interrupted:
+                existing = client.intent(f"{ag.address}:accept_release")
+                return ChainStepResult(
+                    agreement_address=str(ag.address),
+                    tx_signature=existing.signature if existing else "",
+                    chain_state=current.state.name,
+                )
+
+            self.await_clock(max(int(command["fields"]["issued_at"]), int(ack["fields"]["occurred_at"])))
+            intent = self._require_confirmed(
+                f"{run_id}:accept_release",
+                ag.accept_release(_triple("command", command), _triple("ack", ack)),
             )
-
-        intent = self._submit_confirmed(
-            f"{run_id}:accept_release",
-            ix.accept_release(agreement, _triple("command", command), _triple("ack", ack)),
-        )
-        state = self.agreement_state(agreement)
-        if state.state is not State.ACTIVE or not state.interrupted:
-            raise ChainError(f"unexpected on-chain state after accept_release: state={state.state.name}")
-        return ChainStepResult(
-            agreement_address=str(agreement),
-            tx_signature=intent.signature,
-            chain_state=state.state.name,
-        )
+            state = ag.state()
+            if state is None or state.state is not State.ACTIVE or not state.interrupted:
+                raise ChainError(
+                    f"unexpected on-chain state after accept_release: state={state.state.name if state else None}"
+                )
+            return ChainStepResult(
+                agreement_address=str(ag.address),
+                tx_signature=intent.signature,
+                chain_state=state.state.name,
+            )
 
     def meter_to(self, run_id: str, terms: dict[str, str], receipts: list[dict[str, Any]]) -> ChainMeterResult:
-        """Submit already-signed verifier receipts 2-per-transaction until chain matches `len(receipts)`."""
-        from lifeboat_chain import instructions as ix
-        from solders.hash import Hash
-        from solders.message import Message
-        from solders.transaction import Transaction
+        """Submit already-signed verifier receipts through `AgreementClient.meter_to`."""
+        from lifeboat_chain.agreement import MeteringStalled
 
-        agreement = self.agreement_address(terms)
-        target = len(receipts)
-        sent: list[str] = []
-        stalls = 0
+        with self._client() as client:
+            ag = self._agreement_client(client, terms)
+            target = len(receipts)
+            if target > 0:
+                self.await_clock(max(int(r["fields"]["issued_at"]) for r in receipts))
 
-        while (state := self.agreement_state(agreement)).accepted_units < target:
-            done = state.accepted_units
-            blockhash = Hash.from_string(self.rpc.latest_blockhash()[0])
-            batch_sigs: list[str] = []
-            upto = min(target, done + 2 * BATCH_TRANSACTIONS)
-            for first in range(done + 1, upto + 1, 2):
-                instructions = []
-                for n in range(first, min(first + 2, upto + 1)):
-                    key_b, sig_b, raw_b = _triple("receipt", receipts[n - 1])
-                    instructions += ix.accept_meter(agreement, key_b, sig_b, raw_b, payer=self.config.payer.pubkey())
-                message = Message.new_with_blockhash(instructions, self.config.payer.pubkey(), blockhash)
-                tx = Transaction([self.config.payer], message, blockhash)
-                sig = str(
-                    self.rpc.call(
-                        "sendTransaction",
-                        base64.b64encode(bytes(tx)).decode(),
-                        {"encoding": "base64", "skipPreflight": True},
-                    )
+            try:
+                sent = ag.meter_to(
+                    target,
+                    receipt=lambda n: _triple("receipt", receipts[n - 1]),
+                    wait_secs=self.config.wait_secs,
                 )
-                batch_sigs.append(sig)
-            last = batch_sigs[-1]
-            deadline = time.monotonic() + self.config.wait_secs
-            while time.monotonic() < deadline and not self.rpc.signature_status(last):
-                time.sleep(0.1)
+            except MeteringStalled as exc:
+                raise ChainError(f"metering stalled for run {run_id}: {exc}") from exc
 
-            after = self.agreement_state(agreement)
-            if after.accepted_units > done:
-                stalls = 0
-                for sig in batch_sigs:
-                    status = self.rpc.signature_status(sig)
-                    if status and status.get("err") is None:
-                        sent.append(sig)
-            else:
-                stalls += 1
-                # Diagnose or recover with a single preflighted receipt via EscrowClient.
-                next_idx = done + 1
-                key_b, sig_b, raw_b = _triple("receipt", receipts[next_idx - 1])
-                diag = self._submit_confirmed(
-                    f"{run_id}:meter:{next_idx}:attempt-{stalls}",
-                    ix.accept_meter(agreement, key_b, sig_b, raw_b, payer=self.config.payer.pubkey()),
+            final_state = ag.state()
+            if final_state is None:
+                raise ChainError("agreement account missing after meter_to")
+            if final_state.accepted_units != target or final_state.last_sequence != target:
+                raise ChainError(
+                    f"on-chain meter count mismatch: accepted={final_state.accepted_units} "
+                    f"seq={final_state.last_sequence} expected={target}"
                 )
-                sent.append(diag.signature)
-                if stalls >= 5:
-                    raise ChainError(f"metering stalled at {after.accepted_units}/{target}")
-
-        final_state = self.agreement_state(agreement)
-        if final_state.accepted_units != target or final_state.last_sequence != target:
-            raise ChainError(
-                f"on-chain meter count mismatch: accepted={final_state.accepted_units} "
-                f"seq={final_state.last_sequence} expected={target}"
+            if target > 0 and final_state.meter_epoch != int(receipts[-1]["fields"]["lease_epoch"]):
+                raise ChainError(
+                    f"on-chain meter_epoch {final_state.meter_epoch} != "
+                    f"receipt epoch {receipts[-1]['fields']['lease_epoch']}"
+                )
+            return ChainMeterResult(
+                agreement_address=str(ag.address),
+                accepted_units=final_state.accepted_units,
+                last_sequence=final_state.last_sequence,
+                meter_epoch=final_state.meter_epoch,
+                tx_signatures=sent,
+                chain_state=final_state.state.name,
             )
-        if target > 0 and final_state.meter_epoch != int(receipts[-1]["fields"]["lease_epoch"]):
-            raise ChainError(
-                f"on-chain meter_epoch {final_state.meter_epoch} != "
-                f"receipt epoch {receipts[-1]['fields']['lease_epoch']}"
-            )
-        return ChainMeterResult(
-            agreement_address=str(agreement),
-            accepted_units=final_state.accepted_units,
-            last_sequence=final_state.last_sequence,
-            meter_epoch=final_state.meter_epoch,
-            tx_signatures=sent,
-            chain_state=final_state.state.name,
-        )
 
     def confirm_resume(self, run_id: str, terms: dict[str, str], *, ack: dict[str, Any]) -> ChainStepResult:
         """Submit the seller worker's signed resume acknowledgement to `confirm_resume`."""
-        from lifeboat_chain import instructions as ix
-
-        agreement = self.agreement_address(terms)
-        intent = self._submit_confirmed(
-            f"{run_id}:confirm_resume",
-            ix.confirm_resume(agreement, *_triple("ack", ack)),
-        )
-        state = self.agreement_state(agreement)
-        if not state.resumed:
-            raise ChainError("on-chain agreement did not mark resumed=True after confirm_resume")
-        return ChainStepResult(
-            agreement_address=str(agreement),
-            tx_signature=intent.signature,
-            chain_state=state.state.name,
-        )
+        with self._client() as client:
+            ag = self._agreement_client(client, terms)
+            self.await_clock(int(ack["fields"]["occurred_at"]))
+            intent = self._require_confirmed(
+                f"{run_id}:confirm_resume",
+                ag.confirm_resume(_triple("ack", ack)),
+            )
+            state = ag.state()
+            if state is None or not state.resumed:
+                raise ChainError("on-chain agreement did not mark resumed=True after confirm_resume")
+            return ChainStepResult(
+                agreement_address=str(ag.address),
+                tx_signature=intent.signature,
+                chain_state=state.state.name,
+            )
 
     def settle_and_pay(
         self,
@@ -460,90 +539,93 @@ class EscrowChainAdapter:
         interrupted: bool,
         mutual: bool = False,
     ) -> ChainSettleResult:
-        """Settle on chain (`settle` + `payout`, or `expire_refund` if not interrupted) and verify balances."""
+        """Settle on chain (`settle` + `payout` + `close_jobs`, or `expire_refund`) and verify balances."""
         from lifeboat_chain import Recipient, State
         from lifeboat_chain import instructions as ix
 
-        agreement = self.agreement_address(terms)
-        balances_before = self.balances(agreement)
+        with self._client() as client:
+            ag = self._agreement_client(client, terms)
+            balances_before = self.balances(ag.address)
 
-        if not interrupted:
-            signers = [self.config.seller] if self.config.seller is not None else []
-            seller_pub = self.config.seller.pubkey() if self.config.seller is not None else None
-            refund_intent = self._submit_confirmed(
-                f"{run_id}:expire_refund",
-                ix.expire_refund(agreement, self.config.tokens["buyer"], self.config.mint, seller=seller_pub),
-                signers,
-            )
-            state = self.agreement_state(agreement)
-            balances_after = self.balances(agreement)
-            if state.state is not State.CLOSED or balances_after.get("vault") != 0:
-                raise ChainError(f"expire_refund did not close agreement: state={state.state.name}")
+            if not interrupted:
+                signers = [self.config.seller] if self.config.seller is not None else []
+                seller_pub = self.config.seller.pubkey() if self.config.seller is not None else None
+                refund_intent = self._require_confirmed(
+                    f"{run_id}:expire_refund",
+                    client.submit(
+                        f"{ag.address}:expire_refund",
+                        [ix.expire_refund(ag.address, self.tokens["buyer"], self.mint, seller=seller_pub)],
+                        self.config.payer,
+                        signers,
+                        wait_secs=self.config.wait_secs,
+                    ),
+                )
+                state = ag.state()
+                balances_after = self.balances(ag.address)
+                if state is None or state.state is not State.CLOSED or balances_after.get("vault") != 0:
+                    raise ChainError(
+                        f"expire_refund did not close agreement: state={state.state.name if state else None}"
+                    )
+                return ChainSettleResult(
+                    agreement_address=str(ag.address),
+                    settle_signature=refund_intent.signature,
+                    payout_signature=None,
+                    owed=(0, 0, 0, int(terms["escrow_base_units"])),
+                    paid=(0, 0, 0, int(terms["escrow_base_units"])),
+                    balances_before=balances_before,
+                    balances_after=balances_after,
+                    chain_state=state.state.name,
+                )
+
+            if mutual:
+                raise ChainError("mutual early settlement requires buyer+provider signatures (not wired in adapter)")
+
+            settle_intent = self._require_confirmed(f"{run_id}:settle", ag.settle())
+            settled_state = ag.state()
+            if settled_state is None:
+                raise ChainError("agreement missing after settle")
+            last_payout_sig: str | None = None
+            for recipient, name in (
+                (Recipient.PROVIDER, "provider"),
+                (Recipient.SELLER, "seller"),
+                (Recipient.FEE, "fee"),
+                (Recipient.BUYER, "buyer"),
+            ):
+                if settled_state.owed[int(recipient)] > settled_state.paid[int(recipient)]:
+                    payout_intent = self._require_confirmed(
+                        f"{run_id}:payout:{name}",
+                        ag.payout(recipient, self.tokens[name]),
+                    )
+                    last_payout_sig = payout_intent.signature
+
+            if settled_state.bond_deposited > settled_state.bond_returned:
+                self._require_confirmed(f"{run_id}:return_bond", ag.return_bond(self.tokens["provider"]))
+
+            final_state = ag.state()
+            if final_state is None:
+                raise ChainError("agreement missing after payouts")
+            if final_state.state is not State.CLOSED or final_state.owed != final_state.paid:
+                raise ChainError(
+                    f"on-chain settlement incomplete: state={final_state.state.name} "
+                    f"owed={final_state.owed} paid={final_state.paid}"
+                )
+            if final_state.remaining_locked != 0:
+                raise ChainError(f"remaining_locked={final_state.remaining_locked} after payouts")
+
+            if self.rpc.account_data(ix.jobs_address(ag.address)) is not None:
+                self._require_confirmed(f"{run_id}:close_jobs", ag.close_jobs())
+
+            balances_after = self.balances(ag.address)
+            if balances_after.get("vault") != 0:
+                raise ChainError(f"vault balance {balances_after.get('vault')} != 0 after settlement")
+
             return ChainSettleResult(
-                agreement_address=str(agreement),
-                settle_signature=refund_intent.signature,
-                payout_signature=None,
-                owed=(0, 0, 0, int(terms["escrow_base_units"])),
-                paid=(0, 0, 0, int(terms["escrow_base_units"])),
+                agreement_address=str(ag.address),
+                settle_signature=settle_intent.signature,
+                payout_signature=last_payout_sig,
+                owed=tuple(final_state.owed),
+                paid=tuple(final_state.paid),
                 balances_before=balances_before,
                 balances_after=balances_after,
-                chain_state=state.state.name,
+                chain_state=final_state.state.name,
             )
-
-        current = self.agreement_state(agreement)
-        need_mutual = mutual or (
-            current.accepted_units < int(terms["max_units"])
-            and self.chain_time() <= int(terms["expires_at"]) + int(terms["dispute_window_secs"])
-        )
-        if need_mutual:
-            settle_ix = ix.settle(
-                agreement,
-                buyer=self.config.buyer.pubkey(),
-                provider=self.config.provider.pubkey(),
-            )
-            settle_signers = [self.config.buyer, self.config.provider]
-        else:
-            settle_ix = ix.settle(agreement)
-            settle_signers = []
-
-        settle_intent = self._submit_confirmed(f"{run_id}:settle", settle_ix, settle_signers)
-        state = self.agreement_state(agreement)
-
-        recipient_names = {
-            Recipient.PROVIDER: "provider",
-            Recipient.SELLER: "seller",
-            Recipient.FEE: "fee",
-            Recipient.BUYER: "buyer",
-        }
-        payout_ixs = [
-            ix.payout(agreement, r, self.config.tokens[recipient_names[r]], self.config.mint)
-            for r in Recipient
-            if state.owed[r] > state.paid[r]
-        ]
-        payout_sig: str | None = None
-        if payout_ixs:
-            payout_intent = self._submit_confirmed(f"{run_id}:payout", payout_ixs)
-            payout_sig = payout_intent.signature
-
-        final_state = self.agreement_state(agreement)
-        balances_after = self.balances(agreement)
-        if final_state.state is not State.CLOSED or final_state.owed != final_state.paid:
-            raise ChainError(
-                f"settlement did not close on chain: state={final_state.state.name} "
-                f"owed={final_state.owed} paid={final_state.paid}"
-            )
-        if final_state.remaining_locked != 0 or balances_after.get("vault") != 0:
-            raise ChainError(
-                f"vault not empty after settlement: remaining_locked={final_state.remaining_locked} "
-                f"vault={balances_after.get('vault')}"
-            )
-        return ChainSettleResult(
-            agreement_address=str(agreement),
-            settle_signature=settle_intent.signature,
-            payout_signature=payout_sig,
-            owed=final_state.owed,
-            paid=final_state.paid,
-            balances_before=balances_before,
-            balances_after=balances_after,
-            chain_state=final_state.state.name,
-        )

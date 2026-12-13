@@ -26,7 +26,7 @@ from lifeboat_schema import SCHEMA_VERSION, models, wire
 from lifeboat_schema.saga import TERMINAL, State
 
 from . import __version__, orchestrator
-from .chain import ChainError
+from .chain import ChainError, adapter_from_env
 from .store import Conflict, NotFound, Store
 
 CHALLENGE_TTL_SECS = 60
@@ -93,6 +93,8 @@ def create_app(
     if ui_token is not None and (len(ui_token) < 16 or hmac.compare_digest(ui_token.encode(), api_token.encode())):
         raise RuntimeError("LIFEBOAT_UI_TOKEN must be at least 16 characters and differ from LIFEBOAT_API_TOKEN")
     store = Store(db_path)
+    if chain_adapter is None:
+        chain_adapter = adapter_from_env(db_path)
     app = FastAPI(title="LifeBoat control plane", version=__version__)
     app.state.store = store
     app.state.chain_adapter = chain_adapter
