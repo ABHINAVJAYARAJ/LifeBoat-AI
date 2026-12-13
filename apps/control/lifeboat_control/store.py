@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS runs (
   state TEXT NOT NULL,
   interrupted INTEGER NOT NULL DEFAULT 0,
   resumed INTEGER NOT NULL DEFAULT 0,
+  checkpointed INTEGER NOT NULL DEFAULT 0,
   latest_seq INTEGER NOT NULL,
   created_at TEXT NOT NULL
 );
@@ -125,8 +126,8 @@ class Store:
             run_id = str(uuid.uuid4())
             state = reduce(RunState(), "run.created")
             db.execute(
-                "INSERT INTO runs VALUES (?,?,?,?,?,?,?)",
-                (run_id, scenario_id, state.state.value, 0, 0, state.seq, now_iso()),
+                "INSERT INTO runs (run_id, scenario_id, state, latest_seq, created_at) VALUES (?,?,?,?,?)",
+                (run_id, scenario_id, state.state.value, state.seq, now_iso()),
             )
             self._insert_event(
                 db, run_id, state.seq, "run.created", "control", "CONFIGURED", {"scenario_id": scenario_id}
@@ -140,15 +141,21 @@ class Store:
             row = db.execute("SELECT * FROM runs WHERE run_id=?", (run_id,)).fetchone()
             if not row:
                 raise NotFound(run_id)
-            current = RunState(State(row["state"]), row["latest_seq"], bool(row["interrupted"]), bool(row["resumed"]))
+            current = RunState(
+                State(row["state"]),
+                row["latest_seq"],
+                bool(row["interrupted"]),
+                bool(row["resumed"]),
+                bool(row["checkpointed"]),
+            )
             try:
                 nxt = reduce(current, type_)
             except TransitionError as exc:
                 raise Conflict(str(exc)) from exc
             self._insert_event(db, run_id, nxt.seq, type_, source, provenance, payload)
             db.execute(
-                "UPDATE runs SET state=?, interrupted=?, resumed=?, latest_seq=? WHERE run_id=?",
-                (nxt.state.value, int(nxt.interrupted), int(nxt.resumed), nxt.seq, run_id),
+                "UPDATE runs SET state=?, interrupted=?, resumed=?, checkpointed=?, latest_seq=? WHERE run_id=?",
+                (nxt.state.value, int(nxt.interrupted), int(nxt.resumed), int(nxt.checkpointed), nxt.seq, run_id),
             )
             return nxt.seq
 

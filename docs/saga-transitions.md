@@ -25,7 +25,7 @@ Generated from `packages/schema/python/lifeboat_schema/saga.py` by `python -m li
 | RECOVERING | run.recovering |
 | DISPUTED | run.disputed |
 
-Events that never change state: consent.rejected, receipt.accepted, receipt.rejected, settlement.pending, telemetry.sample, workload.interrupted. `workload.interrupted` sets the run's `interrupted` flag and is only valid in CHECKPOINT_VERIFIED; `lease.revoked` sets it too.
+Events that never change state: consent.rejected, receipt.accepted, receipt.rejected, settlement.pending, telemetry.sample, workload.interrupted. `workload.interrupted` sets the run's `interrupted` flag and is valid in DISPUTED after a verified checkpoint, otherwise only in CHECKPOINT_VERIFIED; `lease.revoked` sets it too.
 
 ## Allowed transitions
 
@@ -74,4 +74,4 @@ Any pair not listed is rejected with HTTP 409. CLOSED and REJECTED are terminal.
 | RECOVERING | settlement.confirmed | SETTLED |  |
 | RECOVERING | run.disputed | DISPUTED |  |
 | DISPUTED | settlement.confirmed | SETTLED |  |
-| DISPUTED | run.recovering | RECOVERING |  |
+| DISPUTED | run.recovering | RECOVERING | seller interrupted (workload.interrupted persisted) |

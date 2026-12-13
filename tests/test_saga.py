@@ -121,6 +121,9 @@ def test_random_event_streams_keep_invariants(events):
         assert not nxt.resumed or nxt.interrupted
         if nxt.state == State.ABORTING:
             assert not nxt.interrupted
+        if nxt.state == State.RECOVERING:
+            assert nxt.interrupted
+        assert not nxt.interrupted or nxt.checkpointed
         if state.state in TERMINAL:
             raise AssertionError("event accepted after terminal state")
         state = nxt
@@ -135,3 +138,20 @@ def test_all_states_reachable():
                 reached.add(dst)
                 frontier.append(dst)
     assert reached == set(State)
+
+
+def test_dispute_cannot_turn_uninterrupted_run_into_recovery():
+    for cut in (5, 6):
+        disputed = run(HAPPY[:cut] + ["run.disputed"])
+        with pytest.raises(TransitionError):
+            reduce(disputed, "run.recovering")
+        assert reduce(disputed, "settlement.confirmed").state == State.SETTLED
+
+
+def test_stop_proof_accepted_during_disputed_abort_only_after_checkpoint():
+    disputed = run(HAPPY[:6] + ["run.aborting", "run.disputed"])
+    proven = reduce(disputed, "workload.interrupted")
+    assert proven.interrupted and proven.state == State.DISPUTED
+    assert reduce(proven, "run.recovering").state == State.RECOVERING
+    with pytest.raises(TransitionError):
+        reduce(run(HAPPY[:5] + ["run.disputed"]), "workload.interrupted")

@@ -126,6 +126,7 @@ class RunState:
     seq: int = 0
     interrupted: bool = False
     resumed: bool = False
+    checkpointed: bool = False
 
 
 def reduce(run: RunState, event_type: str) -> RunState:
@@ -143,8 +144,9 @@ def reduce(run: RunState, event_type: str) -> RunState:
         raise TransitionError(f"run is {run.state.value}")
     if event_type in NON_STATE_EVENTS:
         if event_type == "workload.interrupted":
-            if run.state != S.CHECKPOINT_VERIFIED:
-                raise TransitionError("workload.interrupted requires CHECKPOINT_VERIFIED")
+            # Stop proof may also arrive while an abort is disputed.
+            if not (run.state == S.CHECKPOINT_VERIFIED or (run.state == S.DISPUTED and run.checkpointed)):
+                raise TransitionError("workload.interrupted requires a verified checkpoint")
             return replace(nxt, interrupted=True)
         return nxt
     target = TRANSITIONS.get((run.state, event_type))
@@ -152,8 +154,10 @@ def reduce(run: RunState, event_type: str) -> RunState:
         raise TransitionError(f"{event_type} not allowed in {run.state.value}")
     if event_type == "run.aborting" and run.interrupted:
         raise TransitionError("seller already interrupted: use run.recovering, not run.aborting")
-    if event_type == "run.recovering" and run.state in ABORTABLE and not run.interrupted:
+    if event_type == "run.recovering" and not run.interrupted:
         raise TransitionError("seller not interrupted: use run.aborting, not run.recovering")
+    if target == S.CHECKPOINT_VERIFIED:
+        nxt = replace(nxt, checkpointed=True)
     if target == S.LEASE_REVOKED:
         nxt = replace(nxt, interrupted=True)
     if target == S.SELLER_RESUMED:
@@ -172,7 +176,7 @@ def transitions_markdown() -> str:
         guard = ""
         if event == "run.aborting":
             guard = "seller not interrupted"
-        elif event == "run.recovering" and src in ABORTABLE:
+        elif event == "run.recovering" and src in (*ABORTABLE, S.DISPUTED):
             guard = "seller interrupted (workload.interrupted persisted)"
         lines.append(f"| {src.value} | {event} | {dst.value} | {guard} |")
     return "\n".join(lines) + "\n"
