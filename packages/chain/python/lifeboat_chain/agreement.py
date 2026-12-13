@@ -7,7 +7,7 @@ message. Keypairs passed in sign Solana transactions only.
 Each step is journalled under the key `<agreement address>:<step>`, so calling
 a method again after a crash or an unknown outcome reconciles the first
 attempt instead of sending a second transaction. Only a step the programme
-refused (outcome FAILED, nothing changed on chain) is sent again when called
+refused or whose transaction expired (FAILED or EXPIRED, nothing changed on chain) is sent again when called
 again, under `<agreement address>:<step>#<attempt>`.
 """
 
@@ -59,12 +59,15 @@ class AgreementClient:
     def _submit(self, step: str, instructions, signers=(), *, wait_secs: float = 30.0) -> Intent:
         if not isinstance(instructions, list | tuple):
             instructions = [instructions]
-        # A transaction the programme refused changed nothing on chain, so the
-        # step may be tried again; it gets a fresh journal key (`...#2`, `...#3`)
-        # and the refused attempts stay on record.
+        # A transaction the programme refused, or one that expired unexecuted,
+        # changed nothing on chain, so the step may be tried again, also with
+        # different signers; it gets a fresh journal key (`...#2`, `...#3`) and
+        # the earlier attempts stay on record.
         key = f"{self.address}:{step}"
         attempt = 1
-        while (known := self.client.intent(key)) is not None and known.outcome is Outcome.FAILED:
+        while self.client.intent(key) is not None:
+            if self.client.reconcile(key).outcome not in (Outcome.FAILED, Outcome.EXPIRED):
+                break
             attempt += 1
             key = f"{self.address}:{step}#{attempt}"
         return self.client.submit(key, list(instructions), self.payer, list(signers), wait_secs=wait_secs)

@@ -16,7 +16,7 @@ make test-chain      # builds the programme, then pytest tests/chain on a real v
 | Suite | Result |
 |---|---|
 | `cargo test -p lifeboat_escrow` (golden wire and settlement vectors, Ed25519 instruction parsing) | 6 passed |
-| `pytest tests/chain` (local validator, real SPL token accounts) | 71 passed, 0 failed, 0 skipped |
+| `pytest tests/chain` (local validator, real SPL token accounts) | 72 passed, 0 failed, 0 skipped |
 
 ## Demo contract, balances read from the validator
 
