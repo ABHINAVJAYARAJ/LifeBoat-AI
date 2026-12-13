@@ -1,0 +1,307 @@
+"""Worker authentication, fencing, heartbeats and signed acknowledgements."""
+
+import json
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+from lifeboat_control.app import create_app
+from lifeboat_control.app import telemetry_sha256 as control_telemetry_sha256
+from lifeboat_schema import models, vectors, wire
+from lifeboat_worker import acks, telemetry, training
+from lifeboat_worker.client import ControlPlaneClient, ControlPlaneError, telemetry_sha256
+from lifeboat_worker.fence import (
+    Fenced,
+    FileFence,
+    HeartbeatFence,
+    Lease,
+    LeaseUnverified,
+    write_lease_file,
+)
+from lifeboat_worker.identity import load_or_create
+
+from .compute_helpers import run_cli, terms_now
+from .conftest import TOKEN
+
+SLOT = vectors.uid("slot-current")
+
+
+def lease_file(path, epoch, worker, ttl=60):
+    write_lease_file(path, SLOT, epoch, worker, ttl)
+
+
+def test_file_fence_rules(tmp_path):
+    me = "aa" * 32
+    path = tmp_path / "lease"
+    fence = FileFence(path, Lease(SLOT, 7), me)
+    with pytest.raises(LeaseUnverified):
+        fence.check()
+    lease_file(path, 7, me)
+    fence.check()
+    lease_file(path, 8, me)
+    with pytest.raises(Fenced):
+        fence.check()
+    lease_file(path, 7, "bb" * 32)
+    with pytest.raises(Fenced):
+        fence.check()
+    lease_file(path, 7, me, ttl=-1)
+    with pytest.raises(LeaseUnverified):
+        fence.check()
+
+
+class FlipFence:
+    """Fence that reports a newer epoch after `n` successful checks."""
+
+    def __init__(self, n):
+        self.lease, self.n, self.calls = Lease(SLOT, 7), n, 0
+
+    def check(self):
+        self.calls += 1
+        if self.calls > self.n:
+            raise Fenced("newer epoch")
+
+
+def test_fenced_worker_stops_before_the_next_chunk(tmp_path):
+    fence = FlipFence(3)
+    with pytest.raises(Fenced):
+        training.train(str(tmp_path), 100, fence)
+    assert sorted(p.name for p in tmp_path.glob("step-*")) == [training.checkpoint_name(s) for s in (10, 20, 30)]
+
+
+def test_heartbeat_fence_ttl_and_epoch():
+    now = [0.0]
+    replies = []
+
+    def beat():
+        r = replies.pop(0)
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+    fence = HeartbeatFence(Lease(SLOT, 7), beat, ttl_secs=10, clock=lambda: now[0])
+    replies.append(OSError("down"))
+    with pytest.raises(LeaseUnverified):
+        fence.check()  # never confirmed: fail safe
+    replies.append({"lease_epoch": 7, "fenced": False})
+    fence.check()
+    now[0] = 5
+    replies.append(OSError("partition"))
+    fence.check()  # within TTL
+    now[0] = 11
+    replies.append(OSError("partition"))
+    with pytest.raises(LeaseUnverified):
+        fence.check()
+    replies.append({"lease_epoch": 8, "fenced": True})
+    with pytest.raises(Fenced):
+        fence.check()
+
+
+def test_stale_epoch_worker_process_is_fenced(tmp_path):
+    ident = load_or_create(tmp_path / "w.key")
+    lease_file(tmp_path / "lease", 8, ident.public_hex)
+    args = ["train", "--key", "w.key", "--lease-file", "lease", "--slot", SLOT, "--epoch", "7", "--dir", "c"]
+    rc, out = run_cli(args, tmp_path)
+    assert rc == 3 and out["outcome"] == "fenced"
+    assert not (tmp_path / "c").exists() or not list((tmp_path / "c").glob("step-*"))
+
+
+def test_expired_lease_pauses_worker(tmp_path):
+    ident = load_or_create(tmp_path / "w.key")
+    lease_file(tmp_path / "lease", 7, ident.public_hex, ttl=-1)
+    args = ["train", "--key", "w.key", "--lease-file", "lease", "--slot", SLOT, "--epoch", "7", "--dir", "c"]
+    rc, out = run_cli(args, tmp_path)
+    assert rc == 4 and out["outcome"] == "lease_unverified"
+
+
+# --- control plane -------------------------------------------------------
+
+
+@pytest.fixture()
+def control(tmp_path):
+    app = create_app(tmp_path / "control.sqlite3", TOKEN)
+    with TestClient(app) as http:
+
+        def transport(path, body, headers):
+            r = http.post(path, json=body, headers=headers)
+            return r.status_code, r.json()
+
+        yield app, ControlPlaneClient(transport, enrolment_token=TOKEN)
+
+
+def register(client, ident):
+    return client.register(
+        ident, provider_id=vectors.uid("provider"), pool_id=vectors.uid("pool"), resource_class="cpu", capacity=1
+    )
+
+
+def test_telemetry_digest_matches_control_plane():
+    sample = telemetry.sample()
+    assert telemetry_sha256(sample) == control_telemetry_sha256(sample)
+    assert sample["provenance"] == "MEASURED" and sample["resource_class"] == "cpu"
+    assert sample["process"]["rss_bytes"] > 0
+    json.dumps(sample, allow_nan=False)
+
+
+@pytest.mark.skipif("enrolment" in wire.layouts(), reason="foundation registration contract")
+def test_register_and_heartbeat_through_client(control, tmp_path):
+    app, client = control
+    ident = load_or_create(tmp_path / "w.key")
+    worker = register(client, ident)
+    assert worker["worker_id"] == ident.public_b58
+    ack = client.heartbeat(ident, slot_id=None, lease_epoch=0, telemetry=telemetry.sample())
+    assert ack["fenced"] is False
+    assert client.heartbeat(ident, slot_id=None, lease_epoch=0, telemetry={})["sequence"] > ack["sequence"]
+
+
+@pytest.mark.skipif("enrolment" in wire.layouts(), reason="foundation registration contract")
+def test_registration_requires_token_and_valid_key(control, tmp_path):
+    app, client = control
+    client.token = "wrong-token-0000000000"
+    with pytest.raises(ControlPlaneError) as exc:
+        register(client, load_or_create(tmp_path / "w.key"))
+    assert exc.value.status == 403
+
+
+def test_unregistered_or_forged_heartbeat_is_rejected(control, tmp_path):
+    app, client = control
+    ident = load_or_create(tmp_path / "w.key")
+    with pytest.raises(ControlPlaneError) as exc:
+        client.heartbeat(ident, slot_id=None, lease_epoch=0, telemetry={})
+    assert exc.value.status == 403
+
+
+@pytest.mark.skipif("enrolment" in wire.layouts(), reason="foundation registration contract")
+def test_heartbeat_fence_against_control_plane(control, tmp_path):
+    app, client = control
+    ident = load_or_create(tmp_path / "w.key")
+    register(client, ident)
+    # The lease grant endpoint is the Principal's saga work; set the row directly for this test.
+    store = app.state.store
+    db = store._connect()
+    db.execute("UPDATE workers SET slot_id=?, lease_epoch=7 WHERE worker_id=?", (SLOT, ident.public_hex))
+    db.commit()
+    db.close()
+    fence = HeartbeatFence(
+        Lease(SLOT, 7), lambda: client.heartbeat(ident, slot_id=SLOT, lease_epoch=7, telemetry=telemetry.sample())
+    )
+    fence.check()
+    db = store._connect()
+    db.execute("UPDATE workers SET lease_epoch=8 WHERE worker_id=?", (ident.public_hex,))
+    db.commit()
+    db.close()
+    with pytest.raises(Fenced):
+        fence.check()
+
+
+def test_heartbeat_sequence_is_monotonic_across_clients(tmp_path):
+    c1 = ControlPlaneClient(None)
+    first = c1.next_sequence()
+    time.sleep(0.001)
+    assert ControlPlaneClient(None).next_sequence() > first
+
+
+# --- acknowledgements ----------------------------------------------------
+
+
+def test_acks_sign_existing_layout_and_verify(tmp_path):
+    terms = terms_now()
+    ident = load_or_create(tmp_path / "w.key")
+    cmd, subject = vectors.uid("cmd"), "ab" * 32
+    ack = acks.build(
+        ident,
+        kind="stop",
+        role="worker",
+        terms=terms,
+        slot_id=SLOT,
+        lease_epoch=7,
+        command_id=cmd,
+        subject_sha256=subject,
+    )
+    assert len(wire.encode("ack", ack["fields"])) == wire.message_length("ack")
+    acks.verify(
+        ack,
+        terms=terms,
+        signer_hex=ident.public_hex,
+        kind="stop",
+        slot_id=SLOT,
+        lease_epoch=7,
+        command_id=cmd,
+        subject_sha256=subject,
+    )
+    models.Ack(**acks.to_api(ack))
+    bad = [
+        {"lease_epoch": 6},
+        {"kind": "checkpoint"},
+        {"command_id": vectors.uid("other")},
+        {"subject_sha256": "cd" * 32},
+        {"signer_hex": "00" * 32},
+        {"terms": {**terms, "max_units": "999"}},
+    ]
+    for override in bad:
+        kwargs = dict(
+            terms=terms,
+            signer_hex=ident.public_hex,
+            kind="stop",
+            slot_id=SLOT,
+            lease_epoch=7,
+            command_id=cmd,
+            subject_sha256=subject,
+        )
+        kwargs.update(override)
+        with pytest.raises(acks.AckRejected):
+            acks.verify(ack, **kwargs)
+    tampered = {
+        "fields": {**ack["fields"], "occurred_at": str(int(ack["fields"]["occurred_at"]) + 1)},
+        "signature": ack["signature"],
+    }
+    with pytest.raises(acks.AckRejected, match="signature"):
+        acks.verify(tampered, terms=terms, signer_hex=ident.public_hex, kind="stop", slot_id=SLOT, lease_epoch=7)
+
+
+def test_worker_process_signs_checkpoint_stop_and_resume_acks(tmp_path):
+    terms = terms_now()
+    (tmp_path / "terms.json").write_text(json.dumps(terms))
+    ident = load_or_create(tmp_path / "w.key")
+    lease_file(tmp_path / "lease", 7, ident.public_hex)
+    base = [
+        "train",
+        "--key",
+        "w.key",
+        "--lease-file",
+        "lease",
+        "--slot",
+        SLOT,
+        "--epoch",
+        "7",
+        "--dir",
+        "c",
+        "--terms",
+        "terms.json",
+    ]
+    rc, out = run_cli(
+        [*base, "--stop-at", "40", "--checkpoint-command", vectors.uid("c1"), "--stop-command", vectors.uid("c2")],
+        tmp_path,
+    )
+    assert rc == 0 and [a["fields"]["kind"] for a in out["acks"]] == ["1", "2"]
+    for a, kind in zip(out["acks"], ("checkpoint", "stop"), strict=True):
+        acks.verify(
+            a,
+            terms=terms,
+            signer_hex=ident.public_hex,
+            kind=kind,
+            slot_id=SLOT,
+            lease_epoch=7,
+            subject_sha256=out["checkpoint_sha256"],
+        )
+    rc, res = run_cli([*base, "--resume-command", vectors.uid("c3")], tmp_path)
+    assert rc == 0 and res["step"] == 100
+    acks.verify(
+        res["acks"][0],
+        terms=terms,
+        signer_hex=ident.public_hex,
+        kind="resume",
+        slot_id=SLOT,
+        lease_epoch=7,
+        command_id=vectors.uid("c3"),
+        subject_sha256=out["checkpoint_sha256"],
+    )
