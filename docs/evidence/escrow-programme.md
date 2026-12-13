@@ -1,6 +1,6 @@
 # Evidence: escrow programme on a local validator
 
-Everything here ran on a local `solana-test-validator` (Solana CLI 4.4.2, Anchor 1.2.2) with an ephemeral ledger that is deleted after the run. Nothing was deployed to Devnet or mainnet, so there are no explorer links, and the signatures in the JSON file cannot be looked up anywhere. The token is an SPL test mint created per run (`LBT test token`, 6 decimals), not USDC. Terms layout: 444 bytes with `controller_id`, from the contracts branch of PR #17.
+Everything here ran on a local `solana-test-validator` (Solana CLI 4.4.2, Anchor 1.2.2) with an ephemeral ledger that is deleted after the run. The signatures in this local-validator JSON file cannot be looked up anywhere. The separate Devnet runs, with Explorer links, are in `escrow-devnet.json` and described in `docs/escrow-programme.md`. The token is an SPL test mint created per run (`LBT test token`, 6 decimals), not USDC. Terms layout: 444 bytes with `controller_id`, from the contracts branch of PR #17.
 
 ## Commands
 
@@ -104,7 +104,7 @@ tests/chain/test_settlement.py::test_conservation_over_randomised_agreements PAS
 
 ## Not shown
 
-- No Devnet or mainnet transaction.
+- No mainnet transaction. Devnet: see `escrow-devnet.json`.
 - No bond claim, slashing or disputed state (not implemented).
 - No run through the control-plane saga; the tests drive the programme directly.
 - No Assurance re-review of the ASR13 fixes yet.
