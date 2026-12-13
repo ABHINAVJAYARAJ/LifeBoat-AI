@@ -7,7 +7,7 @@ from threading import Barrier, Event
 from uuid import UUID
 
 import pytest
-from lifeboat_control.market.finance import CollateralPolicy, project_settlement
+from lifeboat_control.market.finance import CollateralPolicy, project_settlement, verified_step_evidence
 from lifeboat_control.market.inventory import Market
 from lifeboat_control.market.negotiation import (
     FALLBACK_LABEL,
@@ -25,13 +25,14 @@ from lifeboat_control.market.policy import (
     policy_bytes,
     quote_bytes,
     seconds,
+    terms_fields,
     terms_hash,
     workload_hash,
 )
 from lifeboat_control.market.routing import best_route, candidates
-from lifeboat_schema.collateral import StepEvidence
+from lifeboat_schema.collateral import Answer, StepEvidence, claim_id
 from lifeboat_schema.models import Agreement, Consent, Offer, Terms, Workload
-from lifeboat_schema.wire import base58_encode, private_key_from_seed, public_key_hex, sign
+from lifeboat_schema.wire import base58_encode, encode, private_key_from_seed, public_key_hex, sign
 
 NOW = datetime(2030, 1, 1, tzinfo=timezone.utc)
 BUYER, SELLER, PROVIDER = (UUID(int=i) for i in range(1, 4))
@@ -39,6 +40,10 @@ ROLES = {"buyer": BUYER, "seller": SELLER, "provider": PROVIDER}
 SEEDS = {role: private_key_from_seed(bytes([i]) * 32) for i, role in enumerate(ROLES, 1)}
 KEYS = {(role, party): base58_encode(bytes.fromhex(public_key_hex(SEEDS[role]))) for role, party in ROLES.items()}
 KEY = KEYS["provider", PROVIDER]
+CONTROLLER_SEED = private_key_from_seed(bytes([4]) * 32)
+CONTROLLER_KEY = base58_encode(bytes.fromhex(public_key_hex(CONTROLLER_SEED)))
+ATTACKER_SEED = private_key_from_seed(bytes([5]) * 32)
+ATTACKER_KEY = base58_encode(bytes.fromhex(public_key_hex(ATTACKER_SEED)))
 ZERO = b64encode(bytes(64)).decode()
 
 
@@ -105,6 +110,7 @@ def draft(
     limit_ms=200_000,
     late_rate=1_000_000,
     min_response_secs=3,
+    controller_id=CONTROLLER_KEY,
     seller_compensation=15_000_000,
     funding_after=5,
 ):
@@ -123,7 +129,7 @@ def draft(
         future_slot_epoch=future.offer.lease_epoch,
         mint=KEY,
         verifier_id=KEY,
-        controller_id=KEY,
+        controller_id=controller_id,
         buyer_workload_sha256=workload_hash(buyer),
         seller_workload_sha256=workload_hash(seller),
         escrow_base_units="50000000",
@@ -213,7 +219,7 @@ def book(tmp_path):
         program_id=KEY,
         mint=KEY,
         verifier_id=KEY,
-        controller_id=KEY,
+        controller_id=CONTROLLER_KEY,
     )
     market = Market(path, **config)
     for q in (current, future, spot):
@@ -288,13 +294,16 @@ def test_direct_outside_option_does_not_wait_for_flex_handover(book):
     assert plans[0].current == short_spot and plans[0].buyer_start == NOW
 
 
-@pytest.mark.parametrize("variant", ["escrow", "minimum", "interruption", "consent", "workload", "stale", "forged"])
+@pytest.mark.parametrize(
+    "variant", ["escrow", "minimum", "interruption", "consent", "workload", "stale", "forged", "controller"]
+)
 def test_denials_leave_slots_available(book, variant):
     market, current, future, *_ = book
     flags = {
         "escrow": {"max_escrow": 49_999_999},
         "minimum": {"min_net": 13_000_001},
         "interruption": {"limit_ms": 99_999},
+        "controller": {"controller_id": ATTACKER_KEY},
     }
     agreement, args = draft(100, current, future, **flags.get(variant, {}))
     if variant == "consent":
@@ -422,16 +431,14 @@ def test_financial_grid_with_and_without_verified_funding(book):
         assert result.buyer.total == 50_000_000
         assert result.buyer.fee == (count * 3000 if not delay else 0)
         claims = result.buyer_claim + result.seller_claim
+        rest = 25_000_000 - claims
         assert claims + result.provider_bond_return + result.provider_bond_held == 25_000_000
-        # Fault is undetermined, so the rest is held rather than returned, when a step has no evidence
-        # at all or an authentic command whose publication is unverifiable.
-        undetermined = handover_evidence is None or resume_evidence is None
-        undetermined = undetermined or (
-            handover_evidence.command_signed_at is not None and handover_evidence.command_anchored_at is None
-        )
-        assert (result.provider_bond_return, result.provider_bond_held) == (
-            (0, 25_000_000 - claims) if undetermined else (25_000_000 - claims, 0)
-        )
+        # A step with no evidence yet is pending: the full bond is held and nothing is claimed or returned.
+        if handover_evidence is None or resume_evidence is None:
+            assert (claims, result.provider_bond_return, result.provider_bond_held) == (0, 0, 25_000_000)
+            assert result.bond_pending
+            continue
+        assert (result.provider_bond_return, result.provider_bond_held, result.bond_pending) == (rest, 0, False)
         assert result.seller_claim == (min(5, (delay + 59) // 60) * 1_000_000 if resume_default else 0)
         assert result.buyer_claim == (min(20_000_000, 15_000_000 + (1000 - count) * 8000) if handover_default else 0)
     assert project_settlement(t, accepted=0, interrupted=False).buyer.refund == 50_000_000
@@ -479,7 +486,7 @@ def test_financial_grid_pays_both_defaults_without_double_charging_replacement(
 def test_claims_use_signed_late_rate_and_minimum_response_window(book, min_response_secs, claim):
     _, current, future, *_ = book
     t = draft(123, current, future, bonded=True, late_rate=750_000, min_response_secs=min_response_secs)[0].terms
-    resume = int(seconds(t.resume_deadline))
+    handover, resume = (int(seconds(deadline)) for deadline in (t.handover_deadline, t.resume_deadline))
     result = project_settlement(
         t,
         accepted=0,
@@ -487,10 +494,523 @@ def test_claims_use_signed_late_rate_and_minimum_response_window(book, min_respo
         verified_resumed_at=t.resume_deadline + timedelta(seconds=61),
         funded_bond=25_000_000,
         verified_funding_terms_hash=terms_hash(t),
+        handover_evidence=StepEvidence(handover, handover - 5, handover - 5, handover, handover),
         resume_evidence=StepEvidence(resume, resume - 5, resume - 5, provider_seen_at=resume),
         now=resume + 61,
     )
     assert result.seller_claim == claim
+    assert (result.provider_bond_return, result.provider_bond_held, result.bond_pending) == (
+        25_000_000 - claim,
+        0,
+        False,
+    )
+
+
+def test_terms_444_bytes_and_controller_id_binding(book):
+    _, current, future, *_ = book
+    t = draft(124, current, future, bonded=True)[0].terms
+    assert len(encode("terms", terms_fields(t))) == 444
+    other = t.model_copy(update={"controller_id": ATTACKER_KEY})
+    assert terms_hash(t) != terms_hash(other)
+
+
+def test_financial_grid_happy_path_holds_the_bond_only_while_pending(book):
+    _, current, future, *_ = book
+    t = draft(125, current, future, bonded=True)[0].terms
+    funded = dict(funded_bond=25_000_000, verified_funding_terms_hash=terms_hash(t))
+    handover, resume = (int(seconds(deadline)) for deadline in (t.handover_deadline, t.resume_deadline))
+    in_time = dict(
+        handover_evidence=StepEvidence(handover, handover - 5, handover - 5, handover, handover),
+        resume_evidence=StepEvidence(resume, resume - 5, resume - 5, resume, resume),
+    )
+    stages = (
+        ({}, None, (0, 25_000_000, True)),
+        ({"handover_evidence": in_time["handover_evidence"]}, handover, (0, 25_000_000, True)),
+        (in_time, resume, (25_000_000, 0, False)),
+    )
+    for evidence, now, expected in stages:
+        result = project_settlement(
+            t, accepted=1000, interrupted=True, verified_resumed_at=t.resume_deadline, now=now, **evidence, **funded
+        )
+        assert (result.buyer_claim, result.seller_claim) == (0, 0)
+        assert (result.provider_bond_return, result.provider_bond_held, result.bond_pending) == expected
+        assert result.buyer.total == 50_000_000
+    unfunded = project_settlement(t, accepted=1000, interrupted=True, verified_resumed_at=t.resume_deadline)
+    assert (unfunded.provider_bond_return, unfunded.provider_bond_held, unfunded.bond_pending) == (0, 0, False)
+
+
+@pytest.mark.parametrize(
+    "handover_evidence",
+    [
+        # An authentic command whose publication cannot be verified.
+        lambda h: StepEvidence(h, command_signed_at=h - 5),
+        # Signed in time, received late: a slow submission and a backdated answer look the same.
+        lambda h: StepEvidence(h, h - 5, h - 5, ack_occurred_at=h, ack_submitted_at=h + 1),
+        # Silence through the window with no proof the provider was reachable.
+        lambda h: StepEvidence(h, h - 5, h - 5),
+    ],
+)
+def test_undetermined_fault_is_pending_until_the_evidence_window_closes_then_held(book, handover_evidence):
+    _, current, future, *_ = book
+    t = draft(126, current, future, bonded=True)[0].terms
+    handover, resume = (int(seconds(deadline)) for deadline in (t.handover_deadline, t.resume_deadline))
+    closes = handover + t.dispute_window_secs
+    for now, expected in (
+        (handover + 1, (0, 25_000_000, True)),
+        (closes, (0, 25_000_000, True)),
+        (closes + 1, (0, 25_000_000, False)),
+    ):
+        result = project_settlement(
+            t,
+            accepted=1000,
+            interrupted=True,
+            verified_resumed_at=t.resume_deadline,
+            funded_bond=25_000_000,
+            verified_funding_terms_hash=terms_hash(t),
+            handover_evidence=handover_evidence(handover),
+            resume_evidence=StepEvidence(resume, resume - 5, resume - 5, resume, resume),
+            now=now,
+        )
+        assert (result.buyer_claim, result.seller_claim) == (0, 0)
+        assert (result.provider_bond_return, result.provider_bond_held, result.bond_pending) == expected
+
+
+@pytest.mark.parametrize("case", ["unanchored", "late_received_ack", "silent"])
+def test_handover_closed_as_disputed_is_held_while_resume_is_still_open(book, case):
+    _, current, future, *_ = book
+    t = draft(128, current, future, bonded=True)[0].terms
+    funded = dict(funded_bond=25_000_000, verified_funding_terms_hash=terms_hash(t))
+    handover, resume = (int(seconds(deadline)) for deadline in (t.handover_deadline, t.resume_deadline))
+    now = handover + t.dispute_window_secs + 1
+    assert now <= resume + t.dispute_window_secs
+    handover_ev = {
+        "unanchored": StepEvidence(handover, command_signed_at=handover - 5),
+        "late_received_ack": StepEvidence(handover, handover - 5, handover - 5, handover, handover + 1),
+        "silent": StepEvidence(handover, handover - 5, handover - 5),
+    }[case]
+    # Handover window has closed as DISPUTED while resume has no evidence yet (or its window is still open).
+    for resume_ev in (None, StepEvidence(resume, resume - 5, resume - 5)):
+        result = project_settlement(
+            t,
+            accepted=1000,
+            interrupted=True,
+            verified_resumed_at=t.resume_deadline,
+            handover_evidence=handover_ev,
+            resume_evidence=resume_ev,
+            now=now,
+            **funded,
+        )
+        assert (result.buyer_claim, result.seller_claim, result.provider_bond_return) == (0, 0, 0)
+        assert (result.provider_bond_held, result.bond_pending) == (25_000_000, True)
+
+
+def _signed_command(
+    t: Terms,
+    *,
+    step: str,
+    kind: str,
+    command_id: UUID,
+    issued_at: int,
+    respond_by: int,
+    signer_seed=CONTROLLER_SEED,
+) -> tuple[dict[str, str], str]:
+    slot_id = t.current_slot_id if step == "handover" else t.future_slot_id
+    lease_epoch = t.current_slot_epoch if step == "handover" else t.future_slot_epoch
+    fields = {
+        "version": "1",
+        "network_id": str(t.network_id),
+        "kind": kind,
+        "agreement_id": str(t.agreement_id),
+        "terms_hash": terms_hash(t),
+        "slot_id": str(slot_id),
+        "lease_epoch": str(lease_epoch),
+        "command_id": str(command_id),
+        "issued_at": str(issued_at),
+        "respond_by": str(respond_by),
+        "signer_id": public_key_hex(signer_seed),
+    }
+    return fields, sign("command", fields, signer_seed)
+
+
+def _signed_ack(
+    cmd: dict[str, str],
+    *,
+    occurred_at: int,
+    received_at: int,
+    signer_seed=SEEDS["provider"],
+) -> Answer:
+    fields = {
+        "version": "1",
+        "network_id": cmd["network_id"],
+        "kind": cmd["kind"],
+        "role": "2",
+        "agreement_id": cmd["agreement_id"],
+        "terms_hash": cmd["terms_hash"],
+        "slot_id": cmd["slot_id"],
+        "lease_epoch": cmd["lease_epoch"],
+        "command_id": cmd["command_id"],
+        "subject_sha256": "cc" * 32,
+        "occurred_at": str(occurred_at),
+        "signer_id": public_key_hex(signer_seed),
+    }
+    return Answer(fields, sign("ack", fields, signer_seed), received_at)
+
+
+def test_signed_option_a_commands_slashing_disputed_and_duplicate_claims(book):
+    _, current, future, *_ = book
+    t = draft(127, current, future, bonded=True)[0].terms
+    h = terms_hash(t)
+    funded = dict(funded_bond=25_000_000, verified_funding_terms_hash=h)
+    handover, resume = (int(seconds(deadline)) for deadline in (t.handover_deadline, t.resume_deadline))
+    closes = handover + t.dispute_window_secs
+    h_cmd_id, r_cmd_id = UUID(int=5001), UUID(int=5002)
+
+    h_cmd, h_sig = _signed_command(
+        t, step="handover", kind="3", command_id=h_cmd_id, issued_at=handover - 5, respond_by=handover
+    )
+    r_cmd, r_sig = _signed_command(
+        t, step="resume", kind="5", command_id=r_cmd_id, issued_at=resume - 5, respond_by=resume
+    )
+    with pytest.raises(MarketError, match="invalid command kind"):
+        verified_step_evidence(
+            t,
+            step="resume",
+            kind="4",
+            command=r_cmd,
+            command_signature_hex=r_sig,
+            published_at=resume - 5,
+            provider_key=KEY,
+        )
+    with pytest.raises(MarketError, match="invalid command kind"):
+        verified_step_evidence(
+            t,
+            step="handover",
+            kind="2",
+            command=h_cmd,
+            command_signature_hex=h_sig,
+            published_at=handover - 5,
+            provider_key=KEY,
+        )
+    r_ok = verified_step_evidence(
+        t,
+        step="resume",
+        kind="5",
+        command=r_cmd,
+        command_signature_hex=r_sig,
+        published_at=resume - 5,
+        answer=_signed_ack(r_cmd, occurred_at=resume, received_at=resume),
+        provider_key=KEY,
+    )
+
+    # Timely authentic command + provider ack releases the bond.
+    h_ok = verified_step_evidence(
+        t,
+        step="handover",
+        kind="3",
+        command=h_cmd,
+        command_signature_hex=h_sig,
+        published_at=handover - 5,
+        answer=_signed_ack(h_cmd, occurred_at=handover, received_at=handover),
+        provider_key=KEY,
+    )
+    released = project_settlement(
+        t,
+        accepted=1000,
+        interrupted=True,
+        verified_resumed_at=t.resume_deadline,
+        handover_evidence=h_ok,
+        resume_evidence=r_ok,
+        now=closes + 1,
+        **funded,
+    )
+    assert (released.buyer_claim, released.provider_bond_return, released.provider_bond_held) == (0, 25_000_000, 0)
+
+    reachable_ack = _signed_ack(r_cmd, occurred_at=handover, received_at=handover)
+
+    # Forged command (signed by attacker instead of controller_id) never slashes even with reachable silent provider.
+    forged_cmd, forged_sig = _signed_command(
+        t,
+        step="handover",
+        kind="3",
+        command_id=h_cmd_id,
+        issued_at=handover - 5,
+        respond_by=handover,
+        signer_seed=ATTACKER_SEED,
+    )
+    h_forged = verified_step_evidence(
+        t,
+        step="handover",
+        kind="3",
+        command=forged_cmd,
+        command_signature_hex=forged_sig,
+        published_at=handover - 5,
+        provider_key=KEY,
+        provider_messages=(reachable_ack,),
+    )
+    forged_out = project_settlement(
+        t,
+        accepted=0,
+        interrupted=True,
+        verified_resumed_at=t.resume_deadline,
+        handover_evidence=h_forged,
+        resume_evidence=r_ok,
+        now=closes + 1,
+        **funded,
+    )
+    assert (forged_out.buyer_claim, forged_out.provider_bond_return, forged_out.provider_bond_held) == (
+        0,
+        25_000_000,
+        0,
+    )
+
+    # Backdated ack, unverifiable publication, replayed old message, or own answer in provider_messages hold the bond.
+    h_backdated_ack = _signed_ack(h_cmd, occurred_at=handover, received_at=handover + 1)
+    h_backdated = verified_step_evidence(
+        t,
+        step="handover",
+        kind="3",
+        command=h_cmd,
+        command_signature_hex=h_sig,
+        published_at=handover - 5,
+        answer=h_backdated_ack,
+        provider_key=KEY,
+    )
+    h_unpub = verified_step_evidence(
+        t,
+        step="handover",
+        kind="3",
+        command=h_cmd,
+        command_signature_hex=h_sig,
+        published_at=None,
+        provider_key=KEY,
+        provider_messages=(reachable_ack,),
+    )
+    h_replayed_old = verified_step_evidence(
+        t,
+        step="handover",
+        kind="3",
+        command=h_cmd,
+        command_signature_hex=h_sig,
+        published_at=handover - 5,
+        provider_key=KEY,
+        provider_messages=(_signed_ack(r_cmd, occurred_at=handover - 6, received_at=handover),),
+    )
+    h_own_answer_in_messages = verified_step_evidence(
+        t,
+        step="handover",
+        kind="3",
+        command=h_cmd,
+        command_signature_hex=h_sig,
+        published_at=handover - 5,
+        provider_key=KEY,
+        provider_messages=(h_backdated_ack,),
+    )
+    for ev in (h_backdated, h_unpub, h_replayed_old, h_own_answer_in_messages):
+        held = project_settlement(
+            t,
+            accepted=0,
+            interrupted=True,
+            verified_resumed_at=t.resume_deadline,
+            handover_evidence=ev,
+            resume_evidence=r_ok,
+            now=closes + 1,
+            **funded,
+        )
+        assert (held.buyer_claim, held.provider_bond_return, held.provider_bond_held, held.bond_pending) == (
+            0,
+            0,
+            25_000_000,
+            False,
+        )
+
+    # Proven silence after window slashes once; duplicate claim for the same step is refused (even with a new command).
+    h_silent_reachable = verified_step_evidence(
+        t,
+        step="handover",
+        kind="3",
+        command=h_cmd,
+        command_signature_hex=h_sig,
+        published_at=handover - 5,
+        provider_key=KEY,
+        provider_messages=(reachable_ack,),
+    )
+    slashed = project_settlement(
+        t,
+        accepted=0,
+        interrupted=True,
+        verified_resumed_at=t.resume_deadline,
+        handover_evidence=h_silent_reachable,
+        resume_evidence=r_ok,
+        now=closes + 1,
+        **funded,
+    )
+    assert (slashed.buyer_claim, slashed.provider_bond_return, slashed.provider_bond_held) == (
+        15_000_000,
+        10_000_000,
+        0,
+    )
+    step_claim = claim_id(h, str(t.current_slot_id), t.current_slot_epoch, "3")
+    assert slashed.claimed == frozenset({step_claim})
+    h_cmd_retry, h_sig_retry = _signed_command(
+        t, step="handover", kind="3", command_id=UUID(int=5003), issued_at=handover - 5, respond_by=handover
+    )
+    h_retry = verified_step_evidence(
+        t,
+        step="handover",
+        kind="3",
+        command=h_cmd_retry,
+        command_signature_hex=h_sig_retry,
+        published_at=handover - 5,
+        provider_key=KEY,
+        provider_messages=(reachable_ack,),
+    )
+    # ASR20-01: handover claim deduplication must hold across both handover kinds (3 = revoke, 4 = isolate).
+    h_cmd_iso, h_sig_iso = _signed_command(
+        t, step="handover", kind="4", command_id=UUID(int=5004), issued_at=handover - 5, respond_by=handover
+    )
+    h_iso = verified_step_evidence(
+        t,
+        step="handover",
+        kind="4",
+        command=h_cmd_iso,
+        command_signature_hex=h_sig_iso,
+        published_at=handover - 5,
+        provider_key=KEY,
+        provider_messages=(reachable_ack,),
+    )
+    iso_claim = claim_id(h, str(t.current_slot_id), t.current_slot_epoch, "4")
+    for ev, prior in (
+        (h_silent_reachable, slashed.claimed),
+        (h_retry, slashed.claimed),
+        (h_iso, slashed.claimed),
+        (h_silent_reachable, frozenset({iso_claim})),
+    ):
+        for resume_ev in (r_ok, None):
+            # ASR20-02: duplicate claims are refused even while the other step is still pending.
+            with pytest.raises(MarketError, match="duplicate"):
+                project_settlement(
+                    t,
+                    accepted=0,
+                    interrupted=True,
+                    verified_resumed_at=t.resume_deadline,
+                    handover_evidence=ev,
+                    resume_evidence=resume_ev,
+                    now=closes + 1,
+                    claimed=prior,
+                    **funded,
+                )
+    # While a step is pending and not yet claimed, no claim is opened or added to grid.claimed.
+    pending_grid = project_settlement(
+        t,
+        accepted=0,
+        interrupted=True,
+        handover_evidence=h_silent_reachable,
+        resume_evidence=None,
+        now=closes + 1,
+        claimed=frozenset(),
+        **funded,
+    )
+    assert pending_grid.bond_pending and pending_grid.buyer_claim == 0 and pending_grid.claimed == frozenset()
+    with pytest.raises(MarketError, match="authenticated command"):
+        project_settlement(
+            t,
+            accepted=0,
+            interrupted=True,
+            verified_resumed_at=t.resume_deadline,
+            handover_evidence=h_silent_reachable.evidence,
+            resume_evidence=r_ok,
+            now=closes + 1,
+            claimed=frozenset({step_claim}),
+            **funded,
+        )
+
+
+def test_project_settlement_rejects_misplaced_verified_step_evidence(book):
+    """ASR20-03: VerifiedStep kind, slot, epoch, and terms_hash must match its parameter position."""
+    _, current, future, *_ = book
+    t = draft(132, current, future, bonded=True)[0].terms
+    other = draft(133, current, future, bonded=True)[0].terms
+    funded = dict(funded_bond=25_000_000, verified_funding_terms_hash=terms_hash(t))
+    handover, resume = (int(seconds(deadline)) for deadline in (t.handover_deadline, t.resume_deadline))
+    closes = resume + t.dispute_window_secs
+    h_cmd3, h_sig3 = _signed_command(
+        t, step="handover", kind="3", command_id=UUID(int=5101), issued_at=handover - 5, respond_by=handover
+    )
+    h_cmd4, h_sig4 = _signed_command(
+        t, step="handover", kind="4", command_id=UUID(int=5102), issued_at=handover - 5, respond_by=handover
+    )
+    r_cmd, r_sig = _signed_command(
+        t, step="resume", kind="5", command_id=UUID(int=5103), issued_at=resume - 5, respond_by=resume
+    )
+    other_h_cmd, other_h_sig = _signed_command(
+        other,
+        step="handover",
+        kind="3",
+        command_id=UUID(int=5104),
+        issued_at=handover - 5,
+        respond_by=handover,
+    )
+    reach_h = (_signed_ack(r_cmd, occurred_at=handover, received_at=handover),)
+    h3 = verified_step_evidence(
+        t,
+        step="handover",
+        kind="3",
+        command=h_cmd3,
+        command_signature_hex=h_sig3,
+        published_at=handover - 5,
+        provider_key=KEY,
+        provider_messages=reach_h,
+    )
+    h4 = verified_step_evidence(
+        t,
+        step="handover",
+        kind="4",
+        command=h_cmd4,
+        command_signature_hex=h_sig4,
+        published_at=handover - 5,
+        provider_key=KEY,
+        provider_messages=reach_h,
+    )
+    r5 = verified_step_evidence(
+        t,
+        step="resume",
+        kind="5",
+        command=r_cmd,
+        command_signature_hex=r_sig,
+        published_at=resume - 5,
+        answer=_signed_ack(r_cmd, occurred_at=resume, received_at=resume),
+        provider_key=KEY,
+    )
+    other_h = verified_step_evidence(
+        other,
+        step="handover",
+        kind="3",
+        command=other_h_cmd,
+        command_signature_hex=other_h_sig,
+        published_at=handover - 5,
+        provider_key=KEY,
+    )
+    bad_pairs = (
+        (h3, h4, "resume evidence command does not match signed resume step"),
+        (None, h4, "resume evidence command does not match signed resume step"),
+        (h3, h3, "resume evidence command does not match signed resume step"),
+        (r5, None, "handover evidence command does not match signed handover step"),
+        (r5, r5, "handover evidence command does not match signed handover step"),
+        (other_h, r5, "handover evidence command does not match signed handover step"),
+    )
+    for handover_ev, resume_ev, msg in bad_pairs:
+        with pytest.raises(MarketError, match=msg):
+            project_settlement(
+                t,
+                accepted=0,
+                interrupted=True,
+                verified_resumed_at=t.resume_deadline + timedelta(hours=3),
+                handover_evidence=handover_ev,
+                resume_evidence=resume_ev,
+                now=closes + 1,
+                claimed=frozenset(),
+                **funded,
+            )
 
 
 def negotiation_tiers(book, **limits):
@@ -848,7 +1368,20 @@ def test_a_late_answer_projects_no_claim_before_the_dispute_window_expires(book)
         assert (grid.buyer_claim, grid.seller_claim, grid.provider_bond_return) == (0, 0, 0)
         assert grid.provider_bond_held == 25_000_000
     after = project(handover + t.dispute_window_secs + 1)
-    assert after.buyer_claim > 0 and not after.bond_pending
+    # The default is established, but the resume step has no evidence yet, so nothing is claimed.
+    assert after.bond_pending and after.buyer_claim == 0
+    resume = int(seconds(t.resume_deadline))
+    closed = project_settlement(
+        t,
+        accepted=0,
+        interrupted=True,
+        funded_bond=25_000_000,
+        verified_funding_terms_hash=terms_hash(t),
+        handover_evidence=late,
+        resume_evidence=StepEvidence(resume, resume - 5, resume - 5, resume, resume),
+        now=max(handover + t.dispute_window_secs + 1, resume),
+    )
+    assert closed.buyer_claim > 0 and not closed.bond_pending
 
 
 def test_negotiation_rechecks_expiry_after_waiting_for_binding_lock(book, monkeypatch):

@@ -10,7 +10,7 @@ Autonomous compute liquidity, workload continuity and programmable settlement.
 - `CONTRACTS.md` — proposed frozen interfaces, event schema and monetary invariants.
 - `TASKS.md` — six role briefs, dependencies and fallback schedule.
 - `TESTING.md` — independent acceptance and release gates.
-- `DEMO.md` — five-minute presentation and fallback.
+- `DEMO.md` — one-command start (`make demo`), run, recovery, offline contingency mode and the five-minute script.
 - `docs/ROADMAP.md` — gates, dependencies and specialist assignments. `docs/settlement-terms.md`, `docs/worker-protocol.md`, `docs/completion-guarantee.md`, `docs/saga-transitions.md`, `docs/adr/`.
 - `packages/schema/` — canonical byte layouts, golden vectors, JSON Schemas, OpenAPI and the Python, TypeScript and Rust encoders.
 - `apps/control/` — FastAPI control-plane skeleton on SQLite WAL.

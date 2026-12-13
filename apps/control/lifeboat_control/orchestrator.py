@@ -139,7 +139,47 @@ def _quote(db, run, ev: models.Evidence):
         raise Refused(409, "agreement already bound to a run") from exc
     collateral = "bond in terms, not yet funded" if int(f["bond_base_units"]) else "no collateral"
     payload = {"agreement_id": f["agreement_id"], "terms_hash": terms_hash, "collateral": collateral}
+    market_meta = _quote_market_detail(ev.detail)
+    if market_meta:
+        payload["market"] = market_meta
     return "offer.quoted", "control", "CONFIGURED", payload
+
+
+_MARKET_DETAIL_STR_KEYS = (
+    "negotiation_mode",
+    "route",
+    "current_offer_id",
+    "future_offer_id",
+    "cash_base_units",
+    "economic_base_units",
+    "seller_net_base_units",
+    "seller_comp_base_units",
+)
+_MARKET_DETAIL_BOOL_KEYS = ("negotiation_live", "best_route_selected")
+_MARKET_DETAIL_INT_KEYS = ("tiers_considered", "tiers_rejected")
+
+
+def _quote_market_detail(detail: dict) -> dict:
+    """Keep only allowlisted, type-checked market/negotiation provenance fields for offer.quoted."""
+    if not detail:
+        return {}
+    out: dict = {}
+    for k in _MARKET_DETAIL_STR_KEYS:
+        if k in detail:
+            if not isinstance(detail[k], str) or len(detail[k]) > 128:
+                raise Refused(422, f"invalid market detail field {k}")
+            out[k] = detail[k]
+    for k in _MARKET_DETAIL_BOOL_KEYS:
+        if k in detail:
+            if not isinstance(detail[k], bool):
+                raise Refused(422, f"invalid market detail field {k}")
+            out[k] = detail[k]
+    for k in _MARKET_DETAIL_INT_KEYS:
+        if k in detail:
+            if type(detail[k]) is not int or detail[k] < 0:
+                raise Refused(422, f"invalid market detail field {k}")
+            out[k] = detail[k]
+    return out
 
 
 def _consent(db, run, ev: models.Evidence):
