@@ -81,7 +81,7 @@ One active owner per exclusive slot; monotonic epochs; unique accepted job per a
 
 Reference only: Python, tested; nothing here is enforced on-chain yet.
 
-A command counts for one provider-owned step only if (`command_reject_reason`): its `signer_id` is the terms' `controller_id` and the signature verifies under strict Ed25519; it names the same network, agreement and `terms_hash`; it names exactly that step's slot, lease epoch and `kind`; `issued_at < respond_by <= expires_at`; and it is not dated after its own publication. A command that fails any check counts as never issued. An acknowledgement answers a command only if (`answer_reject_reason`) it is signed by the provider's registered key in the provider role, repeats the command's agreement, terms hash, slot, epoch, kind and `command_id`, and is dated no earlier than the command and no later than its receipt.
+A command counts for one provider-owned step only if (`command_reject_reason`): its `signer_id` is the terms' `controller_id` and the signature verifies under strict Ed25519; it names the same network, agreement and `terms_hash`; it names exactly that step's slot, lease epoch and `kind`; `issued_at < respond_by <= expires_at`; `respond_by` is not earlier than the deadline the terms give that step (`handover_deadline` for lease revocation and isolation, `resume_deadline` for resume), so a provider is never in default relative to anything before the agreed deadline; and it is not dated after its own publication. A command that fails any check counts as never issued. An acknowledgement answers a command only if (`answer_reject_reason`) it is signed by the provider's registered key in the provider role, repeats the command's agreement, terms hash, slot, epoch, kind and `command_id`, and is dated no earlier than the command and no later than its receipt.
 
 | Evidence for the step | Cause | Verdict on the bond |
 |---|---|---|
@@ -91,19 +91,23 @@ A command counts for one provider-owned step only if (`command_reject_reason`): 
 | Published in time; answer signed by `respond_by` but received after it, inside the window | UNATTRIBUTED | DISPUTED |
 | Published in time; no answer through the window and no proof the provider was reachable | UNATTRIBUTED | DISPUTED |
 | Published in time; dispute window still open and no answer | PENDING | PENDING (nothing settles) |
-| Published in time; answer whose own signed time is after `respond_by` | PROVIDER_DEFAULT | SLASH |
-| Published in time; no answer received by the end of the window, and a provider-signed message received between publication and the end of the window | PROVIDER_DEFAULT | SLASH |
+| Published in time; answer whose own signed time is after `respond_by`, dispute window still open | PENDING | PENDING (nothing settles) |
+| Published in time; answer whose own signed time is after `respond_by`, dispute window expired | PROVIDER_DEFAULT | SLASH |
+| Published in time; no answer received by the end of the window, and a verified provider-signed message received between publication and the end of the window | PROVIDER_DEFAULT | SLASH |
 
 Rules that follow:
 - Publication is verified on-chain or not at all. A chain outage or a controller that never submitted the command means no verified publication, so no slash; no outage attestor is needed. Controller-side failure is never provider fault.
 - Times a signer writes about itself are bounds, never evidence in its favour: an answer is in time only if it was also received in time.
-- One claim per commanded step: `claim_id = SHA-256("LIFEBOAT_CLAIM_V1:" + terms_hash + ":" + command_id)`; a second claim with the same id is refused (`open_claim`). The program must also refuse a second command for a step that already has one.
+- Every SLASH needs an expired dispute window, including a late answer. The slashing decision (`verdict`) takes the signed messages themselves and the window and minimum response time from the signed terms; it accepts no time a caller worked out.
+- Proof that a silent provider was reachable is an acknowledgement signed by the provider's registered key in the provider role, naming this network, agreement and terms, dated no later than its receipt, and received between the command's publication and the end of the window (`reachable_at`). A worker heartbeat, a message under another key or a bare timestamp is not proof.
+- One claim per step of an agreement, however many commands name it: `claim_id = SHA-256("LIFEBOAT_CLAIM_V2:" + terms_hash + ":" + slot_id + ":" + lease_epoch + ":" + kind)`; a second claim on that step is refused (`open_claim`). The program should also refuse a second command for a step that already has one.
+- Known limitation: an authentic command that was signed but never verifiably published holds the whole bond as DISPUTED with no way out until the resolution step below exists. This follows the approved rule (unverifiable publication is never provider fault and never an automatic return) and is recorded for Abhinav's arbitration design.
 - SLASH pays one capped claim (`settle_bond`); the rest returns to the provider.
 - DISPUTED holds the rest of the bond (`BondSettlement.held`) with no timeout and no automatic confiscation or return. Releasing or slashing it is an explicit administrative resolution step that is not implemented; it waits on Abhinav's arbitration design.
 
 ### Migration by lane
 - **Compute:** terms fixtures and any stored terms need `controller_id`; every `terms_hash` in receipts, acknowledgements and heartbeats changes with it. The verifier and worker must check a command with `command_reject_reason` (signer equals `controller_id`) before acting on or acknowledging it, and acknowledgements must repeat the command's `command_id`.
-- **Blockchain:** the agreement account stores the 444-byte terms or their hash plus `controller_id`; `open` must reject terms without it. Command publication, `claim_default`, claim de-duplication by `claim_id`, one command per step, and the held (DISPUTED) bond state belong in the program; none exists yet. Rust golden vectors in `packages/schema/vectors/wire_v1.json` are regenerated.
+- **Blockchain:** the agreement account stores the 444-byte terms or their hash plus `controller_id`; `open` must reject terms without it. Command publication, `claim_default`, claim de-duplication by `claim_id` (keyed on terms hash, slot, lease epoch and kind), one command per step, the step-deadline check on `respond_by`, reachability proven only by provider-signed acknowledgements, and the held (DISPUTED) bond state belong in the program; none exists yet. Rust golden vectors in `packages/schema/vectors/wire_v1.json` are regenerated.
 - **Market:** `Terms` and `MarketBook` take `controller_id`; quotes whose `controller_id` differs from the book's are refused. Fixtures need the field. `FinancialGrid.provider_bond_held` reports a held bond.
 - **Frontend:** `Terms` in `apps/web/src/contracts.ts` has `controller_id`; agreement, snapshot and evidence JSON schemas and the OpenAPI document are regenerated. Show a held bond as held, not returned.
 - **Assurance:** ASR-16 passes and its marker is removed; `tests/test_slashing.py` runs Assurance's forged-command and forged-acknowledgement lists against the reference.

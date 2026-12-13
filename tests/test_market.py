@@ -766,6 +766,8 @@ def test_signed_option_a_commands_slashing_disputed_and_duplicate_claims(book):
     )
     assert (released.buyer_claim, released.provider_bond_return, released.provider_bond_held) == (0, 25_000_000, 0)
 
+    reachable_ack = _signed_ack(r_cmd, occurred_at=handover, received_at=handover)
+
     # Forged command (signed by attacker instead of controller_id) never slashes even with reachable silent provider.
     forged_cmd, forged_sig = _signed_command(
         t,
@@ -784,7 +786,7 @@ def test_signed_option_a_commands_slashing_disputed_and_duplicate_claims(book):
         command_signature_hex=forged_sig,
         published_at=handover - 5,
         provider_key=KEY,
-        provider_seen_at=handover,
+        provider_messages=(reachable_ack,),
     )
     forged_out = project_settlement(
         t,
@@ -821,7 +823,7 @@ def test_signed_option_a_commands_slashing_disputed_and_duplicate_claims(book):
         command_signature_hex=h_sig,
         published_at=None,
         provider_key=KEY,
-        provider_seen_at=handover,
+        provider_messages=(reachable_ack,),
     )
     for ev in (h_backdated, h_unpub):
         held = project_settlement(
@@ -841,7 +843,7 @@ def test_signed_option_a_commands_slashing_disputed_and_duplicate_claims(book):
             0,
         )
 
-    # Proven silence after window slashes once; duplicate claim for the same command_id is refused.
+    # Proven silence after window slashes once; duplicate claim for the same step is refused (even with a new command).
     h_silent_reachable = verified_step_evidence(
         t,
         step="handover",
@@ -850,7 +852,7 @@ def test_signed_option_a_commands_slashing_disputed_and_duplicate_claims(book):
         command_signature_hex=h_sig,
         published_at=handover - 5,
         provider_key=KEY,
-        provider_seen_at=handover,
+        provider_messages=(reachable_ack,),
     )
     slashed = project_settlement(
         t,
@@ -867,19 +869,34 @@ def test_signed_option_a_commands_slashing_disputed_and_duplicate_claims(book):
         10_000_000,
         0,
     )
-    with pytest.raises(MarketError, match="duplicate"):
-        project_settlement(
-            t,
-            accepted=0,
-            interrupted=True,
-            verified_resumed_at=t.resume_deadline,
-            handover_evidence=h_silent_reachable,
-            resume_evidence=r_ok,
-            now=closes + 1,
-            claimed=frozenset({claim_id(h, str(h_cmd_id))}),
-            **funded,
-        )
-    with pytest.raises(MarketError, match="command_id"):
+    step_claim = claim_id(h, str(t.current_slot_id), t.current_slot_epoch, "3")
+    h_cmd_retry, h_sig_retry = _signed_command(
+        t, step="handover", kind="3", command_id=UUID(int=5003), issued_at=handover - 5, respond_by=handover
+    )
+    h_retry = verified_step_evidence(
+        t,
+        step="handover",
+        kind="3",
+        command=h_cmd_retry,
+        command_signature_hex=h_sig_retry,
+        published_at=handover - 5,
+        provider_key=KEY,
+        provider_messages=(reachable_ack,),
+    )
+    for ev in (h_silent_reachable, h_retry):
+        with pytest.raises(MarketError, match="duplicate"):
+            project_settlement(
+                t,
+                accepted=0,
+                interrupted=True,
+                verified_resumed_at=t.resume_deadline,
+                handover_evidence=ev,
+                resume_evidence=r_ok,
+                now=closes + 1,
+                claimed=frozenset({step_claim}),
+                **funded,
+            )
+    with pytest.raises(MarketError, match="authenticated command"):
         project_settlement(
             t,
             accepted=0,
@@ -888,7 +905,7 @@ def test_signed_option_a_commands_slashing_disputed_and_duplicate_claims(book):
             handover_evidence=h_silent_reachable.evidence,
             resume_evidence=r_ok,
             now=closes + 1,
-            claimed=frozenset({claim_id(h, str(h_cmd_id))}),
+            claimed=frozenset({step_claim}),
             **funded,
         )
 
@@ -1060,6 +1077,41 @@ def test_negotiation_revalidates_reply_against_fresh_clock(book):
     with pytest.raises(MarketError, match="inconsistent draft"):
         negotiate(market, tiers, **args, clock=lambda: next(times))
     assert len(market.inventory(NOW)) == 3
+
+
+def test_a_late_answer_projects_no_claim_before_the_dispute_window_expires(book):
+    """Assurance ASR16-03."""
+    _, current, future, *_ = book
+    t = draft(124, current, future, bonded=True)[0].terms
+    handover = int(seconds(t.handover_deadline))
+    late = StepEvidence(
+        handover, handover - 60, handover - 60, ack_occurred_at=handover + 1, ack_submitted_at=handover + 1
+    )
+
+    def project(now):
+        return project_settlement(
+            t,
+            accepted=0,
+            interrupted=True,
+            funded_bond=25_000_000,
+            verified_funding_terms_hash=terms_hash(t),
+            handover_evidence=late,
+            now=now,
+        )
+
+    for now in (handover + 1, handover + t.dispute_window_secs):
+        grid = project(now)
+        assert grid.bond_pending
+        assert (
+            grid.buyer_claim,
+            grid.seller_claim,
+            grid.provider_bond_return,
+            grid.provider_bond_held,
+            grid.provider_bond_pending,
+        ) == (0, 0, 0, 0, 25_000_000)
+    after = project(handover + t.dispute_window_secs + 1)
+    assert after.buyer_claim > 0 and after.provider_bond_held == 0
+    assert after.provider_bond_pending == 25_000_000 - after.buyer_claim
 
 
 def test_negotiation_rechecks_expiry_after_waiting_for_binding_lock(book, monkeypatch):

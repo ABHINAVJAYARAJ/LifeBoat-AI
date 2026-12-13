@@ -41,7 +41,7 @@ A missing acknowledgement is an observation, not a verdict. For each provider-ow
 | Command readable on-chain in time, no acknowledgement, dispute window still open | PENDING | no | not settled yet |
 | Command readable on-chain in time, no acknowledgement when the window closes, and no provider-signed message of any kind dated inside the window | UNATTRIBUTED | no | held (DISPUTED) |
 | Command readable on-chain in time, no acknowledgement when the window closes, but a message signed by the provider's registered key (an acknowledgement of another step; a worker heartbeat does not count) dated between the command becoming readable and the window closing | PROVIDER_DEFAULT | yes | returned after the claim |
-| Command readable on-chain in time, and an acknowledgement whose own signed time is after `respond_by` or that lands after the window | PROVIDER_DEFAULT | yes | returned after the claim |
+| Command readable on-chain in time, and an acknowledgement whose own signed time is after `respond_by` or that lands after the window | PENDING until the window closes, then PROVIDER_DEFAULT | yes, only after the window | returned after the claim |
 
 Anchoring the command on-chain is what separates a provider that did not act from one that could not be reached: the provider can read the chain and submit its acknowledgement there without the controller. A controller attestation alone never triggers a claim.
 

@@ -26,7 +26,8 @@ transfer funds, attest hardware, infer provider fault, or claim that configured/
    provider key, and pass chain time (`now`, Unix seconds). The market attributes each step using the signed
    `min_response_secs` and dispute window: missing evidence or an open dispute window keeps the unsettled balance in
    `provider_bond_pending`, an expired window with undetermined fault moves it to `provider_bond_held` (DISPUTED),
-   and proven default opens one capped claim per `command_id` (duplicates refused via `open_claim`). A handover
+   and proven default opens one capped claim per step `(terms_hash, slot_id, lease_epoch, kind)` (duplicates
+   refused via `open_claim`, with reachability proven only by provider-signed `provider_messages`). A handover
    default can reimburse the buyer, including a replacement rate from the verified replacement actually used; a
    resumption default can also compensate the seller. Late compensation uses verified resumption time and signed
    `late_rate_base_units`. The demo terms are 25/20/5/1 tokens at six decimals with no premium. No transfer is
