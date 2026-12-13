@@ -834,8 +834,7 @@ def _submit_evidence_locked(
                 receipts = [
                     r
                     for r in store.accepted_receipts(run_id)
-                    if int(r["fields"].get("expires_at", 0)) == 0
-                    or int(r["fields"].get("expires_at", 0)) > received_at
+                    if int(r["fields"].get("expires_at", 0)) == 0 or int(r["fields"].get("expires_at", 0)) > received_at
                 ]
                 if len(receipts) > int(agreement["chain_metered_units"]):
                     chain_result = chain_adapter.meter_to(run_id, terms, receipts)
