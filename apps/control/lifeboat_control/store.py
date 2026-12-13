@@ -48,6 +48,10 @@ CREATE TABLE IF NOT EXISTS challenges (
   expires_at INTEGER NOT NULL,
   used INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS providers (
+  provider_id TEXT PRIMARY KEY,
+  signer_id TEXT NOT NULL UNIQUE
+);
 CREATE TABLE IF NOT EXISTS workers (
   worker_id TEXT PRIMARY KEY,
   provider_id TEXT NOT NULL,
@@ -190,6 +194,25 @@ class Store:
         ]
 
     # --- workers ---------------------------------------------------------
+
+    def add_provider(self, provider_id: str, signer_id: str) -> None:
+        with self._tx() as db:
+            row = db.execute("SELECT signer_id FROM providers WHERE provider_id=?", (provider_id,)).fetchone()
+            if row:
+                if row["signer_id"] != signer_id:
+                    raise Conflict("provider already registered with a different key")
+                return
+            if db.execute("SELECT 1 FROM providers WHERE signer_id=?", (signer_id,)).fetchone():
+                raise Conflict("key already registered for another provider")
+            db.execute("INSERT INTO providers VALUES (?,?)", (provider_id, signer_id))
+
+    def provider_key(self, provider_id: str) -> str | None:
+        db = self._connect()
+        try:
+            row = db.execute("SELECT signer_id FROM providers WHERE provider_id=?", (provider_id,)).fetchone()
+        finally:
+            db.close()
+        return row["signer_id"] if row else None
 
     def add_challenge(self, challenge: str, expires_at: int) -> None:
         with self._tx() as db:

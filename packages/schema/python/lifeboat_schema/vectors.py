@@ -63,14 +63,16 @@ def base_fields() -> dict[str, tuple[dict[str, str], str | None]]:
         "seller_comp_base_units": "15000000",
         "fee_rate_base_units": "3000",
         "fee_cap_base_units": "3000000",
-        "bond_base_units": "0",
-        "buyer_claim_cap_base_units": "0",
-        "seller_claim_cap_base_units": "0",
+        "bond_base_units": "25000000",
+        "buyer_claim_cap_base_units": "20000000",
+        "seller_claim_cap_base_units": "5000000",
+        "late_rate_base_units": "1000000",
         "funding_deadline": str(T0 + 60),
         "handover_deadline": str(T0 + 180),
         "resume_deadline": str(T0 + 660),
         "expires_at": str(T0 + 960),
         "dispute_window_secs": "300",
+        "min_response_secs": "30",
     }
     terms_hash = wire.digest("terms", terms)
     receipt = {
@@ -116,11 +118,37 @@ def base_fields() -> dict[str, tuple[dict[str, str], str | None]]:
         "occurred_at": str(T0 + 90),
         "signer_id": pub("worker-seller"),
     }
+    enrolment = {
+        "version": "1",
+        "provider_id": terms["provider_id"],
+        "pool_id": uid("pool"),
+        "worker_id": pub("worker-seller"),
+        "resource_class": "1",
+        "capacity": "1",
+        "not_before": str(T0 - 3600),
+        "expires_at": str(T0 + 86400),
+        "signer_id": pub("provider"),
+    }
+    command = {
+        "version": "1",
+        "network_id": "0",
+        "kind": "2",
+        "agreement_id": terms["agreement_id"],
+        "terms_hash": terms_hash,
+        "slot_id": terms["current_slot_id"],
+        "lease_epoch": "7",
+        "command_id": uid("command-stop"),
+        "issued_at": str(T0 + 85),
+        "respond_by": str(T0 + 115),
+        "signer_id": pub("controller"),
+    }
     registration = {
         "version": "1",
         "provider_id": terms["provider_id"],
         "pool_id": uid("pool"),
         "resource_class": "1",
+        "capacity": "1",
+        "enrolment_sha256": wire.digest("enrolment", enrolment),
         "challenge": sha("challenge"),
         "issued_at": str(T0),
         "signer_id": pub("worker-seller"),
@@ -141,6 +169,8 @@ def base_fields() -> dict[str, tuple[dict[str, str], str | None]]:
         "ack": (ack, "worker-seller"),
         "registration": (registration, "worker-seller"),
         "heartbeat": (heartbeat, "worker-seller"),
+        "enrolment": (enrolment, "provider"),
+        "command": (command, "controller"),
     }
 
 
@@ -287,9 +317,9 @@ def settlement_cases() -> list[dict]:
 
 
 def documents() -> dict[str, dict]:
-    roles = ["program", "mint", "verifier", "seller", "worker-seller"]
+    roles = ["program", "mint", "verifier", "seller", "worker-seller", "provider", "controller"]
     header = {
-        "warning": "TEST-ONLY keys derived from published seeds. Proposed layouts; not frozen until Abhinav approves.",
+        "warning": "TEST-ONLY keys derived from published seeds. Receipt approved for G1; others proposed.",
         "generator": "python -m lifeboat_schema.vectors",
     }
     return {

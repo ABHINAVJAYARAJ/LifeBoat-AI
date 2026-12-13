@@ -11,11 +11,24 @@ Status: specification for the foundation gate. Registration and heartbeat are im
 
 ## Registration
 
-1. An operator holding the provider's enrolment credential calls `POST /nodes/challenge`. The controller returns 32 random bytes, valid for 60 s and usable once. In the foundation skeleton the credential is the API bearer token; per-provider enrolment credentials are a G1 item.
-2. The worker signs the `registration` message (provider, pool, resource class, the challenge, `issued_at`, its public key) and calls `POST /nodes/register`.
-3. The controller verifies the signature under the key in the message, checks that the challenge is known, unused and unexpired and that `issued_at` is within 60 s, then stores the worker with `lease_epoch = 0` and no slot.
+Onboarding establishes four separate things, and only the first two are proven cryptographically:
 
-Rejected: unknown, expired or reused challenge (409); a key that is already registered (409); invalid signature or stale `issued_at` (403). A signature proves possession of the key. It does not prove what hardware the host has; hardware claims stay UNKNOWN until measured telemetry supports them.
+| Claim | How it is established | Status |
+|---|---|---|
+| The worker holds its signing key | Worker signature over a one-time controller challenge | Verified |
+| The provider authorised this key for this pool, class and capacity | Provider-signed `enrolment` grant, checked against the provider key an admin registered | Verified |
+| The declared capacity exists | Nothing yet. It is the provider's declaration and is tagged CONFIGURED | Not proven |
+| The host is the hardware the provider owns, and tenants are isolated on it | Nothing yet | Not proven |
+
+1. An admin registers the provider's signing key with `POST /providers` (admin token). One key per provider; a key cannot serve two providers.
+2. The provider signs an `enrolment` grant: provider, pool, the worker's public key, resource class, capacity, `not_before`, `expires_at`. The worker cannot change any of these fields.
+3. The worker presents the grant to `POST /nodes/challenge` and receives 32 random bytes, valid for 60 s and usable once. No API token is involved; the grant is the credential.
+4. The worker signs the `registration` message (provider, pool, resource class, capacity, the SHA-256 of the grant bytes, the challenge, `issued_at`, its public key) and calls `POST /nodes/register` with the grant.
+5. The controller re-verifies the grant, checks that the worker key is the one the grant names, verifies the worker signature, and checks that the challenge is known, unused and unexpired and that `issued_at` is within 60 s. It stores the worker with `lease_epoch = 0` and no slot.
+
+Rejected with 403: a grant from an unregistered provider, a grant not signed by that provider's registered key (including self-signed), an expired or not-yet-valid grant, a grant issued for another worker key, any changed grant field, an invalid worker signature, a stale `issued_at`. Rejected with 409: unknown, expired or reused challenge; a key that is already registered.
+
+Not built yet: revoking a grant or a provider key, re-enrolment after a grant expires, capacity checked against measured telemetry, hardware attestation, and tenant-isolation evidence beyond the provider's signed isolation acknowledgement (`ack` kind 4). Until they exist, hardware claims stay UNKNOWN or CONFIGURED and the terminal must not present declared capacity as measured.
 
 ## Lease and fencing
 
@@ -55,4 +68,4 @@ One host can run several workers with distinct keys. The run is then labelled si
 
 ## Not covered yet
 
-Key rotation and revocation, per-provider enrolment credentials, mutual TLS, hardware attestation, and the command pull endpoint schema.
+Key rotation, grant and provider-key revocation, mutual TLS, hardware attestation, and the command pull endpoint schema.

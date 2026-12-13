@@ -177,6 +177,69 @@
         "title": "Consent",
         "type": "object"
       },
+      "Enrolment": {
+        "additionalProperties": false,
+        "description": "Provider-signed grant authorising one worker key for one pool.",
+        "properties": {
+          "capacity": {
+            "maximum": 4294967295.0,
+            "minimum": 1.0,
+            "title": "Capacity",
+            "type": "integer"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "not_before": {
+            "format": "date-time",
+            "title": "Not Before",
+            "type": "string"
+          },
+          "pool_id": {
+            "format": "uuid",
+            "title": "Pool Id",
+            "type": "string"
+          },
+          "provider_id": {
+            "format": "uuid",
+            "title": "Provider Id",
+            "type": "string"
+          },
+          "resource_class": {
+            "$ref": "#/components/schemas/ResourceClass"
+          },
+          "signature": {
+            "pattern": "^[A-Za-z0-9+/]{86}==$",
+            "title": "Signature",
+            "type": "string"
+          },
+          "signer_id": {
+            "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$",
+            "title": "Signer Id",
+            "type": "string"
+          },
+          "worker_id": {
+            "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$",
+            "title": "Worker Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider_id",
+          "pool_id",
+          "worker_id",
+          "resource_class",
+          "capacity",
+          "not_before",
+          "expires_at",
+          "signer_id",
+          "signature"
+        ],
+        "title": "Enrolment",
+        "type": "object"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -414,34 +477,18 @@
       "NodeRegister": {
         "additionalProperties": false,
         "properties": {
-          "capacity": {
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Capacity",
-            "type": "integer"
-          },
           "challenge": {
             "pattern": "^[0-9a-f]{64}$",
             "title": "Challenge",
             "type": "string"
           },
+          "enrolment": {
+            "$ref": "#/components/schemas/Enrolment"
+          },
           "issued_at": {
             "format": "date-time",
             "title": "Issued At",
             "type": "string"
-          },
-          "pool_id": {
-            "format": "uuid",
-            "title": "Pool Id",
-            "type": "string"
-          },
-          "provider_id": {
-            "format": "uuid",
-            "title": "Provider Id",
-            "type": "string"
-          },
-          "resource_class": {
-            "$ref": "#/components/schemas/ResourceClass"
           },
           "signature": {
             "pattern": "^[A-Za-z0-9+/]{86}==$",
@@ -455,10 +502,7 @@
           }
         },
         "required": [
-          "provider_id",
-          "pool_id",
-          "resource_class",
-          "capacity",
+          "enrolment",
           "challenge",
           "issued_at",
           "signer_id",
@@ -569,6 +613,53 @@
         ],
         "title": "Provenance",
         "type": "string"
+      },
+      "Provider": {
+        "additionalProperties": false,
+        "properties": {
+          "provenance": {
+            "$ref": "#/components/schemas/Provenance"
+          },
+          "provider_id": {
+            "format": "uuid",
+            "title": "Provider Id",
+            "type": "string"
+          },
+          "signer_id": {
+            "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$",
+            "title": "Signer Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider_id",
+          "signer_id",
+          "provenance"
+        ],
+        "title": "Provider",
+        "type": "object"
+      },
+      "ProviderRegister": {
+        "additionalProperties": false,
+        "description": "Admin-only: record the key a provider signs enrolment grants with.",
+        "properties": {
+          "provider_id": {
+            "format": "uuid",
+            "title": "Provider Id",
+            "type": "string"
+          },
+          "signer_id": {
+            "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$",
+            "title": "Signer Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider_id",
+          "signer_id"
+        ],
+        "title": "ProviderRegister",
+        "type": "object"
       },
       "ResourceClass": {
         "enum": [
@@ -880,10 +971,21 @@
             "title": "Handover Deadline",
             "type": "string"
           },
+          "late_rate_base_units": {
+            "pattern": "^(0|[1-9][0-9]{0,18})$",
+            "title": "Late Rate Base Units",
+            "type": "string"
+          },
           "max_units": {
             "maximum": 9007199254740991.0,
             "minimum": 0.0,
             "title": "Max Units",
+            "type": "integer"
+          },
+          "min_response_secs": {
+            "maximum": 4294967295.0,
+            "minimum": 0.0,
+            "title": "Min Response Secs",
             "type": "integer"
           },
           "mint": {
@@ -975,11 +1077,13 @@
           "bond_base_units",
           "buyer_claim_cap_base_units",
           "seller_claim_cap_base_units",
+          "late_rate_base_units",
           "funding_deadline",
           "handover_deadline",
           "resume_deadline",
           "expires_at",
-          "dispute_window_secs"
+          "dispute_window_secs",
+          "min_response_secs"
         ],
         "title": "Terms",
         "type": "object"
@@ -1316,25 +1420,18 @@
     },
     "/nodes/challenge": {
       "post": {
+        "description": "Issue a one-time challenge to the holder of a valid provider enrolment grant.",
         "operationId": "challenge_nodes_challenge_post",
-        "parameters": [
-          {
-            "in": "header",
-            "name": "authorization",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Authorization"
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Enrolment"
+              }
             }
-          }
-        ],
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
@@ -1445,6 +1542,62 @@
           }
         },
         "summary": "Heartbeat"
+      }
+    },
+    "/providers": {
+      "post": {
+        "operationId": "register_provider_providers_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProviderRegister"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Provider"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Register Provider"
       }
     },
     "/receipts/{receipt_id}": {

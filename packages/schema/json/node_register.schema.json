@@ -1,5 +1,68 @@
 {
   "$defs": {
+    "Enrolment": {
+      "additionalProperties": false,
+      "description": "Provider-signed grant authorising one worker key for one pool.",
+      "properties": {
+        "capacity": {
+          "maximum": 4294967295,
+          "minimum": 1,
+          "title": "Capacity",
+          "type": "integer"
+        },
+        "expires_at": {
+          "format": "date-time",
+          "title": "Expires At",
+          "type": "string"
+        },
+        "not_before": {
+          "format": "date-time",
+          "title": "Not Before",
+          "type": "string"
+        },
+        "pool_id": {
+          "format": "uuid",
+          "title": "Pool Id",
+          "type": "string"
+        },
+        "provider_id": {
+          "format": "uuid",
+          "title": "Provider Id",
+          "type": "string"
+        },
+        "resource_class": {
+          "$ref": "#/$defs/ResourceClass"
+        },
+        "signature": {
+          "pattern": "^[A-Za-z0-9+/]{86}==$",
+          "title": "Signature",
+          "type": "string"
+        },
+        "signer_id": {
+          "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$",
+          "title": "Signer Id",
+          "type": "string"
+        },
+        "worker_id": {
+          "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$",
+          "title": "Worker Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider_id",
+        "pool_id",
+        "worker_id",
+        "resource_class",
+        "capacity",
+        "not_before",
+        "expires_at",
+        "signer_id",
+        "signature"
+      ],
+      "title": "Enrolment",
+      "type": "object"
+    },
     "ResourceClass": {
       "enum": [
         "cpu",
@@ -11,34 +74,18 @@
   },
   "additionalProperties": false,
   "properties": {
-    "capacity": {
-      "maximum": 9007199254740991,
-      "minimum": 0,
-      "title": "Capacity",
-      "type": "integer"
-    },
     "challenge": {
       "pattern": "^[0-9a-f]{64}$",
       "title": "Challenge",
       "type": "string"
     },
+    "enrolment": {
+      "$ref": "#/$defs/Enrolment"
+    },
     "issued_at": {
       "format": "date-time",
       "title": "Issued At",
       "type": "string"
-    },
-    "pool_id": {
-      "format": "uuid",
-      "title": "Pool Id",
-      "type": "string"
-    },
-    "provider_id": {
-      "format": "uuid",
-      "title": "Provider Id",
-      "type": "string"
-    },
-    "resource_class": {
-      "$ref": "#/$defs/ResourceClass"
     },
     "signature": {
       "pattern": "^[A-Za-z0-9+/]{86}==$",
@@ -52,10 +99,7 @@
     }
   },
   "required": [
-    "provider_id",
-    "pool_id",
-    "resource_class",
-    "capacity",
+    "enrolment",
     "challenge",
     "issued_at",
     "signer_id",
