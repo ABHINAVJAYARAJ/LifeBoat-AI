@@ -60,14 +60,18 @@ Use `negotiation.negotiate` with the market, a trusted UTC clock and up to 32 in
 tiers for one pair of live offer IDs. The frozen shared consent format binds the concrete price, so the fallback
 selects among discrete signed alternatives rather than inventing prices or signing in a party's name. Every tier
 must have identical non-price terms, and the same deterministic predicate guards negotiation and reservation.
-The buyer opens at the lowest feasible tier, the seller counters with the signed tier nearest the midpoint
-(ties favor the lower price), and the buyer can accept or decline. No feasible tier means no deal.
+The buyer fallback opens at the lowest feasible tier and accepts only counters at or below the signed tier nearest
+the midpoint (ties favor the lower price). To override that ceiling, configure the buyer fallback with
+`DeterministicFallback(reservation_price_base_units=...)`; it will not open above that price either.
+The seller fallback counters at the same midpoint tier. No feasible tier means no deal.
 
 The `Negotiator` interface receives only a read-only list of proposal IDs, prices and offer IDs; any reply must
 exactly match a signed tier revalidated using the current clock. An accepted result is **NOT LIVE** and binds the
 exact validated package and quote IDs durably to the agreement, without holding either slot. Pass the result's
 `signed_tier` to `Market.reserve_flex` with fresh time to revalidate and commit the hold atomically; it refuses
 all other packages even after a restart. If that tier becomes unavailable, negotiate a new agreement ID.
+Public `Market.validate_flex` is read-only. Binding runs only after negotiation accepts a tier and checks the
+trusted clock after acquiring the write lock.
 Distinct eligible packages with the same terms hash are ordered by their serialized package, not input order.
 Expected policy denials are reported in `rejections`; clock, agent and unexpected validator errors propagate.
 The prototype has no external model, credentials, API calls, or agent-owned keys.
