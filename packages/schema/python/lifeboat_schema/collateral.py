@@ -17,6 +17,7 @@ from . import wire
 from .settlement import MAX_BASE_UNITS, MAX_RATE, MAX_UNITS, TermsError
 
 LATE_PERIOD_SECS = 60
+PROVIDER_ROLE = "2"  # the `role` byte of a provider acknowledgement
 
 
 class Cause(str, Enum):
@@ -103,38 +104,63 @@ def attribute(evidence: StepEvidence, *, now: int, dispute_window_secs: int, min
     return Cause.PROVIDER_DEFAULT if reachable else Cause.UNATTRIBUTED
 
 
-def command_reject_reason(command: Mapping[str, str], signature_hex: str, *, terms: Mapping[str, str]) -> str | None:
-    """Why a command does not count for this agreement, or None if it does.
+def command_reject_reason(
+    command: Mapping[str, str],
+    signature_hex: str,
+    *,
+    terms: Mapping[str, str],
+    slot_id: str,
+    lease_epoch: int,
+    kind: str,
+    published_at: int | None = None,
+) -> str | None:
+    """Why a command does not count for one step of this agreement, or None if it does.
 
-    Only the controller key bound into the immutable terms can issue a command a
-    provider is answerable for; any other signer is a forged command.
+    Only the controller key bound into the immutable terms (`controller_id`) can issue a
+    command a provider is answerable for; any other signer is a forged command. The command
+    must name this agreement, these terms and exactly the step (slot, lease epoch, kind) it
+    is evidence for. `published_at` is the chain time of publication when there is one: a
+    command dated after its own publication is refused.
     """
     if command.get("signer_id") != terms["controller_id"]:
-        return "not signed by the controller named in the terms"
+        return "not signed by the controller key bound in the terms"
     if not wire.verify("command", command, signature_hex):
         return "signature invalid"
     if command["network_id"] != terms["network_id"] or command["agreement_id"] != terms["agreement_id"]:
         return "names a different network or agreement"
     if command["terms_hash"] != wire.digest("terms", terms):
         return "names different terms"
-    slots = {
-        (terms["current_slot_id"], int(terms["current_slot_epoch"])),
-        (terms["future_slot_id"], int(terms["future_slot_epoch"])),
-    }
-    if (command["slot_id"], int(command["lease_epoch"])) not in slots:
-        return "names a slot or epoch outside the terms"
+    if command["slot_id"] != slot_id or int(command["lease_epoch"]) != lease_epoch or command["kind"] != kind:
+        return "names a different slot, lease epoch or step"
     if not int(command["issued_at"]) < int(command["respond_by"]) <= int(terms["expires_at"]):
         return "response deadline is not after the issue time and within the terms"
+    if published_at is not None and int(command["issued_at"]) > published_at:
+        return "dated after its own publication"
     return None
 
 
 @dataclass(frozen=True)
 class Answer:
-    """An acknowledgement of a command and when the controller or chain first observed it."""
+    """A provider acknowledgement and when the chain or the controller received it."""
 
     fields: Mapping[str, str]
     signature_hex: str
-    observed_at: int
+    received_at: int
+
+
+def answer_reject_reason(answer: Answer, *, command: Mapping[str, str], provider_key_id: str) -> str | None:
+    """Why an acknowledgement does not answer `command`, or None if it does."""
+    a = answer.fields
+    if a.get("signer_id") != provider_key_id or a.get("role") != PROVIDER_ROLE:
+        return "not signed by the provider's registered key"
+    if not wire.verify("ack", a, answer.signature_hex):
+        return "signature invalid"
+    bound = ("network_id", "agreement_id", "terms_hash", "slot_id", "lease_epoch", "kind", "command_id")
+    if any(a[name] != command[name] for name in bound):
+        return "does not answer this command"
+    if not int(command["issued_at"]) <= int(a["occurred_at"]) <= answer.received_at:
+        return "dated before the command or after it was received"
+    return None
 
 
 def step_evidence(
@@ -142,50 +168,55 @@ def step_evidence(
     command_signature_hex: str | None,
     *,
     terms: Mapping[str, str],
-    anchored_at: int | None,
+    slot_id: str,
+    lease_epoch: int,
+    kind: str,
+    respond_by: int,
+    published_at: int | None,
     answer: Answer | None = None,
-    answer_signer_id: str | None = None,
+    provider_key_id: str | None = None,
     provider_seen_at: int | None = None,
 ) -> StepEvidence:
-    """Build attribution evidence from signed messages only.
+    """Build attribution evidence for one step from signed messages only.
 
-    A command that fails `command_reject_reason` is treated as never issued, so
-    it can only lead to CONTROLLER_FAILURE. An answer counts only if it is
-    signed by `answer_signer_id` (the key on file for the answering role), names
-    this command and these terms, and is not dated before the command was issued
-    or after it was observed: a backdated answer is no answer.
+    A command that fails `command_reject_reason` counts as never issued, so the step can only
+    come out as CONTROLLER_FAILURE: a forged command never leads to a claim. `published_at` is
+    the chain time at which the command became readable; None means its publication cannot be
+    verified (a chain outage or a controller that never submitted it), which is never provider
+    fault. An answer that fails `answer_reject_reason` counts as no answer.
     """
-    if (
-        command is None
-        or command_signature_hex is None
-        or command_reject_reason(command, command_signature_hex, terms=terms)
-    ):
-        named = command is not None and str(command.get("respond_by", "")).isdigit()
-        respond_by = int(command["respond_by"]) if named else int(terms["expires_at"])
-        return StepEvidence(respond_by, provider_seen_at=provider_seen_at)
-    occurred = submitted = None
-    if answer is not None:
-        a = answer.fields
-        genuine = (
-            answer_signer_id is not None
-            and a.get("signer_id") == answer_signer_id
-            and wire.verify("ack", a, answer.signature_hex)
-            and a["command_id"] == command["command_id"]
-            and a["agreement_id"] == command["agreement_id"]
-            and a["terms_hash"] == command["terms_hash"]
-            and a["kind"] == command["kind"]
-            and int(command["issued_at"]) <= int(a["occurred_at"]) <= answer.observed_at
+    reason = "no command"
+    if command is not None and command_signature_hex is not None:
+        reason = command_reject_reason(
+            command,
+            command_signature_hex,
+            terms=terms,
+            slot_id=slot_id,
+            lease_epoch=lease_epoch,
+            kind=kind,
+            published_at=published_at,
         )
-        if genuine:
-            occurred, submitted = int(a["occurred_at"]), answer.observed_at
+    if reason:
+        return StepEvidence(respond_by, provider_seen_at=provider_seen_at)
+    occurred = received = None
+    if answer is not None and provider_key_id is not None:
+        if answer_reject_reason(answer, command=command, provider_key_id=provider_key_id) is None:
+            occurred, received = int(answer.fields["occurred_at"]), answer.received_at
     return StepEvidence(
         int(command["respond_by"]),
         command_signed_at=int(command["issued_at"]),
-        command_anchored_at=anchored_at,
+        command_anchored_at=published_at,
         ack_occurred_at=occurred,
-        ack_submitted_at=submitted,
+        ack_submitted_at=received,
         provider_seen_at=provider_seen_at,
     )
+
+
+def verdict(evidence: StepEvidence, *, now: int, dispute_window_secs: int, min_response_secs: int) -> Verdict:
+    """What one step does to the bond: release, slash, hold as disputed, or wait."""
+    return VERDICT[
+        attribute(evidence, now=now, dispute_window_secs=dispute_window_secs, min_response_secs=min_response_secs)
+    ]
 
 
 def claim_id(terms_hash: str, command_id: str) -> str:

@@ -211,9 +211,8 @@ def test_a_controller_key_that_the_terms_do_not_bind_is_a_stranger():
     assert_never_slashed(case)
 
 
-@finding("ASR-16", "the signed terms bind no controller key, so nothing says whose signature makes a command valid")
 def test_repository_terms_layout_binds_the_controller_key():
-    """Repository check. Fails on main; the contracts PR must make it pass and remove the marker."""
+    """Repository check (ASR-16, fixed by the controller_id contracts change)."""
     keys = [name for name, kind, *_ in wire.layouts()["terms"]["fields"] if kind == "pubkey" and "controller" in name]
     assert len(keys) == 1
     terms, _ = vectors.base_fields()["terms"]
