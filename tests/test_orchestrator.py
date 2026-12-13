@@ -438,6 +438,28 @@ def test_failover_grants_a_higher_epoch_and_carries_the_count_over(client, parti
     assert split(finish(client, run_id, f)) == (12_000_000, 15_000_000, 3_000_000, 20_000_000, 0)
 
 
+def test_a_receipt_signed_but_unposted_before_failover_is_void_and_its_work_is_resigned(client, parties):
+    """The carried sequence and count are the last accepted values, never anything signed but unposted."""
+    f = terms_fields()
+    run_id = advance(client, f, "workload.started")
+    old, new = int(f["current_slot_epoch"]) + 1, int(f["current_slot_epoch"]) + 2
+    deliver(client, run_id, f, 400)
+    job = str(uuid.uuid4())
+    unposted = receipt(f, 401, 401, lease_epoch=str(old), job_id=job)  # signed at the old epoch, never posted
+    ok(client, run_id, "run.recovering")
+    ok(client, run_id, "workload.started")
+    refused = ok(client, run_id, "receipt.accepted", receipt=unposted)
+    assert refused["type"] == "receipt.rejected" and "epoch" in refused["reason"]
+    # It does not block: the same work, signed again under the new epoch from the carried values, is paid.
+    resigned = receipt(f, 401, 401, lease_epoch=str(new), job_id=job)
+    assert ok(client, run_id, "receipt.accepted", receipt=resigned)["type"] == "receipt.accepted"
+    again = ok(client, run_id, "receipt.accepted", receipt=receipt(f, 402, 402, lease_epoch=str(new), job_id=job))
+    assert again["type"] == "receipt.rejected"  # exactly once
+    assert ok(client, run_id, "receipt.accepted", receipt=unposted)["type"] == "receipt.rejected"
+    deliver(client, run_id, f, 1000, start=401, lease_epoch=str(new))
+    assert split(finish(client, run_id, f)) == (12_000_000, 15_000_000, 3_000_000, 20_000_000, 0)
+
+
 def test_reference_rule_accepts_the_golden_receipt_against_the_golden_terms():
     receipt_case = next(c for c in vectors.documents()["wire_v1.json"]["cases"] if c["name"] == "receipt/valid")
     r, sig = receipt_case["fields"], receipt_case["signature_hex"]
