@@ -162,3 +162,20 @@ def test_retry_after_torn_line_keeps_first_retried_row(tmp_path):
         risk.execute(agreement, exposure, shocks, [1], FENCE, out, chunk_rows=-1)
     assert risk.execute(agreement, exposure, shocks, [1, 2], FENCE, out) == 2
     assert [r["row"] for r in risk.read_results(out)] == [1, 2]
+
+
+def test_stop_on_already_completed_training_is_not_a_stop(tmp_path):
+    ckpt = str(tmp_path / "done")
+    training.train(ckpt, 10, FENCE, chunk_steps=5)
+    out = training.train(ckpt, 10, FENCE, chunk_steps=5, stop_at_step=10)
+    assert out["step"] == 10 and not out["stopped_by_command"] and out["checkpoints"] == []
+
+
+def test_malformed_latest_pointer_exits_checkpoint_corrupt(tmp_path):
+    ckpt = tmp_path / "bad"
+    training.train(str(ckpt), 10, FENCE, chunk_steps=5)
+    (ckpt / "LATEST").write_text("garbage")
+    rc, out = run_cli(
+        ["train", "--key", str(tmp_path / "k"), "--dir", str(ckpt), "--no-lease", "--target", "20"], tmp_path
+    )
+    assert rc == 5 and out["outcome"] == "checkpoint_corrupt"

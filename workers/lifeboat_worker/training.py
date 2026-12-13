@@ -227,7 +227,7 @@ def train(
         checkpoints.append(record)
         if on_chunk:
             on_chunk({**record, "restored_sha256": restored["sha256"] if restored else None})
-    if stop_at_step is not None and trainer.step >= stop_at_step:
+    if stop_at_step is not None and trainer.step >= stop_at_step and (trainer.step < target_step or checkpoints):
         stopped_by_command = True
     final = checkpoint.latest(ckpt_dir)
     return {
