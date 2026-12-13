@@ -6,7 +6,9 @@ message. Keypairs passed in sign Solana transactions only.
 
 Each step is journalled under the key `<agreement address>:<step>`, so calling
 a method again after a crash or an unknown outcome reconciles the first
-attempt instead of sending a second transaction.
+attempt instead of sending a second transaction. Only a step the programme
+refused (outcome FAILED, nothing changed on chain) is sent again when called
+again, under `<agreement address>:<step>#<attempt>`.
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ from solders.pubkey import Pubkey
 from solders.transaction import Transaction
 
 from . import instructions as ix
-from .client import EscrowClient, Intent
+from .client import EscrowClient, Intent, Outcome
 from .instructions import Recipient
 from .state import Agreement, decode_agreement
 
@@ -57,9 +59,15 @@ class AgreementClient:
     def _submit(self, step: str, instructions, signers=(), *, wait_secs: float = 30.0) -> Intent:
         if not isinstance(instructions, list | tuple):
             instructions = [instructions]
-        return self.client.submit(
-            f"{self.address}:{step}", list(instructions), self.payer, list(signers), wait_secs=wait_secs
-        )
+        # A transaction the programme refused changed nothing on chain, so the
+        # step may be tried again; it gets a fresh journal key (`...#2`, `...#3`)
+        # and the refused attempts stay on record.
+        key = f"{self.address}:{step}"
+        attempt = 1
+        while (known := self.client.intent(key)) is not None and known.outcome is Outcome.FAILED:
+            attempt += 1
+            key = f"{self.address}:{step}#{attempt}"
+        return self.client.submit(key, list(instructions), self.payer, list(signers), wait_secs=wait_secs)
 
     def open(self, controller: Keypair, *, rent_recipient: Pubkey | None = None) -> Intent:
         """`controller` is the keypair of the terms' `controller_id`; it signs
@@ -141,8 +149,16 @@ class AgreementClient:
         """The seller worker's resume acknowledgement naming the stop's checkpoint."""
         return self._submit("confirm_resume", ix.confirm_resume(self.address, *ack))
 
-    def settle(self) -> Intent:
-        return self._submit("settle", ix.settle(self.address))
+    def settle(self, *, buyer: Keypair | None = None, provider: Keypair | None = None) -> Intent:
+        """Without signers: allowed at the cap or after expiry. Below the cap
+        and before expiry the buyer's and the provider's wallets must both sign."""
+        signers = [k for k in (buyer, provider) if k is not None]
+        instruction = ix.settle(
+            self.address,
+            buyer=buyer.pubkey() if buyer else None,
+            provider=provider.pubkey() if provider else None,
+        )
+        return self._submit("settle", instruction, signers)
 
     def payout(self, recipient: Recipient, destination: Pubkey) -> Intent:
         """Pay one recipient what `settle` recorded as owed. `destination` must
