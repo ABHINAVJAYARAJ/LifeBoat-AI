@@ -162,6 +162,7 @@ if [ "$MODE" = local-validator ]; then
   wait_for "local validator" $! "$LOGS/validator.log" validator_healthy
 fi
 export LIFEBOAT_CHAIN_MODE="$MODE"
+export LIFEBOAT_DEMO_OPERATOR="${LIFEBOAT_DEMO_OPERATOR:-1}"
 if [ "$MODE" != offline ]; then
   export LIFEBOAT_RPC_URL LIFEBOAT_PROGRAM_ID LIFEBOAT_PAYER_KEYPAIR LIFEBOAT_NETWORK_ID
   # Temporary: the name the chain client read before it was aligned to LIFEBOAT_PROGRAM_ID.
