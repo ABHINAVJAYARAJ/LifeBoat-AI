@@ -96,3 +96,12 @@ def test_offline_banner_is_labelled_and_starts_no_chain(tmp_path):
     assert _reported_by_control_plane(tmp_path) == "simulated"
     assert "SIMULATED" in settlement and "settlement_mode=simulated" in settlement
     assert "no transaction exists" in settlement
+
+
+def test_demo_script_exports_demo_operator():
+    """ASR37-05: make demo / scripts/demo.sh must enable the loopback POST /demo/runs route."""
+    script = ROOT / "scripts" / "demo.sh"
+    text = script.read_text()
+    assert 'export LIFEBOAT_DEMO_OPERATOR="${LIFEBOAT_DEMO_OPERATOR:-1}"' in text
+    check = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True, check=False)
+    assert check.returncode == 0, check.stderr
