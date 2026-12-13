@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import type { Offer, Provenance } from './contracts.ts';
 import { Drawer } from './Drawer.tsx';
-import { balance, explorer, money } from './finance.ts';
+import { balance, explorer, money, settlementDescription } from './finance.ts';
 import { disputedFixture, fixtureBondTerms, fixtureCollateral, fixtureLedger, fixtureStages, fixtureTime } from './fixtures.ts';
 import { collateralView, receiptEpochs } from './evidence.ts';
+import { journey, journeyPhases } from './journey.ts';
 import { metricSamples, short, stale, time } from './model.ts';
 import { emptyRun, followRun } from './stream.ts';
 import type { Connection } from './stream.ts';
@@ -17,8 +18,8 @@ const labels: Record<string, string> = {
   CLOSED: 'Run closed', REJECTED: 'Exchange rejected', ABORTING: 'Aborting safely', RECOVERING: 'Recovery in progress', DISPUTED: 'Dispute open',
 };
 function Source({ value }: { value: Provenance | string }) { return <span className={`source source-${value.toLowerCase()}`}>{value.replace('_', ' ')}</span>; }
-function Panel({ number, title, extra, children, className = '' }: { number: string; title: string; extra?: ReactNode; children: ReactNode; className?: string }) {
-  return <section className={`panel ${className}`}><header className="panel-title"><h2><span>{number}</span>{title}</h2>{extra}</header>{children}</section>;
+function Panel({ number, title, extra, children, className = '', id }: { number: string; title: string; extra?: ReactNode; children: ReactNode; className?: string; id?: string }) {
+  return <section id={id} tabIndex={-1} aria-labelledby={`panel-${number}`} className={`panel ${className}`}><header className="panel-title"><h2 id={`panel-${number}`}><span aria-hidden="true">{number}</span>{title}</h2>{extra}</header>{children}</section>;
 }
 function Empty({ children }: { children: ReactNode }) { return <div className="empty">{children}</div>; }
 function Progress({ value, label }: { value: number | null; label: string }) {
@@ -52,7 +53,7 @@ export default function App() {
   const ledger = replay ? fixtureLedger(stage, outcome === 'disputed' && stage === 7) : snapshot?.ledger ?? null;
   const terms = snapshot?.agreement?.terms;
   const state = replay ? fixture.state : snapshot?.state;
-  const terminal = state === 'CLOSED' || state === 'REJECTED';
+  const guidance = state ? journey[state] : null;
   const dangerous = !!state && ['REJECTED', 'ABORTING', 'RECOVERING', 'DISPUTED'].includes(state);
   const source = replay ? 'REPLAY' : 'UNKNOWN';
   const unit = replay ? 'LBT' : 'base units';
@@ -101,6 +102,10 @@ export default function App() {
 
   return <div className={`app ${reduced ? 'reduced-motion' : ''}`}>
     <a className="skip" href="#terminal">Skip to terminal</a>
+    <a className="skip" href="#continuity">Skip to workload continuity</a>
+    <a className="skip" href="#settlement">Skip to settlement balances</a>
+    <a className="skip" href="#events">Skip to execution evidence</a>
+    <p className="sr-only" role="status" aria-atomic="true">{replay ? `Development replay. ${playing ? 'Playing.' : 'Paused.'} ${labels[state!]}.` : error || `${connection}. ${state ? labels[state] : 'Waiting for controller state'}.`}</p>
     <header className="topbar"><a className="brand" href="#terminal" aria-label="LifeBoat compute exchange">
       <svg width="25" height="25" viewBox="0 0 28 28" fill="none" aria-hidden="true"><path d="M4 9h20l-5 13H9L4 9Z" stroke="currentColor" strokeWidth="1.6"/><path d="M9 9 14 3l5 6M9 15h10" stroke="currentColor" strokeWidth="1.6"/></svg>
       LifeBoat<span className="brand-rule" /> <span className="brand-sub">COMPUTE EXCHANGE</span></a>
@@ -110,19 +115,19 @@ export default function App() {
           {replay ? 'Development replay' : connection === 'following' ? 'Controller connected' : connection === 'closed' ? 'Stream complete' : connection}</button>
       </div></header>
 
-    <main id="terminal"><section className="intro"><div><div className="eyebrow">A market for scheduling flexibility</div>
-      <h1>{replay ? fixture.title : dangerous ? labels[state!] : terminal ? 'Run closed. Inspect the evidence.' : 'Compute continuity, without the guesswork.'}</h1>
-      <p>{replay ? fixture.detail : snapshot ? `Run ${short(snapshot.run_id)} · ${snapshot.scenario_id} · authoritative controller snapshot` : 'Connect a run to follow actual capacity, workload evidence and settlement.'}</p>
+    <main id="terminal" tabIndex={-1}><section className="intro"><div><div className="eyebrow">{!replay && snapshot ? <>Run <span className="mono">{snapshot.run_id}</span> · {snapshot.scenario_id}</> : 'A market for scheduling flexibility'}</div>
+      <h1>{replay ? fixture.title : guidance?.title ?? 'Compute continuity, without the guesswork.'}</h1>
+      <p>{replay ? fixture.detail : guidance?.detail ?? 'Connect a run to follow actual capacity, workload evidence and settlement.'}</p>
     </div><div className="primary-controls">{replay ? <><button className="primary" onClick={() => {
       if (stage === 7) setStage(0); setPlaying(value => !value);
     }}>{playing ? 'Pause replay' : stage > 0 && stage < 7 ? 'Continue replay' : 'Run market incident'}<span aria-hidden="true">{playing ? 'Ⅱ' : '↗'}</span></button>
       <button className="text-button" disabled={stage === 0 && !playing} onClick={() => { setStage(0); setPlaying(false); }}>Reset replay</button></> : <><button className="primary" onClick={() => setDrawer({ title: 'Connect to a controller run', connect: true })}>Change run <span aria-hidden="true">↗</span></button>
       <button className="text-button" onClick={disconnect}>Disconnect</button></>}</div></section>
 
-    <div className={`truth-strip ${!replay && error ? 'warning-strip' : ''}`} role="status">
+    <div className={`truth-strip ${!replay && error ? 'warning-strip' : ''}`}>
       <div><Source value={replay ? 'REPLAY' : error || snapshot?.error ? 'UNKNOWN' : 'MEASURED'} /><span>{replay ? 'Presentation fixtures only. No workers, verifier, provider or blockchain connected.' : error || snapshot?.error || 'Authenticated observer. UI credential permits start/read; this terminal only reads.'}</span></div>
       {replay ? <div className="replay-options"><label className="sr-only" htmlFor="replay-outcome">Replay outcome</label><select id="replay-outcome" value={outcome} onChange={event => { setOutcome(event.target.value); setStage(0); setPlaying(false); }}><option value="complete">Completion scenario</option><option value="disputed">Disputed scenario</option></select><label className="bond-toggle"><input type="checkbox" checked={bond} onChange={event => setBond(event.target.checked)} />Illustrate funded bond</label></div> :
-        <span className="mono">{lastRefresh ? `Snapshot ${Math.floor((now - lastRefresh) / 1_000)}s ago · seq ${snapshot?.latest_seq}` : 'Waiting for snapshot'}{connection === 'stale' || connection === 'error' ? <button onClick={() => setRetry(++retryRef.current)}>Retry</button> : null}</span>}
+        <span className="mono">{lastRefresh ? `Snapshot ${Math.max(0, Math.floor((now - lastRefresh) / 1_000))}s ago · seq ${snapshot?.latest_seq}` : 'Waiting for snapshot'}{connection === 'stale' || connection === 'error' ? <button onClick={() => setRetry(++retryRef.current)}>Retry</button> : null}</span>}
     </div>
 
     <section className="summary" aria-label="Exchange summary"><div><span className="eyebrow">Current state</span><strong className={dangerous ? 'amber' : 'accent'}>{state ? labels[state] : 'Not connected'}</strong><small>{replay ? 'Illustrative saga' : 'Controller-confirmed state'}</small></div>
@@ -153,17 +158,18 @@ export default function App() {
       <div className="market-footer"><span className="dot purple-dot" />{replay ? 'Reference scenario · fictional counterparties' : 'Provider authority is checked by the controller'}</div>
     </Panel>
 
-    <Panel number="02" title="Workload continuity" extra={<span className={`state-label ${dangerous ? 'amber' : ''}`}>{state ?? 'UNKNOWN'}</span>} className="continuity">
+    <Panel id="continuity" number="02" title="Workload continuity" extra={<span className={`state-label ${dangerous ? 'amber' : ''}`}>{state ?? 'UNKNOWN'}</span>} className="continuity">
+      {!replay && <ol className="journey" aria-label="Run lifecycle; highlighted phase is current, other phases are not verified complete">{journeyPhases.map((phase, index) => <li key={phase} aria-current={guidance?.phase === index ? 'step' : undefined}><span aria-hidden="true">{index + 1}</span>{phase}</li>)}</ol>}
       <div className="workload-pair">{['Urgent buyer', 'Flexible seller'].map((role, index) => {
         const tenant = index === 0 ? terms?.buyer_id : terms?.seller_id;
         const workload = snapshot?.workloads.find(item => item.tenant_id === tenant);
         const progress = replay ? index === 0 ? stage >= 5 ? 100 : 0 : stage >= 6 ? 100 : 40 : null;
         return <div className={`workload ${index ? 'seller' : 'buyer'}`} key={role}><div className="eyebrow">{role}</div><h3>{replay ? index ? 'Research lab' : 'Meridian · risk desk' : short(tenant)}</h3>
           <p>{replay ? index ? 'Deterministic training · CPU' : 'Synthetic risk calculations · CPU' : workload ? `${workload.resource_class.toUpperCase()} · ${workload.verification_policy}` : 'Workload not reported'}</p>
-          <div className="workload-value">{replay ? index ? stage >= 6 ? '100' : '40' : stage >= 5 ? '1,000' : '0' : '—'}<span>{replay ? index ? ' / 100 steps' : ' / 1,000 accepted' : ' progress unknown'}</span></div>
-          <Progress value={progress} label={`${role}: ${replay ? `${progress}% illustrative progress` : 'no progress metric available'}`} />
+          {replay ? <><div className="workload-value">{index ? stage >= 6 ? '100' : '40' : stage >= 5 ? '1,000' : '0'}<span>{index ? ' / 100 steps' : ' / 1,000 accepted'}</span></div>
+          <Progress value={progress} label={`${role}: ${progress}% illustrative progress`} /></> : <div className="workload-observation"><b>{index ? snapshot?.resumed ? 'Resumption reported' : snapshot?.interrupted ? 'Interruption reported' : 'Awaiting interruption evidence' : epochEvidence.buyerObservation}</b><small>Work completed: unknown</small></div>}
           <small>{replay ? index ? stage >= 6 ? 'Fixture resumed within deadline' : stage >= 3 ? 'Fixture checkpoint preserved' : 'Fixture running in current slot' : stage >= 5 ? 'Fixture delivery accepted' : stage >= 4 ? 'Fixture workload started' : 'Awaiting immediate capacity' : workload ? `Deadline ${time(workload.deadline_at)} UTC` : 'UNKNOWN · awaiting workload evidence'}</small>
-          {workload && <button className="inline-button" onClick={() => open(`${role} workload commitment`, workload)}>Inspect commitment ↗</button>}
+          {workload && <button className="inline-button" aria-label={`Inspect commitment for ${role.toLowerCase()} workload`} aria-haspopup="dialog" onClick={() => open(`${role} workload commitment`, workload)}>Inspect commitment ↗</button>}
         </div>;
       })}</div>
       <div className="section-heading ruled"><h3>Reservation ownership</h3><span className="tiny muted">Entitlements, not utilisation</span></div>
@@ -181,10 +187,11 @@ export default function App() {
       </button>
     </Panel>
 
-    <Panel number="03" title="Metered settlement" extra={<Source value={ledger?.provenance ?? source} />}>
+    <Panel id="settlement" number="03" title="Metered settlement" extra={<Source value={ledger?.provenance ?? source} />}>
       <div className="escrow-heading"><span className="eyebrow">{ledger ? 'Agreement escrow' : 'Maximum authorisation'}</span><div className="escrow-value">{amount(escrow)}<span> {unit}</span></div><p>{replay ? 'Illustrative test token · no funds moved' : ledger ? `${ledger.settlement_mode.replace('_', ' ')} · chain ${ledger.chain_status}` : 'No funded ledger reported'}</p></div>
-      <div className="waterfall" role="img" aria-label={ledger ? 'Reported escrow allocation; inspect exact amounts below' : 'No reported escrow allocation'}>{ledger && allocations.map((amount, index) => <i key={index} className={`allocation-${index}`} style={{ flex: BigInt(ledger.escrow_base_units) > 0n ? Number(BigInt(amount) * 100_000n / BigInt(ledger.escrow_base_units)) : 0 }} />)}</div>
-      <div className="payouts">{['Compute provider', 'Flexible renter', 'Platform fee', 'Buyer refund', 'Remaining locked'].map((label, index) => <div className="payout" key={label}><span><i className={`allocation-${index}`} />{label}</span><strong>{amount(allocations[index])}</strong></div>)}</div>
+      <p id="settlement-context" className="allocation-note">{settlementDescription(ledger, replay)}</p>
+      <div className="waterfall" aria-hidden="true">{ledger && allocations.map((amount, index) => <i key={index} className={`allocation-${index}`} style={{ flex: BigInt(ledger.escrow_base_units) > 0n ? Number(BigInt(amount) * 100_000n / BigInt(ledger.escrow_base_units)) : 0 }} />)}</div>
+      <dl className="payouts" aria-label={`Escrow allocation in ${unit}`} aria-describedby="settlement-context">{['Provider accrued', 'Seller allocated', 'Fee allocated', 'Refund allocated', 'Still locked'].map((label, index) => <div className="payout" key={label}><dt><i className={`allocation-${index}`} aria-hidden="true" />{label}</dt><dd><strong>{amount(allocations[index])}</strong></dd></div>)}</dl>
       <div className="ledger-check"><span>{conserved === null ? 'Awaiting ledger' : conserved ? 'Allocation conserves escrow' : 'Ledger mismatch · do not trust totals'}</span><span className={conserved === false ? 'red' : 'muted'}>{conserved === null ? '—' : conserved ? '=' : '≠'}</span></div>
       <div className="settlement-terms"><p><b>Meter</b>{replay ? '0.012 LBT / accepted risk calculation' : terms ? `${amount(terms.rate_base_units)} base units / accepted unit` : 'UNKNOWN · no signed terms'}</p><p><b>Fee gate</b>Seller resumes within agreed deadline</p><p><b>Fee cap</b>{replay ? '0.003 / accepted unit · 3.00 LBT cap' : terms ? `${amount(terms.fee_rate_base_units)} / unit · ${amount(terms.fee_cap_base_units)} base units cap` : 'UNKNOWN'}</p></div>
       <div className="section-heading ruled"><h3>Provider collateral</h3><span className="tiny muted">Separate from buyer escrow</span></div>
@@ -196,10 +203,16 @@ export default function App() {
       <div className="chain-note">{explorerUrl ? <a href={explorerUrl} target="_blank" rel="noreferrer">Confirmed Devnet transaction ↗</a> : <><span className="eyebrow">Chain evidence</span><p>{replay ? 'Not submitted · fixture ledger only' : ledger?.tx_signature ? `${ledger.chain_status} · ${ledger.settlement_mode} · inspect signature` : 'No transaction signature reported'}</p></>}</div>
     </Panel></div>
 
-    <section className="event-panel"><header className="panel-title"><h2><span>04</span>Execution tape</h2><div className="event-tools"><span className="tiny muted">{replay ? `Fixture frame ${stage + 1} / ${fixtureStages.length}` : `${run.events.length} recent events · cursor ${run.cursor}`}</span><button className="inline-button" onClick={() => open('Event envelope & history', replay ? { provenance: 'REPLAY', frames: frames.slice(0, stage + 1), source_timestamp: fixtureTime } : run.events)}>Full evidence ↗</button></div></header>
-      <div className="event-tape" role="log" aria-label="Execution events" aria-live={playing ? 'off' : 'polite'}>{replay ? frames.slice(Math.max(0, stage - 2), stage + 1).reverse().map((frame, index) => <button className="event-row" key={frame.state} onClick={() => open('Development replay frame', { ...frame, provenance: 'REPLAY', occurred_at: fixtureTime, simulated: true })}><time>{time(fixtureTime)}</time><Source value="REPLAY" /><span className={index === 0 ? 'accent mono' : 'mono'}>{frame.event}</span><span>{frame.detail}</span><span aria-hidden="true">↗</span></button>) : run.events.length ? run.events.slice(-3).reverse().map(event => <button className="event-row" key={event.seq} onClick={() => open(`Event #${event.seq} · ${event.type}`, event)}><time>{time(event.occurred_at)}</time><Source value={event.provenance} /><span className="mono">{event.type}</span><span>#{event.seq} · {event.source}</span><span aria-hidden="true">↗</span></button>) : <Empty>{session ? 'Waiting for persisted events. Keepalive traffic does not imply execution.' : 'Connect a run to see persisted controller events.'}</Empty>}</div></section>
+    <section id="events" tabIndex={-1} className="event-panel" aria-labelledby="event-heading"><header className="panel-title"><h2 id="event-heading"><span aria-hidden="true">04</span>Execution tape</h2><div className="event-tools"><span className="tiny muted">{replay ? `Fixture frame ${stage + 1} / ${fixtureStages.length}` : `${run.events.length} recent events · cursor ${run.cursor}`}</span><button className="inline-button" onClick={() => open('Event envelope & history', replay ? { provenance: 'REPLAY', frames: frames.slice(0, stage + 1), source_timestamp: fixtureTime } : run.events)}>Full evidence ↗</button></div></header>
+      <div className="event-tape" role="region" aria-label="Recent execution events, newest first">{replay ? frames.slice(Math.max(0, stage - 2), stage + 1).reverse().map((frame, index) => <button className="event-row" key={frame.state} onClick={() => open('Development replay frame', { ...frame, provenance: 'REPLAY', occurred_at: fixtureTime, simulated: true })}><time>{time(fixtureTime)}</time><Source value="REPLAY" /><span className={index === 0 ? 'accent mono' : 'mono'}>{frame.event}</span><span>{frame.detail}</span><span aria-hidden="true">↗</span></button>) : run.events.length ? run.events.slice(-3).reverse().map(event => <button className="event-row" key={event.seq} onClick={() => open(`Event #${event.seq} · ${event.type}`, event)}><time>{time(event.occurred_at)}</time><Source value={event.provenance} /><span className="mono">{event.type}</span><span>#{event.seq} · {event.source}</span><span aria-hidden="true">↗</span></button>) : <Empty>{session ? 'Waiting for persisted events. Keepalive traffic does not imply execution.' : 'Connect a run to see persisted controller events.'}</Empty>}</div></section>
     <footer className="footer"><span>{replay ? 'DEVELOPMENT REPLAY' : 'READ-ONLY CONTROLLER VIEW'}<span className="footer-separator">/</span>CPU is CPU. No connected-provider or production claims.</span><label><input type="checkbox" checked={reduced} onChange={event => setReduced(event.target.checked)} />Reduced motion</label><span className="mono">UTC · G1 / 0.1</span></footer>
     </main>
-    {drawer && <Drawer title={drawer.title} close={() => setDrawer(null)}>{drawer.connect ? <form className="connect-form" onSubmit={connect}><p>Follow an existing run using the dedicated UI token. This controller credential can start and read runs; this terminal sends only read requests. Start incidents from the authorised controller.</p><label>Run identifier<input required name="run_id" placeholder="00000000-0000-0000-0000-000000000000" pattern="[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}" value={runId} onChange={event => setRunId(event.target.value)} autoComplete="off" /></label><label>UI session token · start/read scope<input required ref={tokenRef} type="password" name="read_token" autoComplete="off" placeholder="Runtime only · never stored" /></label><p className="form-note">Sent only to this origin’s /api gateway. Kept in memory until disconnect or reload. Never enter an admin, worker or signing credential.</p><button className="primary" type="submit">Follow run <span>↗</span></button>{session && <button type="button" onClick={() => { disconnect(); setDrawer(null); }}>Disconnect & forget token</button>}</form> : <><p className="inspector-note">{replay ? 'REPLAY · presentation fixture, not signed evidence.' : 'Raw fields from the controller. The browser does not independently verify signatures.'} Amounts are integer base units. No private keys are present.</p><Json value={drawer.data} /></>}</Drawer>}
+    {drawer && <Drawer title={drawer.title} connection={!!drawer.connect} close={() => setDrawer(null)}>{drawer.connect ? <form className="connect-form" onSubmit={connect}>
+      <p id="drawer-description">Follow an existing run using the dedicated UI token. This controller credential can start and read runs; this terminal sends only read requests. Start incidents from the authorised controller.</p>
+      <label>Run identifier<input required name="run_id" placeholder="00000000-0000-0000-0000-000000000000" pattern="[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}" value={runId} onChange={event => setRunId(event.target.value)} autoComplete="off" spellCheck={false} /></label>
+      <label>UI session token · start/read scope<input required ref={tokenRef} type="password" name="read_token" aria-describedby="token-policy" autoComplete="off" placeholder="Runtime only · never stored" /></label>
+      <p id="token-policy" className="form-note">Sent only to this origin’s /api gateway. Kept in memory until disconnect or reload. Never enter an admin, worker or signing credential.</p>
+      <button className="primary" type="submit">Follow run <span aria-hidden="true">↗</span></button>{session && <button type="button" onClick={() => { disconnect(); setDrawer(null); }}>Disconnect & forget token</button>}
+    </form> : <><p id="drawer-description" className="inspector-note">{replay ? 'REPLAY · presentation fixture, not signed evidence.' : 'Raw fields from the controller. The browser does not independently verify signatures.'} Amounts are integer base units. No private keys are present.</p><Json value={drawer.data} /></>}</Drawer>}
   </div>;
 }
