@@ -12,12 +12,13 @@ import os
 import sys
 import time
 import uuid
+from pathlib import Path
 
-from . import acks, checkpoint, risk, telemetry, training
+from . import acks, checkpoint, commands, risk, telemetry, training
 from .fence import Fenced, FileFence, Lease, LeaseUnverified, StaticFence
 from .identity import load_or_create
 
-EXIT_FENCED, EXIT_UNVERIFIED, EXIT_CORRUPT = 3, 4, 5
+EXIT_FENCED, EXIT_UNVERIFIED, EXIT_CORRUPT, EXIT_COMMAND_REJECTED = 3, 4, 5, 6
 
 
 def _emit(doc: dict) -> None:
@@ -80,47 +81,159 @@ def cmd_train(args) -> int:
     started_at = time.time()
     base = {"command": "train", "pid": os.getpid(), "worker_id": ident.public_hex, "fence": fence_kind}
     resume_ack: list[dict] = []
+    late: list[str] = []
     signs_acks = bool(terms) and not args.no_lease
 
-    def ack(kind: str, command_id: str, subject: str) -> dict:
-        return acks.build(
+    # A command is acted on and acknowledged only after it verifies against the terms' controller key.
+    # A command whose ack is already stored is a redelivery: the stored ack is re-emitted, never re-signed.
+    verified: dict[str, dict] = {}
+    redelivered: dict[str, dict] = {}
+    given = {"checkpoint": args.checkpoint_command, "stop": args.stop_command, "resume": args.resume_command}
+    try:
+        store = commands.AckStore(Path(args.dir) / "commands.seen")
+        # Verify against a scratch copy: an id is spent only when its acknowledgement is signed.
+        scratch = set(store)
+        for kind, path in given.items():
+            if not path:
+                continue
+            if not terms or args.no_lease:
+                raise commands.CommandRejected("commands need --terms and a lease")
+            doc = commands.load(path)
+            f = commands.check_binding(doc, terms=terms, slot_id=args.slot, lease_epoch=args.epoch, kind=kind)
+            stored = store.get(f["command_id"])
+            if stored is not None:
+                if f["command_id"] in (a["fields"]["command_id"] for a in redelivered.values()):
+                    raise commands.CommandRejected("command replayed")
+                try:
+                    # Re-emit only an ack this worker signed for exactly this command, terms, slot and epoch.
+                    acks.verify(
+                        stored,
+                        terms=terms,
+                        signer_hex=ident.public_hex,
+                        kind=kind,
+                        slot_id=args.slot,
+                        lease_epoch=args.epoch,
+                        command_id=f["command_id"],
+                    )
+                except acks.AckRejected as exc:
+                    if stored["fields"].get("kind") != f["kind"]:
+                        raise commands.CommandRejected("command replayed") from None
+                    raise commands.CommandRejected(f"stored ack does not answer this command: {exc}") from None
+                except (KeyError, TypeError, ValueError):
+                    raise commands.CommandRejected("stored ack is malformed") from None
+                redelivered[kind] = stored
+                if int(stored["fields"]["occurred_at"]) > int(f["respond_by"]):
+                    late.append(f["command_id"])
+                scratch.add(f["command_id"])
+                continue
+            if kind in ("checkpoint", "stop") and args.stop_at is None:
+                raise commands.CommandRejected(f"a {kind} command needs --stop-at, the chunk boundary to stop at")
+            commands.verify(doc, terms=terms, slot_id=args.slot, lease_epoch=args.epoch, seen=scratch, kind=kind)
+            verified[kind] = f
+        stopping = sorted({"checkpoint", "stop"} & redelivered.keys())
+        if stopping and "resume" in verified:
+            raise commands.CommandRejected("a resume cannot be combined with a redelivered stop")
+    except commands.CommandRejected as exc:
+        _emit({**base, "outcome": "command_rejected", "reason": exc.reason, "acks": []})
+        return EXIT_COMMAND_REJECTED
+
+    def ack(kind: str, subject: str) -> dict:
+        f = verified[kind]
+        doc = acks.build(
             ident,
             kind=kind,
             role="worker",
             terms=terms,
             slot_id=args.slot,
             lease_epoch=args.epoch,
-            command_id=command_id,
+            command_id=f["command_id"],
             subject_sha256=subject,
         )
+        store.add(f["command_id"], doc)
+        if int(doc["fields"]["occurred_at"]) > int(f["respond_by"]):
+            late.append(f["command_id"])
+        return doc
+
+    if stopping:
+        # The stop already happened. Re-emit the stored acks and sign only the ones a crash cut off,
+        # over the checkpoint it stopped at; acting again could only move the stop point.
+        subject = redelivered[stopping[0]]["fields"]["subject_sha256"]
+        if verified.keys() - {"resume"}:
+            # A new stop is true only if the worker still sits at the checkpoint the stored ack names.
+            try:
+                latest = checkpoint.latest(args.dir)
+            except checkpoint.CheckpointCorrupt:
+                latest = None
+            if latest is None or latest[1] != subject:
+                reason = "a new stop cannot be signed over a redelivered stop once training moved on"
+                _emit({**base, "outcome": "command_rejected", "reason": reason, "acks": []})
+                return EXIT_COMMAND_REJECTED
+        out = []
+        for k in ("checkpoint", "stop", "resume"):
+            if k in redelivered:
+                out.append(redelivered[k])
+            elif k in verified:
+                out.append(ack(k, subject))
+        _emit({**base, "outcome": "redelivered", "acks": out, "late_acks": late})
+        return 0
+    if "resume" in redelivered:
+        resume_ack.append(redelivered["resume"])
 
     def on_chunk(record: dict) -> None:
         # The seller has resumed once its first chunk after restoring commits, not when training finishes.
-        if signs_acks and record["restored_sha256"] and args.resume_command and not resume_ack:
-            resume_ack.append(ack("resume", args.resume_command, record["restored_sha256"]))
+        if signs_acks and record["restored_sha256"] and "resume" in verified and not resume_ack:
+            resume_ack.append(ack("resume", record["restored_sha256"]))
 
+    # Acks already signed are in every output, so a fence or lapsed lease cannot lose them.
     try:
         result = training.train(
             args.dir, args.target, fence, chunk_steps=args.chunk, stop_at_step=args.stop_at, on_chunk=on_chunk
         )
     except Fenced as exc:
-        _emit({**base, "outcome": "fenced", "reason": str(exc), "checkpoint": checkpoint.latest(args.dir)})
+        _emit(
+            {
+                **base,
+                "outcome": "fenced",
+                "reason": str(exc),
+                "checkpoint": checkpoint.latest(args.dir),
+                "acks": resume_ack,
+                "late_acks": late,
+            }
+        )
         return EXIT_FENCED
     except LeaseUnverified as exc:
-        _emit({**base, "outcome": "lease_unverified", "reason": str(exc), "checkpoint": checkpoint.latest(args.dir)})
+        _emit(
+            {
+                **base,
+                "outcome": "lease_unverified",
+                "reason": str(exc),
+                "checkpoint": checkpoint.latest(args.dir),
+                "acks": resume_ack,
+                "late_acks": late,
+            }
+        )
         return EXIT_UNVERIFIED
     except checkpoint.CheckpointCorrupt as exc:
-        _emit({**base, "outcome": "checkpoint_corrupt", "reason": str(exc)})
+        _emit({**base, "outcome": "checkpoint_corrupt", "reason": str(exc), "acks": resume_ack, "late_acks": late})
         return EXIT_CORRUPT
     signed = []
     if signs_acks:
         if result["stopped_by_command"]:
-            if args.checkpoint_command:
-                signed.append(ack("checkpoint", args.checkpoint_command, result["checkpoint_sha256"]))
-            if args.stop_command:
-                signed.append(ack("stop", args.stop_command, result["checkpoint_sha256"]))
+            for kind in ("checkpoint", "stop"):
+                if kind in verified:
+                    signed.append(ack(kind, result["checkpoint_sha256"]))
         signed.extend(resume_ack)
-    _emit({**base, "outcome": "ok", "started_at": started_at, "ended_at": time.time(), **result, "acks": signed})
+    _emit(
+        {
+            **base,
+            "outcome": "ok",
+            "started_at": started_at,
+            "ended_at": time.time(),
+            **result,
+            "acks": signed,
+            "late_acks": late,
+        }
+    )
     return 0
 
 
@@ -188,9 +301,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--stop-at", type=int)
     p.add_argument("--chunk", type=int, default=10)
     p.add_argument("--terms", help="terms JSON (wire fields); required for signed acks")
-    p.add_argument("--checkpoint-command")
-    p.add_argument("--stop-command")
-    p.add_argument("--resume-command")
+    for kind in ("checkpoint", "stop", "resume"):
+        p.add_argument(f"--{kind}-command", help=f"controller-signed {kind} command JSON file")
     p.set_defaults(fn=cmd_train)
 
     p = sub.add_parser("risk", help="integer risk rows with fenced chunks")
