@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { collateralView, executionEvidence, receiptEpochs } from '../src/evidence.ts';
+import { collateralView, executionEvidence, negotiationEvidence, receiptEpochs } from '../src/evidence.ts';
 import { fixtureCollateral, fixtureLedger } from '../src/fixtures.ts';
 import type { RunEvent, Snapshot } from '../src/contracts.ts';
 
@@ -54,15 +54,34 @@ test('execution progress comes only from bounded, agreement-bound verifier evide
 
 test('checkpoint and restore inspection requires a measured worker acknowledgement for this agreement', () => {
   const checkpoint = { ...event(6, 'checkpoint.verified', { ack: { agreement_id: 'agreement', terms_hash: 'hash', subject_sha256: 'a'.repeat(64) } }), source: 'worker' as const, provenance: 'MEASURED' as const };
-  const restored = { ...checkpoint, seq: 10, type: 'seller.resumed' };
+  const restored = { ...checkpoint, seq: 10, type: 'workload.resumed' };
   assert.equal(executionEvidence(snapshot, [checkpoint]).checkpoint?.digest, 'a'.repeat(64));
-  assert.equal(executionEvidence(snapshot, [checkpoint, restored]).checkpoint?.event.type, 'seller.resumed');
+  assert.equal(executionEvidence(snapshot, [checkpoint, restored]).checkpoint?.event.type, 'workload.resumed');
   for (const unsafe of [
     { ...checkpoint, run_id: 'foreign' }, { ...checkpoint, provenance: 'CONFIGURED' as const },
     { ...checkpoint, source: 'control' as const }, { ...checkpoint, seq: 13 },
     { ...checkpoint, payload: { ack: { agreement_id: 'foreign', terms_hash: 'hash', subject_sha256: 'a'.repeat(64) } } },
     { ...checkpoint, payload: { ack: { agreement_id: 'agreement', terms_hash: 'hash', subject_sha256: 'invalid' } } },
   ]) assert.equal(executionEvidence(snapshot, [unsafe]).checkpoint, null);
+});
+
+test('negotiation output stays bound to this run and terms, labels fallback, and rejects unsafe economics', () => {
+  const run = { ...snapshot, agreement: { ...snapshot.agreement!, terms: { ...snapshot.agreement!.terms, seller_comp_base_units: '15000000' } } } as Snapshot;
+  const market = { negotiation_mode: 'LIVE / featherless (configured model)', negotiation_live: true,
+    cash_base_units: '30000000', economic_base_units: '38000000', seller_net_base_units: '13000000', seller_comp_base_units: '15000000' };
+  const quote = event(2, 'offer.quoted', { agreement_id: 'agreement', terms_hash: 'hash', market });
+  assert.equal(negotiationEvidence(run, [quote])?.live, true);
+  assert.equal(negotiationEvidence(run, [quote])?.cash, '30000000');
+  assert.equal(negotiationEvidence(run, [quote])?.sellerCompensation, '15000000');
+  const changed = (patch: Record<string, unknown>) => ({ ...quote, payload: { ...quote.payload, market: { ...market, ...patch } } });
+  const fallback = negotiationEvidence(run, [changed({ negotiation_mode: 'NOT LIVE / deterministic fallback (timeout)', negotiation_live: false })]);
+  assert.equal(fallback?.live, false);
+  assert.equal(fallback?.fallback, true);
+  assert.equal(negotiationEvidence(run, [changed({ negotiation_live: false })])?.mode, null);
+  assert.equal(negotiationEvidence(run, [changed({ cash_base_units: '0.03', economic_base_units: '18446744073709551616', seller_comp_base_units: '1' })])?.cash, null);
+  assert.equal(negotiationEvidence(run, [changed({ seller_comp_base_units: '1' })])?.sellerCompensation, null);
+  for (const unsafe of [{ ...quote, run_id: 'foreign' }, { ...quote, seq: 13 }, { ...quote, provenance: 'REPLAY' as const },
+    { ...quote, payload: { ...quote.payload, terms_hash: 'foreign' } }]) assert.equal(negotiationEvidence(run, [unsafe]), null);
 });
 
 test('epoch display never invents a buyer lease or accepts unsafe and cross-agreement fields', () => {
