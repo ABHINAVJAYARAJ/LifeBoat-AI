@@ -191,23 +191,12 @@ class Market:
         seller_policy: Policy,
         current_offer_id: UUID,
         future_offer_id: UUID,
-        now: datetime | Callable[[], datetime],
-        bind: bool = False,
+        now: datetime,
     ) -> None:
-        """Validate a proposal; binding requires a clock read inside the write transaction."""
-        if bind and not callable(now):
-            raise MarketError("binding requires a trusted clock")
-        key = str(agreement.agreement_id)
-        request = self._reservation_request(
-            agreement, buyer, seller, mandate, seller_policy, current_offer_id, future_offer_id
-        )
-        with self._write() if bind else closing(self._connect()) as db:
-            if not bind:
-                db.execute("BEGIN")
-            if db.execute("SELECT 1 FROM market_reservations WHERE agreement = ?", (key,)).fetchone():
-                raise MarketError("agreement id already used or released")
-            self._check_binding(db, key, request)
-            self._validate_flex(
+        """Check eligibility without binding a tier or reserving capacity."""
+        with closing(self._connect()) as db:
+            db.execute("BEGIN")
+            self._validate_unreserved_flex(
                 db,
                 agreement,
                 buyer,
@@ -216,14 +205,70 @@ class Market:
                 seller_policy,
                 current_offer_id,
                 future_offer_id,
-                utc(now()) if callable(now) else now,
+                now,
             )
-            if bind:
-                db.execute(
-                    "INSERT INTO market_negotiations (agreement, request) VALUES (?, ?) "
-                    "ON CONFLICT(agreement) DO NOTHING",
-                    (key, request),
-                )
+
+    def _bind_negotiated_flex(
+        self,
+        agreement: Agreement,
+        *,
+        buyer: Workload,
+        seller: Workload,
+        mandate: Policy,
+        seller_policy: Policy,
+        current_offer_id: UUID,
+        future_offer_id: UUID,
+        clock: Callable[[], datetime],
+    ) -> None:
+        key = str(agreement.agreement_id)
+        with self._write() as db:
+            request = self._validate_unreserved_flex(
+                db,
+                agreement,
+                buyer,
+                seller,
+                mandate,
+                seller_policy,
+                current_offer_id,
+                future_offer_id,
+                utc(clock()),
+            )
+            db.execute(
+                "INSERT INTO market_negotiations (agreement, request) VALUES (?, ?) ON CONFLICT(agreement) DO NOTHING",
+                (key, request),
+            )
+
+    def _validate_unreserved_flex(
+        self,
+        db: sqlite3.Connection,
+        agreement: Agreement,
+        buyer: Workload,
+        seller: Workload,
+        mandate: Policy,
+        seller_policy: Policy,
+        current_offer_id: UUID,
+        future_offer_id: UUID,
+        now: datetime,
+    ) -> str:
+        key = str(agreement.agreement_id)
+        if db.execute("SELECT 1 FROM market_reservations WHERE agreement = ?", (key,)).fetchone():
+            raise MarketError("agreement id already used or released")
+        request = self._reservation_request(
+            agreement, buyer, seller, mandate, seller_policy, current_offer_id, future_offer_id
+        )
+        self._check_binding(db, key, request)
+        self._validate_flex(
+            db,
+            agreement,
+            buyer,
+            seller,
+            mandate,
+            seller_policy,
+            current_offer_id,
+            future_offer_id,
+            now,
+        )
+        return request
 
     def reserve_flex(
         self,

@@ -552,6 +552,17 @@ def test_negotiated_package_binding_survives_restart_and_blocks_other_tiers(book
     assert restarted.reserve_flex(selected, **reserve_args) is False
 
 
+def test_public_flex_validation_cannot_bind_an_agreement(book):
+    market, tiers, args, _ = negotiation_tiers(book)
+    target = tiers[-1]
+    params = dict(args, mandate=target.buyer_mandate, seller_policy=target.seller_policy, now=NOW)
+    market.validate_flex(target.agreement, **params)
+    with pytest.raises(TypeError, match="unexpected keyword argument 'bind'"):
+        market.validate_flex(target.agreement, **params, bind=True)
+    with closing(market._connect()) as db:
+        assert db.execute("SELECT 1 FROM market_negotiations").fetchone() is None
+
+
 def test_valid_packages_with_same_terms_are_chosen_independently_of_input_order(book):
     market, tiers, args, _ = negotiation_tiers(book)
     _, current, future, path, config = book
@@ -572,6 +583,26 @@ def test_buyer_fallback_does_not_echo_unapproved_counter():
     counter = approved._replace(seller_compensation=15_000_000)
     with pytest.raises(MarketError, match="unapproved counter"):
         DeterministicFallback().propose(Round("buyer_reply", (approved,), counter))
+
+
+@pytest.mark.parametrize(
+    ("counter_tier", "reservation_price", "agreed"),
+    [(-1, None, False), (-1, 20_000_000, True), (-1, 19_999_999, False), (1, 14_999_999, False), (0, 9_999_999, False)],
+)
+def test_negotiated_counter_respects_buyer_fallback_reservation_price(book, counter_tier, reservation_price, agreed):
+    market, tiers, args, _ = negotiation_tiers(book)
+
+    class SellerCounter:
+        def propose(self, round_):
+            return round_.choices[counter_tier]
+
+    buyer = None if reservation_price is None else DeterministicFallback(reservation_price_base_units=reservation_price)
+    result = negotiate(market, tiers, **args, clock=lambda: NOW, buyer_agent=buyer, seller_agent=SellerCounter())
+    assert (result.proposal is not None) is agreed
+    if agreed:
+        assert result.proposal.seller_compensation == 20_000_000
+    with closing(market._connect()) as db:
+        assert (db.execute("SELECT 1 FROM market_negotiations").fetchone() is not None) is agreed
 
 
 @pytest.mark.parametrize("source", ["clock", "validator", "buyer"])

@@ -3,7 +3,8 @@ import type { FormEvent, ReactNode } from 'react';
 import type { Offer, Provenance } from './contracts.ts';
 import { Drawer } from './Drawer.tsx';
 import { balance, explorer, money } from './finance.ts';
-import { fixtureLedger, fixtureStages, fixtureTime } from './fixtures.ts';
+import { disputedFixture, fixtureBondTerms, fixtureCollateral, fixtureLedger, fixtureStages, fixtureTime } from './fixtures.ts';
+import { collateralView, receiptEpochs } from './evidence.ts';
 import { metricSamples, short, stale, time } from './model.ts';
 import { emptyRun, followRun } from './stream.ts';
 import type { Connection } from './stream.ts';
@@ -30,6 +31,7 @@ export default function App() {
   const [stage, setStage] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [bond, setBond] = useState(false);
+  const [outcome, setOutcome] = useState('complete');
   const [reduced, setReduced] = useState(() => matchMedia('(prefers-reduced-motion: reduce)').matches);
   const [run, setRun] = useState(emptyRun);
   const [connection, setConnection] = useState<Connection>('closed');
@@ -45,8 +47,9 @@ export default function App() {
   const [retry, setRetry] = useState(0);
   const snapshot = mode === 'live' ? run.snapshot : null;
   const replay = mode === 'replay';
-  const fixture = fixtureStages[stage];
-  const ledger = replay ? fixtureLedger(stage) : snapshot?.ledger ?? null;
+  const frames = fixtureStages.map((frame, index) => index === 7 && outcome === 'disputed' ? disputedFixture : frame);
+  const fixture = frames[stage];
+  const ledger = replay ? fixtureLedger(stage, outcome === 'disputed' && stage === 7) : snapshot?.ledger ?? null;
   const terms = snapshot?.agreement?.terms;
   const state = replay ? fixture.state : snapshot?.state;
   const terminal = state === 'CLOSED' || state === 'REJECTED';
@@ -61,6 +64,11 @@ export default function App() {
     ledger.fee_payable_base_units, ledger.refund_base_units, ledger.remaining_locked_base_units] : [];
   const escrow = ledger?.escrow_base_units ?? terms?.escrow_base_units ?? (replay ? '50000000' : null);
   const conserved = ledger ? balance(ledger) : null;
+  const collateral = replay ? fixtureCollateral(bond) : snapshot?.collateral ?? null;
+  const collateralState = collateralView(collateral, state === 'DISPUTED');
+  const epochEvidence = receiptEpochs(snapshot, run.events);
+  const epochs = replay ? { seller: 1, buyer: stage >= 4 ? 2 : null, accepted: stage >= 5 ? 2 : null, matches: null } : epochEvidence;
+  const epochLabel = (value: number | null) => value === null ? '—' : String(value);
   const open = (title: string, data: unknown) => setDrawer({ title, data });
 
   useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 1_000); return () => clearInterval(timer); }, []);
@@ -113,7 +121,7 @@ export default function App() {
 
     <div className={`truth-strip ${!replay && error ? 'warning-strip' : ''}`} role="status">
       <div><Source value={replay ? 'REPLAY' : error || snapshot?.error ? 'UNKNOWN' : 'MEASURED'} /><span>{replay ? 'Presentation fixtures only. No workers, verifier, provider or blockchain connected.' : error || snapshot?.error || 'Authenticated observer. UI credential permits start/read; this terminal only reads.'}</span></div>
-      {replay ? <label className="bond-toggle"><input type="checkbox" checked={bond} onChange={event => setBond(event.target.checked)} />Illustrate funded bond</label> :
+      {replay ? <div className="replay-options"><label className="sr-only" htmlFor="replay-outcome">Replay outcome</label><select id="replay-outcome" value={outcome} onChange={event => { setOutcome(event.target.value); setStage(0); setPlaying(false); }}><option value="complete">Completion scenario</option><option value="disputed">Disputed scenario</option></select><label className="bond-toggle"><input type="checkbox" checked={bond} onChange={event => setBond(event.target.checked)} />Illustrate funded bond</label></div> :
         <span className="mono">{lastRefresh ? `Snapshot ${Math.floor((now - lastRefresh) / 1_000)}s ago · seq ${snapshot?.latest_seq}` : 'Waiting for snapshot'}{connection === 'stale' || connection === 'error' ? <button onClick={() => setRetry(++retryRef.current)}>Retry</button> : null}</span>}
     </div>
 
@@ -166,7 +174,11 @@ export default function App() {
       <div className="handover-note"><span aria-hidden="true">↳</span>{replay ? 'REPLAY · illustrative ownership, not a physical transfer' : 'Owners shown only from snapshot offers; missing owners remain unknown.'}</div>
       <div className="section-heading ruled"><h3>Execution evidence</h3><button className="inline-button" onClick={() => open('Raw snapshot & metric provenance', replay ? { provenance: 'REPLAY', measured_execution: false, note: 'Presentation fixture; no execution timings or signatures are fabricated.' } : snapshot)}>Inspect ↗</button></div>
       <div className="telemetry">{metrics.length ? metrics.slice(0, 3).map((metric, index) => <button key={index} onClick={() => open(metric.name, metric)}><span className="eyebrow">{metric.name}</span><b>{metric.value.toLocaleString()} <small>{metric.unit}</small></b><small>{metric.provenance} · {time(metric.occurred_at)} UTC{stale(metric.occurred_at, now) ? ' · stale' : ''}</small></button>) : ['p95 latency', 'Throughput', 'Queue depth'].map(name => <div key={name}><span className="eyebrow">{name}</span><b>—</b><small>UNKNOWN · no measured sample</small></div>)}</div>
-      <div className="checkpoint-strip"><span className={`checkpoint-mark ${replay && stage >= 3 ? 'accent' : ''}`}>⌁</span><div><b>{replay ? stage >= 3 ? 'Fixture checkpoint retained' : 'Checkpoint before interruption' : snapshot?.interrupted ? 'Controller reports seller interrupted' : 'No seller interruption reported'}</b><small>{replay ? 'State + optimiser + RNG + cursor commitments are required in live execution.' : snapshot?.resumed ? 'Controller reports seller resumed. Inspect the underlying evidence.' : 'Seller compensation stays owed after verified interruption, even if handover fails.'}</small></div></div>
+      <button className={`epoch-strip ${epochs.matches === false ? 'epoch-mismatch' : ''}`} onClick={() => open('Receipt epoch handover', replay ? { provenance: 'REPLAY', ...epochs, signature_verified: false } : { ...epochEvidence, retained_events: run.events.length, note: 'Controller evidence only. Not an independent signature or physical-isolation verification. Missing history stays unknown.' })}>
+        <span className="eyebrow">Receipt epoch handover <span aria-hidden="true">↗</span></span>
+        <span className="epoch-values"><span>Seller <b>{epochLabel(epochs.seller)}</b></span><span aria-hidden="true">→</span><span>Buyer <b>{epochLabel(epochs.buyer)}</b></span><span>Receipt <b>{epochLabel(epochs.accepted)}</b></span></span>
+        <small>{replay ? 'REPLAY · illustrative fencing, not signed evidence' : epochs.matches === false ? 'Receipt / lease mismatch · inspect evidence' : epochEvidence.rejectionIsLatest ? 'Rejected receipt recorded · inspect reason' : epochs.buyer !== null ? 'Last observed epochs · inspect controller evidence' : 'UNKNOWN · awaiting lease and receipt evidence'}</small>
+      </button>
     </Panel>
 
     <Panel number="03" title="Metered settlement" extra={<Source value={ledger?.provenance ?? source} />}>
@@ -176,13 +188,16 @@ export default function App() {
       <div className="ledger-check"><span>{conserved === null ? 'Awaiting ledger' : conserved ? 'Allocation conserves escrow' : 'Ledger mismatch · do not trust totals'}</span><span className={conserved === false ? 'red' : 'muted'}>{conserved === null ? '—' : conserved ? '=' : '≠'}</span></div>
       <div className="settlement-terms"><p><b>Meter</b>{replay ? '0.012 LBT / accepted risk calculation' : terms ? `${amount(terms.rate_base_units)} base units / accepted unit` : 'UNKNOWN · no signed terms'}</p><p><b>Fee gate</b>Seller resumes within agreed deadline</p><p><b>Fee cap</b>{replay ? '0.003 / accepted unit · 3.00 LBT cap' : terms ? `${amount(terms.fee_rate_base_units)} / unit · ${amount(terms.fee_cap_base_units)} base units cap` : 'UNKNOWN'}</p></div>
       <div className="section-heading ruled"><h3>Provider collateral</h3><span className="tiny muted">Separate from buyer escrow</span></div>
-      <div className="collateral"><strong>{replay ? bond ? '25.00' : '0.00' : amount(snapshot?.collateral?.bond_base_units)}<span> {unit}</span></strong><small>{replay ? bond ? 'REPLAY · illustrative funded bond' : 'REPLAY · agreement without funded collateral' : snapshot?.collateral ? `${snapshot.collateral.provenance} · ${snapshot.collateral.settlement_mode}` : 'UNKNOWN · no collateral ledger'}</small></div>
-      <button className="evidence-link" onClick={() => open('Terms, consents & separate ledgers', replay ? { provenance: 'REPLAY', signed: false, ledger, collateral: bond ? { illustrative_bond: '25000000', buyer_cap: '20000000', seller_cap: '5000000', late_resume_rate: '1000000 per started minute', premium: '0' } : null } : { agreement: snapshot?.agreement, ledger, collateral: snapshot?.collateral })}>Inspect agreement & ledger <span>↗</span></button>
+      <div className="collateral"><div className="collateral-head"><strong>{amount(collateral?.bond_base_units)}<span> {unit}</span></strong><span className={collateralState.status === 'Ledger mismatch' ? 'red' : 'amber'}>{collateralState.status}</span></div>
+        <div className="bond-balances"><span>Held <b>{amount(collateral?.remaining_locked_base_units)}</b></span><span>Returned <b>{amount(collateral?.returned_base_units)}</b></span></div>
+        <small>{state === 'DISPUTED' ? 'Dispute is not a fault verdict. No automatic bond release.' : collateralState.held && BigInt(collateralState.held) > 0n ? 'Bond remains locked, even if the run is closed.' : collateral ? 'Claims and allocation are separate from buyer escrow.' : 'UNKNOWN · no collateral ledger'}</small>
+      </div>
+      <button className="evidence-link" onClick={() => open('Terms, consents & separate ledgers', { provenance: replay ? 'REPLAY' : collateral?.provenance ?? 'UNKNOWN', agreement: snapshot?.agreement, ledger, collateral, replay_bond_terms: replay && bond ? fixtureBondTerms : null, collateral_conserves_bond: collateralState.conserved, bond_state: collateralState.status })}>Inspect agreement & ledgers <span>↗</span></button>
       <div className="chain-note">{explorerUrl ? <a href={explorerUrl} target="_blank" rel="noreferrer">Confirmed Devnet transaction ↗</a> : <><span className="eyebrow">Chain evidence</span><p>{replay ? 'Not submitted · fixture ledger only' : ledger?.tx_signature ? `${ledger.chain_status} · ${ledger.settlement_mode} · inspect signature` : 'No transaction signature reported'}</p></>}</div>
     </Panel></div>
 
-    <section className="event-panel"><header className="panel-title"><h2><span>04</span>Execution tape</h2><div className="event-tools"><span className="tiny muted">{replay ? `Fixture frame ${stage + 1} / ${fixtureStages.length}` : `${run.events.length} recent events · cursor ${run.cursor}`}</span><button className="inline-button" onClick={() => open('Event envelope & history', replay ? { provenance: 'REPLAY', frames: fixtureStages.slice(0, stage + 1), source_timestamp: fixtureTime } : run.events)}>Full evidence ↗</button></div></header>
-      <div className="event-tape" role="log" aria-label="Execution events" aria-live={playing ? 'off' : 'polite'}>{replay ? fixtureStages.slice(Math.max(0, stage - 2), stage + 1).reverse().map((frame, index) => <button className="event-row" key={frame.state} onClick={() => open('Development replay frame', { ...frame, provenance: 'REPLAY', occurred_at: fixtureTime, simulated: true })}><time>{time(fixtureTime)}</time><Source value="REPLAY" /><span className={index === 0 ? 'accent mono' : 'mono'}>{frame.event}</span><span>{frame.detail}</span><span aria-hidden="true">↗</span></button>) : run.events.length ? run.events.slice(-3).reverse().map(event => <button className="event-row" key={event.seq} onClick={() => open(`Event #${event.seq} · ${event.type}`, event)}><time>{time(event.occurred_at)}</time><Source value={event.provenance} /><span className="mono">{event.type}</span><span>#{event.seq} · {event.source}</span><span aria-hidden="true">↗</span></button>) : <Empty>{session ? 'Waiting for persisted events. Keepalive traffic does not imply execution.' : 'Connect a run to see persisted controller events.'}</Empty>}</div></section>
+    <section className="event-panel"><header className="panel-title"><h2><span>04</span>Execution tape</h2><div className="event-tools"><span className="tiny muted">{replay ? `Fixture frame ${stage + 1} / ${fixtureStages.length}` : `${run.events.length} recent events · cursor ${run.cursor}`}</span><button className="inline-button" onClick={() => open('Event envelope & history', replay ? { provenance: 'REPLAY', frames: frames.slice(0, stage + 1), source_timestamp: fixtureTime } : run.events)}>Full evidence ↗</button></div></header>
+      <div className="event-tape" role="log" aria-label="Execution events" aria-live={playing ? 'off' : 'polite'}>{replay ? frames.slice(Math.max(0, stage - 2), stage + 1).reverse().map((frame, index) => <button className="event-row" key={frame.state} onClick={() => open('Development replay frame', { ...frame, provenance: 'REPLAY', occurred_at: fixtureTime, simulated: true })}><time>{time(fixtureTime)}</time><Source value="REPLAY" /><span className={index === 0 ? 'accent mono' : 'mono'}>{frame.event}</span><span>{frame.detail}</span><span aria-hidden="true">↗</span></button>) : run.events.length ? run.events.slice(-3).reverse().map(event => <button className="event-row" key={event.seq} onClick={() => open(`Event #${event.seq} · ${event.type}`, event)}><time>{time(event.occurred_at)}</time><Source value={event.provenance} /><span className="mono">{event.type}</span><span>#{event.seq} · {event.source}</span><span aria-hidden="true">↗</span></button>) : <Empty>{session ? 'Waiting for persisted events. Keepalive traffic does not imply execution.' : 'Connect a run to see persisted controller events.'}</Empty>}</div></section>
     <footer className="footer"><span>{replay ? 'DEVELOPMENT REPLAY' : 'READ-ONLY CONTROLLER VIEW'}<span className="footer-separator">/</span>CPU is CPU. No connected-provider or production claims.</span><label><input type="checkbox" checked={reduced} onChange={event => setReduced(event.target.checked)} />Reduced motion</label><span className="mono">UTC · G1 / 0.1</span></footer>
     </main>
     {drawer && <Drawer title={drawer.title} close={() => setDrawer(null)}>{drawer.connect ? <form className="connect-form" onSubmit={connect}><p>Follow an existing run using the dedicated UI token. This controller credential can start and read runs; this terminal sends only read requests. Start incidents from the authorised controller.</p><label>Run identifier<input required name="run_id" placeholder="00000000-0000-0000-0000-000000000000" pattern="[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}" value={runId} onChange={event => setRunId(event.target.value)} autoComplete="off" /></label><label>UI session token · start/read scope<input required ref={tokenRef} type="password" name="read_token" autoComplete="off" placeholder="Runtime only · never stored" /></label><p className="form-note">Sent only to this origin’s /api gateway. Kept in memory until disconnect or reload. Never enter an admin, worker or signing credential.</p><button className="primary" type="submit">Follow run <span>↗</span></button>{session && <button type="button" onClick={() => { disconnect(); setDrawer(null); }}>Disconnect & forget token</button>}</form> : <><p className="inspector-note">{replay ? 'REPLAY · presentation fixture, not signed evidence.' : 'Raw fields from the controller. The browser does not independently verify signatures.'} Amounts are integer base units. No private keys are present.</p><Json value={drawer.data} /></>}</Drawer>}
