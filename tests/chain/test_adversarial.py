@@ -831,6 +831,9 @@ def test_only_the_controller_can_open_and_it_names_who_gets_the_job_rent(world):
     assert world.rejected(Instruction(unsigned.program_id, unsigned.data, accounts), payer=stranger)
     assert world.rpc.account_data(deal.address) is None
 
+    # The programme's own accounts cannot be the recipient: the rent would be stuck there.
+    for own in (ix.jobs_address(deal.address), deal.address, ix.vault_address(deal.address)):
+        assert "WrongRecipient" in world.rejected(deal.open_ix(rent_recipient=own))
     # The controller-signed open names the relayer; the opener is another wallet.
     world.send(deal.open_ix(rent_recipient=relayer.pubkey()))
     world.send(deal.parties_ixs())
