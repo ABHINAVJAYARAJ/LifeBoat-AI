@@ -27,6 +27,8 @@ from lifeboat_schema import wire
 
 CLOCK_MARGIN_SECS = 30
 PARTY_NAMES = ("buyer", "provider", "seller", "fee")
+MAINNET_GENESIS_HASH = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d"
+DEVNET_GENESIS_HASH = "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG"
 MODE_TO_SETTLEMENT = {
     "offline": None,
     "simulated": None,
@@ -169,6 +171,8 @@ def adapter_from_env(db_path: str | Path) -> EscrowChainAdapter | None:
             rpc_url = "http://127.0.0.1:8899"
         else:
             raise RuntimeError("LIFEBOAT_RPC_URL must be set when LIFEBOAT_CHAIN_MODE=devnet")
+    if "mainnet" in rpc_url.lower():
+        raise RuntimeError(f"refusing to connect escrow adapter to a mainnet RPC URL ({rpc_url!r})")
 
     payer_path = os.environ.get("LIFEBOAT_PAYER_KEYPAIR")
     if not payer_path:
@@ -235,9 +239,21 @@ class EscrowChainAdapter:
         self._controller_keypair = Keypair.from_seed(config.controller.private_bytes_raw())
         self.mint = config.mint
         self.tokens: dict[str, Any] = dict(config.tokens) if config.tokens else {}
+        self._cluster_verified = False
 
     def close(self) -> None:
         return None
+
+    def _verify_cluster(self) -> None:
+        """Refuse Solana mainnet-beta in all modes and require Devnet genesis hash in devnet mode."""
+        if self._cluster_verified:
+            return
+        genesis = self.rpc.call("getGenesisHash")
+        if genesis == MAINNET_GENESIS_HASH:
+            raise ChainError("refusing to submit escrow transactions to Solana mainnet-beta")
+        if self.settlement_mode == "devnet" and genesis != DEVNET_GENESIS_HASH:
+            raise ChainError(f"LIFEBOAT_CHAIN_MODE=devnet requires Solana devnet genesis hash, got {genesis!r}")
+        self._cluster_verified = True
 
     @contextmanager
     def _client(self):
@@ -245,6 +261,7 @@ class EscrowChainAdapter:
         from lifeboat_chain import EscrowClient
 
         with self._lock:
+            self._verify_cluster()
             if self._injected_client is not None:
                 yield self._injected_client
                 return
