@@ -1,0 +1,11 @@
+[package]
+name = "lifeboat-assurance-oracle"
+version = "0.1.0"
+edition = "2021"
+description = "Assurance-owned differential oracle over the Rust reference (lifeboat-wire)"
+publish = false
+
+[dependencies]
+lifeboat-wire = { path = "../../../packages/schema/rust" }
+serde_json = "1"
+hex = "0.4"
