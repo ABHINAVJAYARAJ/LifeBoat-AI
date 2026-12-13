@@ -156,7 +156,10 @@ export async function followRun(options: {
             break;
           }
           state = receiveEvent(state, event);
-          await reconcile();
+          // The initial/reconnect snapshot already covers persisted backfill.
+          // Only newer events need another canonical read; payloads never patch state.
+          if (state.snapshot!.latest_seq < event.seq) await reconcile();
+          else onData(state);
           if (state.snapshot!.latest_seq < event.seq) throw new Error('Snapshot has not caught up to the event stream.');
           onConnection('following');
         }

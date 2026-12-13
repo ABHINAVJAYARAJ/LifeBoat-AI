@@ -92,3 +92,20 @@ test('switching runs cannot carry prior-run snapshots or cursors', async () => {
     }) as typeof fetch });
   assert.equal(cursor, '0'); assert.equal(displayed?.snapshot?.run_id, other); assert.deepEqual(displayed?.events, []);
 });
+
+test('snapshot-covered backfill avoids request amplification; a newer event still reconciles canonically', async () => {
+  let reads = 0; let streamReads = 0; let observed = emptyRun();
+  await followRun({ runId: id, token: token(), signal: new AbortController().signal,
+    onData: state => { observed = state; assert.ok(state.snapshot!.latest_seq >= state.cursor); }, onConnection: () => {},
+    fetcher: (async (url: string | URL | Request) => {
+      if (String(url).endsWith('/events')) {
+        streamReads++;
+        return new Response(Array.from({ length: 266 }, (_, index) => frame(index + 1)).join(''), { headers: { 'Content-Type': 'text/event-stream' } });
+      }
+      const latest = reads++ ? { ...snapshot(266), state: 'CLOSED' as const } : { ...snapshot(265), state: 'BUYER_RUNNING' as const };
+      return Response.json(latest);
+    }) as typeof fetch });
+  assert.equal(reads, 2); assert.equal(streamReads, 1);
+  assert.equal(observed.cursor, 266); assert.equal(observed.snapshot?.state, 'CLOSED');
+  assert.equal(observed.events.length, 200); assert.equal(observed.events[0].seq, 67);
+});
