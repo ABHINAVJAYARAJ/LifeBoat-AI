@@ -45,7 +45,7 @@ pub mod lifeboat_escrow {
     }
 
     /// Create the agreement and its empty vault from the canonical terms bytes.
-    pub fn open(ctx: Context<Open>, terms: Vec<u8>, parties: Parties) -> Result<()> {
+    pub fn open(ctx: Context<Open>, terms: Vec<u8>) -> Result<()> {
         let t = wire::parse_terms(&terms).ok_or(EscrowError::MalformedTerms)?;
         require!(
             t.network_id == NETWORK_ID
@@ -63,6 +63,7 @@ pub mod lifeboat_escrow {
         };
         require!(
             economics.validate().is_some()
+                && t.max_units <= MAX_LEDGER_JOBS
                 && t.bond <= settlement::MAX_AMOUNT
                 && (t.bond == 0
                     || t.buyer_claim_cap
@@ -95,13 +96,9 @@ pub mod lifeboat_escrow {
         a.current_slot_epoch = t.current_slot_epoch;
         a.future_slot_id = t.future_slot_id;
         a.future_slot_epoch = t.future_slot_epoch;
-        a.buyer_wallet = ctx.accounts.buyer.key();
-        a.seller_wallet = parties.seller_wallet;
-        a.provider_wallet = parties.provider_wallet;
         a.fee_wallet = ctx.accounts.config.fee_wallet;
-        a.seller_ack_key = parties.seller_ack_key;
-        a.provider_ack_key = parties.provider_wallet;
         a.verifier = Pubkey::new_from_array(t.verifier_id);
+        a.controller = Pubkey::new_from_array(t.controller_id);
         a.mint = ctx.accounts.mint.key();
         a.escrow = t.escrow;
         a.rate = t.rate;
@@ -123,14 +120,47 @@ pub mod lifeboat_escrow {
         Ok(())
     }
 
-    /// Confirm one key declared at `open` from a message its owner signed, in
+    /// Set the buyer, seller and provider wallets and the seller worker's
+    /// stop key from one message signed by the controller the terms name, in
+    /// the preceding Ed25519 instruction. The terms carry no party keys, so
+    /// this is the only source of them; it can be done once.
+    pub fn bind_parties(ctx: Context<Evidence>) -> Result<()> {
+        let (signer, message) = signed_message(&ctx.accounts.instructions, 1)?;
+        let p = wire::parse_parties(&message).ok_or(EscrowError::MalformedMessage)?;
+        let a = &mut ctx.accounts.agreement;
+        require!(
+            a.state == State::Draft && !a.parties_set,
+            EscrowError::InvalidState
+        );
+        require!(
+            signer == a.controller && p.signer_id == a.controller.to_bytes(),
+            EscrowError::UnauthorizedSigner
+        );
+        require!(
+            p.network_id == a.network_id
+                && p.program_id == crate::ID.to_bytes()
+                && p.agreement_id == a.agreement_id
+                && p.terms_hash == a.terms_hash,
+            EscrowError::AgreementMismatch
+        );
+        a.buyer_wallet = Pubkey::new_from_array(p.buyer_wallet);
+        a.seller_wallet = Pubkey::new_from_array(p.seller_wallet);
+        a.provider_wallet = Pubkey::new_from_array(p.provider_wallet);
+        a.provider_ack_key = a.provider_wallet;
+        a.seller_ack_key = Pubkey::new_from_array(p.seller_worker_id);
+        a.parties_set = true;
+        Ok(())
+    }
+
+    /// Confirm one key set by `bind_parties` from a message its owner signed, in
     /// the preceding Ed25519 instruction: the seller's consent (seller
     /// wallet), the provider's consent (provider wallet and revocation key),
     /// or the provider's enrolment grant for the seller worker (stop key).
     pub fn confirm_party(ctx: Context<Evidence>) -> Result<()> {
-        let (signer, message) = signed_message(&ctx.accounts.instructions)?;
+        let (signer, message) = signed_message(&ctx.accounts.instructions, 1)?;
         let a = &mut ctx.accounts.agreement;
         require!(a.state == State::Draft, EscrowError::InvalidState);
+        require!(a.parties_set, EscrowError::PartiesNotBound);
         let now = Clock::get()?.unix_timestamp;
         if let Some(consent) = wire::parse_consent(&message) {
             require!(
@@ -249,6 +279,7 @@ pub mod lifeboat_escrow {
         )?;
         let a = &mut ctx.accounts.agreement;
         a.deposited = amount;
+        a.funded_at = Clock::get()?.unix_timestamp;
         a.state = State::Funded;
         emit!(EscrowFunded {
             agreement: a.key(),
@@ -257,11 +288,14 @@ pub mod lifeboat_escrow {
         Ok(())
     }
 
-    /// Record the seller's interruption from a signed stop acknowledgement
-    /// (seller worker) or lease revocation (provider) in the preceding
-    /// Ed25519 instruction. Seller compensation is owed from here on.
+    /// Record the seller's interruption. The two preceding Ed25519
+    /// instructions carry the controller's signed command for this step and
+    /// then the answer to it: the seller worker's stop acknowledgement or the
+    /// provider's lease revocation. Seller compensation is owed from here on.
     pub fn accept_release(ctx: Context<Evidence>) -> Result<()> {
-        let (signer, message) = signed_message(&ctx.accounts.instructions)?;
+        let (commander, command) = signed_message(&ctx.accounts.instructions, 2)?;
+        let (signer, message) = signed_message(&ctx.accounts.instructions, 1)?;
+        let cmd = wire::parse_command(&command).ok_or(EscrowError::MalformedMessage)?;
         let ack = wire::parse_ack(&message).ok_or(EscrowError::MalformedMessage)?;
         let a = &mut ctx.accounts.agreement;
         require!(a.state == State::Funded, EscrowError::InvalidState);
@@ -277,8 +311,28 @@ pub mod lifeboat_escrow {
             EscrowError::EpochMismatch
         );
         let now = Clock::get()?.unix_timestamp;
+        // Only an interruption the terms' controller ordered counts, and only
+        // one dated after the deposit and after that order.
         require!(
-            ack.occurred_at <= a.handover_deadline && ack.occurred_at <= now + MAX_CLOCK_SKEW_SECS,
+            commander == a.controller && cmd.signer_id == a.controller.to_bytes(),
+            EscrowError::UnauthorizedSigner
+        );
+        require!(
+            cmd.network_id == a.network_id
+                && cmd.agreement_id == a.agreement_id
+                && cmd.terms_hash == a.terms_hash
+                && cmd.slot_id == ack.slot_id
+                && cmd.lease_epoch == ack.lease_epoch
+                && cmd.kind == ack.kind
+                && cmd.command_id == ack.command_id,
+            EscrowError::CommandMismatch
+        );
+        require!(
+            cmd.issued_at >= a.funded_at
+                && cmd.issued_at < cmd.respond_by
+                && cmd.issued_at <= ack.occurred_at
+                && ack.occurred_at <= a.handover_deadline
+                && ack.occurred_at <= now + MAX_CLOCK_SKEW_SECS,
             EscrowError::MessageTimeInvalid
         );
         require!(
@@ -286,6 +340,8 @@ pub mod lifeboat_escrow {
             EscrowError::DeadlinePassed
         );
         a.interrupted = true;
+        a.interrupted_at = ack.occurred_at;
+        a.command_id = ack.command_id;
         a.checkpoint_sha256 = ack.subject_sha256;
         a.state = State::Active;
         emit!(ReleaseAccepted {
@@ -297,9 +353,10 @@ pub mod lifeboat_escrow {
     }
 
     /// Raise the accepted cumulative count from a verifier-signed receipt in
-    /// the preceding Ed25519 instruction. Anyone may relay it.
-    pub fn accept_meter(ctx: Context<Evidence>) -> Result<()> {
-        let (signer, message) = signed_message(&ctx.accounts.instructions)?;
+    /// the preceding Ed25519 instruction. One receipt accepts one job; anyone
+    /// may relay it and pays the rent for the stored job id.
+    pub fn accept_meter(ctx: Context<Meter>) -> Result<()> {
+        let (signer, message) = signed_message(&ctx.accounts.instructions, 1)?;
         let r = wire::parse_receipt(&message).ok_or(EscrowError::MalformedMessage)?;
         let a = &mut ctx.accounts.agreement;
         require!(a.state == State::Active, EscrowError::InvalidState);
@@ -319,10 +376,14 @@ pub mod lifeboat_escrow {
             EscrowError::PartyMismatch
         );
         require!(r.slot_id == a.current_slot_id, EscrowError::SlotMismatch);
+        require!(!a.slot_returned, EscrowError::SlotReturned);
         // The buyer runs under an epoch granted after the seller's was revoked.
-        // A failover moves to a higher epoch; older ones stay fenced.
+        // A failover moves to a higher epoch; older ones stay fenced. The top
+        // epoch is refused so the seller can always resume above the buyer's.
         require!(
-            r.lease_epoch > a.current_slot_epoch && r.lease_epoch >= a.meter_epoch,
+            r.lease_epoch > a.current_slot_epoch
+                && r.lease_epoch >= a.meter_epoch
+                && r.lease_epoch < u64::MAX,
             EscrowError::EpochMismatch
         );
         let now = Clock::get()?.unix_timestamp;
@@ -339,6 +400,10 @@ pub mod lifeboat_escrow {
         );
         require!(r.sequence > a.last_sequence, EscrowError::ReplayedReceipt);
         require!(
+            a.last_sequence.checked_add(1) == Some(r.sequence),
+            EscrowError::SequenceGap
+        );
+        require!(
             r.cumulative_accepted_units > a.accepted_units,
             EscrowError::CumulativeNotIncreasing
         );
@@ -346,8 +411,16 @@ pub mod lifeboat_escrow {
             r.cumulative_accepted_units <= a.max_units,
             EscrowError::OverCap
         );
-        require!(r.job_id != a.last_job_id, EscrowError::DuplicateJob);
-        a.last_job_id = r.job_id;
+        require!(
+            a.accepted_units.checked_add(1) == Some(r.cumulative_accepted_units),
+            EscrowError::CumulativeGap
+        );
+        record_job(
+            &ctx.accounts.jobs,
+            &ctx.accounts.payer,
+            &ctx.accounts.system_program,
+            &r.job_id,
+        )?;
         a.accepted_units = r.cumulative_accepted_units;
         a.last_sequence = r.sequence;
         a.meter_epoch = r.lease_epoch;
@@ -363,7 +436,7 @@ pub mod lifeboat_escrow {
     /// Record the seller's resumption from its worker's signed resume
     /// acknowledgement. The platform fee is payable only after this.
     pub fn confirm_resume(ctx: Context<Evidence>) -> Result<()> {
-        let (signer, message) = signed_message(&ctx.accounts.instructions)?;
+        let (signer, message) = signed_message(&ctx.accounts.instructions, 1)?;
         let ack = wire::parse_ack(&message).ok_or(EscrowError::MalformedMessage)?;
         let a = &mut ctx.accounts.agreement;
         require!(
@@ -390,12 +463,17 @@ pub mod lifeboat_escrow {
             );
         } else if ack.slot_id == a.current_slot_id {
             require!(ack.lease_epoch > a.meter_epoch, EscrowError::EpochMismatch);
+            // The slot is the seller's again: the buyer's lease is fenced.
+            a.slot_returned = true;
+            a.meter_epoch = ack.lease_epoch;
         } else {
             return err!(EscrowError::SlotMismatch);
         }
         let now = Clock::get()?.unix_timestamp;
         require!(
-            ack.occurred_at <= a.resume_deadline && ack.occurred_at <= now + MAX_CLOCK_SKEW_SECS,
+            ack.occurred_at >= a.interrupted_at
+                && ack.occurred_at <= a.resume_deadline
+                && ack.occurred_at <= now + MAX_CLOCK_SKEW_SECS,
             EscrowError::MessageTimeInvalid
         );
         require!(
@@ -584,12 +662,12 @@ pub mod lifeboat_escrow {
     }
 }
 
-/// Key and message of the Ed25519 instruction directly before this one.
+/// Key and message of the Ed25519 instruction `back` places before this one.
 /// The runtime has already verified that signature or failed the transaction.
-fn signed_message(instructions: &AccountInfo) -> Result<(Pubkey, Vec<u8>)> {
+fn signed_message(instructions: &AccountInfo, back: u16) -> Result<(Pubkey, Vec<u8>)> {
     let current = load_current_index_checked(instructions)?;
-    require!(current > 0, EscrowError::MissingSignatureInstruction);
-    let ix = load_instruction_at_checked(usize::from(current - 1), instructions)?;
+    require!(current >= back, EscrowError::MissingSignatureInstruction);
+    let ix = load_instruction_at_checked(usize::from(current - back), instructions)?;
     require!(
         ix.program_id == ED25519_PROGRAM_ID,
         EscrowError::MissingSignatureInstruction
@@ -597,6 +675,70 @@ fn signed_message(instructions: &AccountInfo) -> Result<(Pubkey, Vec<u8>)> {
     let (key, message) = wire::parse_ed25519_instruction(&ix.data)
         .ok_or(EscrowError::MalformedSignatureInstruction)?;
     Ok((Pubkey::new_from_array(key), message.to_vec()))
+}
+
+/// Insert `job_id` into the sorted ledger, growing it by one entry at the
+/// payer's expense; a job already present is refused.
+fn record_job<'info>(
+    jobs: &UncheckedAccount<'info>,
+    payer: &Signer<'info>,
+    system_program: &Program<'info, System>,
+    job_id: &[u8; JOB_ID_LEN],
+) -> Result<()> {
+    let info = jobs.to_account_info();
+    require_keys_eq!(*info.owner, crate::ID, EscrowError::InvalidState);
+    let old_len = info.data_len();
+    let count = {
+        let data = info.try_borrow_data()?;
+        let raw: [u8; 8] = data[8..JOB_LEDGER_HEADER]
+            .try_into()
+            .map_err(|_| error!(EscrowError::Arithmetic))?;
+        u64::from_le_bytes(raw) as usize
+    };
+    require!(
+        old_len == JOB_LEDGER_HEADER + count * JOB_ID_LEN,
+        EscrowError::Arithmetic
+    );
+    let at = {
+        let data = info.try_borrow_data()?;
+        let entry = |i: usize| {
+            let start = JOB_LEDGER_HEADER + i * JOB_ID_LEN;
+            &data[start..start + JOB_ID_LEN]
+        };
+        let (mut low, mut high) = (0usize, count);
+        while low < high {
+            let mid = low + (high - low) / 2;
+            match entry(mid).cmp(&job_id[..]) {
+                core::cmp::Ordering::Less => low = mid + 1,
+                core::cmp::Ordering::Greater => high = mid,
+                core::cmp::Ordering::Equal => return err!(EscrowError::DuplicateJob),
+            }
+        }
+        low
+    };
+    let new_len = old_len + JOB_ID_LEN;
+    let shortfall = Rent::get()?
+        .minimum_balance(new_len)
+        .saturating_sub(info.lamports());
+    if shortfall > 0 {
+        anchor_lang::system_program::transfer(
+            CpiContext::new(
+                system_program.key(),
+                anchor_lang::system_program::Transfer {
+                    from: payer.to_account_info(),
+                    to: info.clone(),
+                },
+            ),
+            shortfall,
+        )?;
+    }
+    info.resize(new_len)?;
+    let mut data = info.try_borrow_mut_data()?;
+    let start = JOB_LEDGER_HEADER + at * JOB_ID_LEN;
+    data.copy_within(start..old_len, start + JOB_ID_LEN);
+    data[start..start + JOB_ID_LEN].copy_from_slice(job_id);
+    data[8..JOB_LEDGER_HEADER].copy_from_slice(&((count + 1) as u64).to_le_bytes());
+    Ok(())
 }
 
 fn check_ack(a: &Agreement, ack: &wire::Ack, signer: &Pubkey, expected: &Pubkey) -> Result<()> {
@@ -621,12 +763,7 @@ fn pay_from_vault<'info>(
     token_program: &Program<'info, Token>,
     amount: u64,
 ) -> Result<()> {
-    let seeds: &[&[u8]] = &[
-        AGREEMENT_SEED,
-        agreement.buyer_wallet.as_ref(),
-        &agreement.agreement_id,
-        &[agreement.bump],
-    ];
+    let seeds: &[&[u8]] = &[AGREEMENT_SEED, &agreement.terms_hash, &[agreement.bump]];
     token::transfer_checked(
         CpiContext::new_with_signer(
             token_program.key(),
@@ -669,25 +806,31 @@ pub struct Configure<'info> {
 #[derive(Accounts)]
 #[instruction(terms: Vec<u8>)]
 pub struct Open<'info> {
+    /// Pays the rent. Anyone may open terms: the address depends only on
+    /// their hash, so the same terms cannot have two agreements.
     #[account(mut)]
-    pub buyer: Signer<'info>,
+    pub payer: Signer<'info>,
     #[account(
         init,
-        payer = buyer,
+        payer = payer,
         space = 8 + Agreement::INIT_SPACE,
-        seeds = [
-            AGREEMENT_SEED,
-            buyer.key().as_ref(),
-            terms.get(52..68).ok_or(EscrowError::MalformedTerms)?,
-        ],
+        seeds = [AGREEMENT_SEED, solana_sha256_hasher::hash(&terms).as_ref()],
         bump
     )]
     pub agreement: Box<Account<'info, Agreement>>,
+    #[account(
+        init,
+        payer = payer,
+        space = 8 + JobLedger::INIT_SPACE,
+        seeds = [JOBS_SEED, agreement.key().as_ref()],
+        bump
+    )]
+    pub jobs: Account<'info, JobLedger>,
     #[account(seeds = [CONFIG_SEED], bump = config.bump)]
     pub config: Account<'info, Config>,
     #[account(
         init,
-        payer = buyer,
+        payer = payer,
         seeds = [VAULT_SEED, agreement.key().as_ref()],
         bump,
         token::mint = mint,
@@ -744,6 +887,21 @@ pub struct Evidence<'info> {
     /// CHECK: the instructions sysvar, fixed by address.
     #[account(address = INSTRUCTIONS_SYSVAR_ID)]
     pub instructions: UncheckedAccount<'info>,
+}
+
+#[derive(Accounts)]
+pub struct Meter<'info> {
+    #[account(mut)]
+    pub agreement: Box<Account<'info, Agreement>>,
+    /// CHECK: the instructions sysvar, fixed by address.
+    #[account(address = INSTRUCTIONS_SYSVAR_ID)]
+    pub instructions: UncheckedAccount<'info>,
+    /// CHECK: this agreement's job ledger, fixed by seeds; `record_job` checks its owner and length.
+    #[account(mut, seeds = [JOBS_SEED, agreement.key().as_ref()], bump)]
+    pub jobs: UncheckedAccount<'info>,
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    pub system_program: Program<'info, System>,
 }
 
 #[derive(Accounts)]

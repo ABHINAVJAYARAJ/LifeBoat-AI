@@ -3,6 +3,7 @@ and helpers that sign the canonical messages with throwaway keys."""
 
 from __future__ import annotations
 
+import base64
 import itertools
 import os
 import time
@@ -13,13 +14,17 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from lifeboat_chain import EscrowClient, Intent, Outcome, Parties, Recipient, Rpc, decode_agreement, spl
 from lifeboat_chain import instructions as ix
 from lifeboat_schema import wire
+from solders.hash import Hash
 from solders.keypair import Keypair
+from solders.message import Message
 from solders.pubkey import Pubkey
+from solders.transaction import Transaction
 
 DECIMALS = 6
 # 0 local validator, 1 Devnet; must match the programme build.
 NETWORK_ID = os.environ.get("LIFEBOAT_NETWORK_ID", "0")
 TOKEN = 10**DECIMALS
+BATCH_TRANSACTIONS = 40
 _counter = itertools.count()
 
 
@@ -42,6 +47,7 @@ class World:
     provider: Keypair = field(default_factory=Keypair)
     fee: Keypair = field(default_factory=Keypair)
     verifier: Ed25519PrivateKey = field(default_factory=wire_key)
+    controller: Ed25519PrivateKey = field(default_factory=wire_key)
     seller_worker: Ed25519PrivateKey = field(default_factory=wire_key)
     tokens: dict[str, Pubkey] = field(default_factory=dict)
 
@@ -118,6 +124,7 @@ class World:
 
     def parties(self) -> Parties:
         return Parties(
+            buyer_wallet=self.buyer.pubkey(),
             seller_wallet=self.seller.pubkey(),
             provider_wallet=self.provider.pubkey(),
             seller_ack_key=Pubkey.from_bytes(raw_public(self.seller_worker)),
@@ -207,7 +214,6 @@ class Deal:
 
     world: World
     terms: dict[str, str]
-    sequence: int = 0
 
     @classmethod
     def build(
@@ -238,6 +244,7 @@ class Deal:
             "future_slot_epoch": "3",
             "mint": bytes(world.mint).hex(),
             "verifier_id": wire.public_key_hex(world.verifier),
+            "controller_id": wire.public_key_hex(world.controller),
             "buyer_workload_sha256": "11" * 32,
             "seller_workload_sha256": "22" * 32,
             **{k: str(v) for k, v in numbers.items()},
@@ -262,7 +269,7 @@ class Deal:
 
     @property
     def address(self) -> Pubkey:
-        return ix.agreement_address(self.world.buyer.pubkey(), uuid.UUID(self.terms["agreement_id"]).bytes)
+        return ix.agreement_address(self.terms_bytes)
 
     @property
     def vault(self) -> Pubkey:
@@ -283,12 +290,28 @@ class Deal:
         return decode_agreement(self.world.rpc.account_data(self.address))
 
     # -- instructions -----------------------------------------------------
-    def open_ix(self, mint: Pubkey | None = None, terms: bytes | None = None, parties: Parties | None = None):
+    def open_ix(self, mint: Pubkey | None = None, terms: bytes | None = None):
         w = self.world
-        return ix.open_agreement(w.buyer.pubkey(), mint or w.mint, terms or self.terms_bytes, parties or w.parties())
+        return ix.open_agreement(w.payer.pubkey(), mint or w.mint, terms or self.terms_bytes)
+
+    def parties_ixs(self, parties: Parties | None = None, *, key: Ed25519PrivateKey | None = None, **overrides):
+        """The controller's signed binding of the four party keys."""
+        key = key or self.world.controller
+        message = bytearray(
+            (parties or self.world.parties()).message(
+                int(overrides.get("network_id", NETWORK_ID)),
+                uuid.UUID(overrides.get("agreement_id", self.terms["agreement_id"])).bytes,
+                bytes.fromhex(overrides.get("terms_hash", self.terms_hash)),
+                bytes.fromhex(overrides.get("signer_id", wire.public_key_hex(key))),
+            )
+        )
+        return ix.bind_parties(self.address, raw_public(key), key.sign(bytes(message)), bytes(message))
 
     def open(self, parties: Parties | None = None) -> Intent:
-        return self.world.send(self.open_ix(parties=parties), payer=self.world.buyer)
+        """Open the terms and bind the party keys under the controller's signature."""
+        intent = self.world.send(self.open_ix())
+        self.world.send(self.parties_ixs(parties))
+        return intent
 
     def consent(self, _role: int, key: Ed25519PrivateKey, **overrides) -> tuple[bytes, bytes, bytes]:
         """(public key, signature, canonical bytes) of a consent over these terms."""
@@ -334,7 +357,7 @@ class Deal:
         return ix.confirm_party(self.address, *self.enrolment(key or self.world.provider_key, **overrides))
 
     def bind(self) -> Deal:
-        """Confirm all three declared keys from their owners' signed messages."""
+        """Confirm the seller, provider and stop keys from their owners' signed messages."""
         w = self.world
         w.send(self.seller_consent_ixs())
         w.send(self.provider_consent_ixs())
@@ -389,23 +412,50 @@ class Deal:
         fields.update({k: str(v) for k, v in overrides.items()})
         return signed("ack", fields, key)
 
-    def release_ixs(self, *, by_provider: bool = False, key: Ed25519PrivateKey | None = None, **overrides):
+    def command(self, _kind: int, *, key: Ed25519PrivateKey | None = None, **overrides) -> tuple[bytes, bytes, bytes]:
+        """(public key, signature, canonical bytes) of a controller command for the current slot."""
+        key = key or self.world.controller
+        now = self.world.rpc.chain_time()
+        fields = {
+            "version": "1",
+            "network_id": NETWORK_ID,
+            "kind": str(_kind),
+            "agreement_id": self.terms["agreement_id"],
+            "terms_hash": self.terms_hash,
+            "slot_id": self.terms["current_slot_id"],
+            "lease_epoch": self.terms["current_slot_epoch"],
+            "command_id": str(uuid.uuid4()),
+            "issued_at": str(now),
+            "respond_by": str(now + 60),
+            "signer_id": wire.public_key_hex(key),
+        }
+        fields.update({k: str(v) for k, v in overrides.items()})
+        return signed("command", fields, key)
+
+    def release(self, *, by_provider: bool = False, key: Ed25519PrivateKey | None = None, command=None, **overrides):
+        """(command, ack): a controller command and the answer to it. `command`
+        is a dict of field overrides for the command (plus `key`), or a ready
+        signed triple; other overrides apply to the acknowledgement."""
         w = self.world
-        if by_provider:
-            signed = self.ack(3, 2, key or w.provider_key, **overrides)
-        else:
-            signed = self.ack(2, 1, key or w.seller_worker, **overrides)
-        return ix.accept_release(self.address, *signed)
+        kind, role, signer = (3, 2, w.provider_key) if by_provider else (2, 1, w.seller_worker)
+        command_id = str(uuid.uuid4())
+        if not isinstance(command, tuple):
+            command = self.command(kind, **{"command_id": command_id, **(command or {})})
+        ack = self.ack(kind, role, key or signer, **{"command_id": command_id, **overrides})
+        return command, ack
+
+    def release_ixs(self, **kwargs):
+        return ix.accept_release(self.address, *self.release(**kwargs))
 
     def resume_ixs(self, *, key: Ed25519PrivateKey | None = None, **overrides):
         fields = {"slot_id": self.terms["future_slot_id"], "lease_epoch": self.terms["future_slot_epoch"], **overrides}
         return ix.confirm_resume(self.address, *self.ack(5, 1, key or self.world.seller_worker, **fields))
 
     def receipt(self, units: int, *, key: Ed25519PrivateKey | None = None, **overrides) -> tuple[bytes, bytes, bytes]:
-        """(public key, signature, canonical bytes) of a cumulative receipt."""
+        """(public key, signature, canonical bytes) of the receipt that accepts
+        job number `units`. One receipt accepts one job, so the sequence equals the count."""
         key = key or self.world.verifier
-        now = self.world.rpc.chain_time()
-        self.sequence += 1
+        now = overrides.pop("now", None) or self.world.rpc.chain_time()
         fields = {
             "version": "1",
             "network_id": NETWORK_ID,
@@ -420,7 +470,7 @@ class Deal:
             "input_sha256": "44" * 32,
             "output_sha256": "55" * 32,
             "cumulative_accepted_units": str(units),
-            "sequence": str(self.sequence),
+            "sequence": str(units),
             "issued_at": str(now),
             "expires_at": str(min(now + 120, self.deadline("expires_at"))),
             "verifier_id": wire.public_key_hex(key),
@@ -428,8 +478,51 @@ class Deal:
         fields.update({k: str(v) for k, v in overrides.items()})
         return signed("receipt", fields, key)
 
+    def meter_raw(self, key: bytes, signature: bytes, receipt: bytes):
+        return ix.accept_meter(self.address, key, signature, receipt, payer=self.world.payer.pubkey())
+
+    def meter_to(self, units: int) -> list[str]:
+        """Accept jobs one receipt at a time until the chain's count is `units`.
+        Receipts go two to a transaction and are sent in order without waiting
+        for each; after every batch the count is read back from the chain, so
+        a dropped or reordered transaction is simply sent again. Returns the
+        signatures of the transactions that were sent."""
+        w = self.world
+        sent: list[str] = []
+        stalls = 0
+        while (state := self.state()).accepted_units < units:
+            done = state.accepted_units
+            epoch = max(state.meter_epoch, int(self.terms["current_slot_epoch"]) + 1)
+            now = w.rpc.chain_time()
+            blockhash = Hash.from_string(w.rpc.latest_blockhash()[0])
+            last = None
+            upto = min(units, done + 2 * BATCH_TRANSACTIONS)
+            for first in range(done + 1, upto + 1, 2):
+                instructions = []
+                for n in range(first, min(first + 2, upto + 1)):
+                    instructions += self.meter_raw(*self.receipt(n, now=now, lease_epoch=epoch))
+                message = Message.new_with_blockhash(instructions, w.payer.pubkey(), blockhash)
+                last = str(
+                    w.rpc.call(
+                        "sendTransaction",
+                        base64.b64encode(bytes(Transaction([w.payer], message, blockhash))).decode(),
+                        {"encoding": "base64", "skipPreflight": True},
+                    )
+                )
+                sent.append(last)
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline and not w.rpc.signature_status(last):
+                time.sleep(0.1)
+            stalls = stalls + 1 if self.state().accepted_units == done else 0
+            assert stalls < 5, "metering made no progress"
+        return sent
+
     def meter_ixs(self, units: int, **overrides):
-        return ix.accept_meter(self.address, *self.receipt(units, **overrides))
+        """Instructions for the receipt that accepts job number `units`. The
+        chain accepts only the next job, so the jobs before it are metered first."""
+        if units > 1:
+            self.meter_to(min(units - 1, int(self.terms["max_units"])))
+        return self.meter_raw(*self.receipt(units, **overrides))
 
     def payout_ix(self, recipient: Recipient, destination: Pubkey | None = None):
         w = self.world

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from solders.pubkey import Pubkey
 
 _DISCRIMINATOR = hashlib.sha256(b"account:Agreement").digest()[:8]
-_LAYOUT = struct.Struct("<8B16s32s16s16s16s16sQ16sQ16s32s" + "32s" * 8 + "7Q4qI4Q4Q4Q2Q")
+_LAYOUT = struct.Struct("<10B16s32s16s16s16s16sQ16sQ16s32s" + "32s" * 9 + "7Q4qI2q4Q4Q4Q2Q")
 
 # Order of `EscrowError` in programs/lifeboat_escrow/src/error.rs; codes start at 6000.
 ERRORS = (
@@ -45,6 +45,10 @@ ERRORS = (
     "DuplicateJob",
     "ConfigAuthority",
     "CheckpointMismatch",
+    "SequenceGap",
+    "CumulativeGap",
+    "SlotReturned",
+    "CommandMismatch",
 )
 
 
@@ -85,6 +89,10 @@ class Agreement:
     interrupted: bool
     resumed: bool
     parties_bound: bool
+    slot_returned: bool
+    controller: Pubkey
+    funded_at: int
+    interrupted_at: int
     agreement_id: bytes
     terms_hash: bytes
     buyer_wallet: Pubkey
@@ -115,23 +123,28 @@ def decode_agreement(data: bytes) -> Agreement:
     if data[:8] != _DISCRIMINATOR or len(data) < 8 + _LAYOUT.size:
         raise ValueError("not a lifeboat_escrow Agreement account")
     f = _LAYOUT.unpack_from(data, 8)
-    keys = [Pubkey.from_bytes(k) for k in f[19:27]]
-    numbers = f[27:]
+    keys = [Pubkey.from_bytes(k) for k in f[21:30]]
+    # 7 economics, 4 deadlines, window, funded_at, interrupted_at, then the counters.
+    numbers = f[30:42] + f[44:]
     return Agreement(
         state=State(f[1]),
         network_id=f[2],
         interrupted=bool(f[3]),
         resumed=bool(f[4]),
-        parties_bound=bool(f[5] and f[6] and f[7]),
-        agreement_id=f[8],
-        terms_hash=f[9],
+        parties_bound=bool(f[5] and f[6] and f[7] and f[8]),
+        slot_returned=bool(f[9]),
+        controller=keys[7],
+        funded_at=f[42],
+        interrupted_at=f[43],
+        agreement_id=f[10],
+        terms_hash=f[11],
         buyer_wallet=keys[0],
         seller_wallet=keys[1],
         provider_wallet=keys[2],
         fee_wallet=keys[3],
         seller_ack_key=keys[4],
         verifier=keys[6],
-        mint=keys[7],
+        mint=keys[8],
         escrow=numbers[0],
         bond=numbers[6],
         deposited=numbers[12],

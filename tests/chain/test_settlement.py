@@ -98,7 +98,11 @@ def test_refund_in_full_when_the_seller_was_never_interrupted(world):
     assert "TooEarly" in world.rejected(deal.refund_ix())
     world.wait_chain_time(deal.deadline("handover_deadline") + deal.window)
     # Too late to present a stop acknowledgement, so settle and refund cannot both win.
-    assert "DeadlinePassed" in world.rejected(deal.release_ixs(occurred_at=deal.deadline("handover_deadline")))
+    assert "DeadlinePassed" in world.rejected(
+        deal.release_ixs(
+            occurred_at=deal.deadline("handover_deadline"), command={"issued_at": deal.deadline("handover_deadline")}
+        )
+    )
     world.send(deal.refund_ix())
     after = world.balances(deal)
     assert deltas(before, after) == {"buyer": 50 * TOKEN, "provider": 0, "seller": 0, "fee": 0}
@@ -175,7 +179,7 @@ def test_conservation_over_randomised_agreements(world):
     step, and the on-chain split equals the shared Python reference."""
     rng = random.Random(20261213)
     for _ in range(6):
-        max_units = rng.randint(1, 5000)
+        max_units = rng.randint(1, 400)  # one receipt per unit, so keep the runs short
         rate = rng.randint(0, 20_000)
         fee_rate = rng.randint(0, 5_000)
         fee_cap = rng.randint(0, 4 * TOKEN)

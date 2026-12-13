@@ -29,7 +29,8 @@ def _run(world, bonded: bool) -> dict:
         )
 
     before = world.balances()
-    step("open", deal.open())
+    step("open", world.send(deal.open_ix()))
+    step("bind_parties (controller-signed)", world.send(deal.parties_ixs()))
     step("confirm_party seller consent", world.send(deal.seller_consent_ixs()))
     step("confirm_party provider consent", world.send(deal.provider_consent_ixs()))
     step("confirm_party enrolment grant", world.send(deal.enrolment_ixs()))
@@ -37,7 +38,9 @@ def _run(world, bonded: bool) -> dict:
         step("fund_bond", deal.fund_bond())
     step("fund", deal.fund())
     step("accept_release", world.send(deal.release_ixs()))
-    step("accept_meter 1000", world.send(deal.meter_ixs(1000)))
+    # One receipt per job: 999 receipts in batches, then the last one recorded as its own step.
+    metered = deal.meter_to(999)
+    step("accept_meter 1000 (last of 1000 receipts)", world.send(deal.meter_ixs(1000)))
     step("confirm_resume", world.send(deal.resume_ixs()))
     step("settle", world.send(ix.settle(deal.address)))
     for recipient in ix.Recipient:
@@ -59,6 +62,7 @@ def _run(world, bonded: bool) -> dict:
         "balances_before": before,
         "balances_after": after,
         "steps": steps,
+        "meter_batch_transactions": metered,
     }
 
 

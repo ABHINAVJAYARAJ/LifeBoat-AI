@@ -5,7 +5,7 @@
 
 use std::{env, fs, path::Path};
 
-const MESSAGES: [&str; 5] = ["terms", "receipt", "ack", "consent", "enrolment"];
+const MESSAGES: [&str; 6] = ["terms", "receipt", "ack", "consent", "enrolment", "command"];
 
 fn size(kind: &str) -> usize {
     match kind {

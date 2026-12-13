@@ -23,8 +23,6 @@ ED25519_PROGRAM_ID = Pubkey.from_string("Ed25519SigVerify11111111111111111111111
 UPGRADEABLE_LOADER_ID = Pubkey.from_string("BPFLoaderUpgradeab1e11111111111111111111111")
 INSTRUCTIONS_SYSVAR_ID = Pubkey.from_string("Sysvar1nstructions1111111111111111111111111")
 
-TERMS_AGREEMENT_ID = slice(52, 68)
-
 
 class Recipient(enum.IntEnum):
     PROVIDER = 0
@@ -33,22 +31,44 @@ class Recipient(enum.IntEnum):
     BUYER = 3
 
 
+PARTIES_TAG = b"LIFEBOAT_PARTIES_V1"
+
+
 @dataclass(frozen=True)
 class Parties:
-    """Keys the terms bytes do not carry, declared at `open` and each confirmed
-    by `confirm_party` before funding is possible.
+    """The keys the terms bytes do not carry. The controller named in the terms
+    signs them once per agreement (`bind_parties`); nothing else can set them.
 
-    seller_wallet: the seller's consent key. provider_wallet: the provider's
-    consent key, which also signs lease revocations. seller_ack_key: the
-    seller worker key that signs stop and resume acknowledgements.
+    buyer_wallet funds the escrow and receives the refund. seller_wallet is
+    the seller's consent key and owns its compensation. provider_wallet is the
+    provider's consent key, signs lease revocations and owns the provider
+    payout and the bond. seller_ack_key is the seller worker key that signs
+    stop and resume acknowledgements.
     """
 
+    buyer_wallet: Pubkey
     seller_wallet: Pubkey
     provider_wallet: Pubkey
     seller_ack_key: Pubkey
 
-    def encode(self) -> bytes:
-        return bytes(self.seller_wallet) + bytes(self.provider_wallet) + bytes(self.seller_ack_key)
+    def message(self, network_id: int, agreement_id: bytes, terms_hash: bytes, controller: bytes) -> bytes:
+        """Canonical bytes the controller signs. Layout (not yet in layouts.json):
+        tag, version u16, network u8, programme id, agreement id, terms hash,
+        the four keys in field order, controller key."""
+        if len(agreement_id) != 16 or len(terms_hash) != 32 or len(controller) != 32:
+            raise ValueError("agreement id is 16 bytes; terms hash and controller key are 32")
+        return (
+            PARTIES_TAG
+            + struct.pack("<HB", 1, network_id)
+            + bytes(PROGRAM_ID)
+            + agreement_id
+            + terms_hash
+            + bytes(self.buyer_wallet)
+            + bytes(self.seller_wallet)
+            + bytes(self.provider_wallet)
+            + bytes(self.seller_ack_key)
+            + controller
+        )
 
 
 def _disc(name: str) -> bytes:
@@ -68,8 +88,13 @@ def _optional_signer(key: Pubkey | None) -> AccountMeta:
     return _ro(PROGRAM_ID) if key is None else _ro(key, True)
 
 
-def agreement_address(buyer: Pubkey, agreement_id: bytes) -> Pubkey:
-    return Pubkey.find_program_address([b"agreement", bytes(buyer), agreement_id], PROGRAM_ID)[0]
+def agreement_address(terms: bytes) -> Pubkey:
+    """One agreement per terms hash: the same terms cannot be opened twice."""
+    return Pubkey.find_program_address([b"agreement", hashlib.sha256(terms).digest()], PROGRAM_ID)[0]
+
+
+def jobs_address(agreement: Pubkey) -> Pubkey:
+    return Pubkey.find_program_address([b"jobs", bytes(agreement)], PROGRAM_ID)[0]
 
 
 def vault_address(agreement: Pubkey) -> Pubkey:
@@ -115,15 +140,17 @@ def ed25519_verify(public_key: bytes, signature: bytes, message: bytes) -> Instr
     return Instruction(ED25519_PROGRAM_ID, header + public_key + signature + message, [])
 
 
-def open_agreement(buyer: Pubkey, mint: Pubkey, terms: bytes, parties: Parties) -> Instruction:
-    agreement = agreement_address(buyer, terms[TERMS_AGREEMENT_ID])
-    data = _disc("open") + struct.pack("<I", len(terms)) + terms + parties.encode()
+def open_agreement(payer: Pubkey, mint: Pubkey, terms: bytes) -> Instruction:
+    """Anyone may pay to open terms; the wallets come later from `bind_parties`."""
+    agreement = agreement_address(terms)
+    data = _disc("open") + struct.pack("<I", len(terms)) + terms
     return Instruction(
         PROGRAM_ID,
         data,
         [
-            _rw(buyer, True),
+            _rw(payer, True),
             _rw(agreement),
+            _rw(jobs_address(agreement)),
             _ro(config_address()),
             _rw(vault_address(agreement)),
             _ro(mint),
@@ -131,6 +158,11 @@ def open_agreement(buyer: Pubkey, mint: Pubkey, terms: bytes, parties: Parties) 
             _ro(SYSTEM_PROGRAM_ID),
         ],
     )
+
+
+def bind_parties(agreement: Pubkey, controller: bytes, signature: bytes, message: bytes) -> list[Instruction]:
+    """The controller's signature over `Parties.message`."""
+    return _signed("bind_parties", agreement, controller, signature, message)
 
 
 def confirm_party(agreement: Pubkey, signer: bytes, signature: bytes, message: bytes) -> list[Instruction]:
@@ -177,13 +209,35 @@ def _signed(name: str, agreement: Pubkey, public_key: bytes, signature: bytes, m
     return [ed25519_verify(public_key, signature, message), _evidence(name, agreement)]
 
 
-def accept_release(agreement: Pubkey, signer: bytes, signature: bytes, ack: bytes) -> list[Instruction]:
-    """Stop acknowledgement (kind 2, seller worker) or lease revocation (kind 3, provider)."""
-    return _signed("accept_release", agreement, signer, signature, ack)
+def accept_release(
+    agreement: Pubkey,
+    command: tuple[bytes, bytes, bytes],
+    ack: tuple[bytes, bytes, bytes],
+) -> list[Instruction]:
+    """`command`: (controller key, signature, command bytes) for the stop or
+    revocation. `ack`: (signer, signature, ack bytes) answering it: stop
+    acknowledgement (kind 2, seller worker) or lease revocation (kind 3, provider)."""
+    return [ed25519_verify(*command), ed25519_verify(*ack), _evidence("accept_release", agreement)]
 
 
-def accept_meter(agreement: Pubkey, verifier: bytes, signature: bytes, receipt: bytes) -> list[Instruction]:
-    return _signed("accept_meter", agreement, verifier, signature, receipt)
+def accept_meter(
+    agreement: Pubkey, verifier: bytes, signature: bytes, receipt: bytes, *, payer: Pubkey
+) -> list[Instruction]:
+    """One receipt accepts one job. `payer` signs and pays the rent for the stored job id."""
+    return [
+        ed25519_verify(verifier, signature, receipt),
+        Instruction(
+            PROGRAM_ID,
+            _disc("accept_meter"),
+            [
+                _rw(agreement),
+                _ro(INSTRUCTIONS_SYSVAR_ID),
+                _rw(jobs_address(agreement)),
+                _rw(payer, True),
+                _ro(SYSTEM_PROGRAM_ID),
+            ],
+        ),
+    ]
 
 
 def confirm_resume(agreement: Pubkey, signer: bytes, signature: bytes, ack: bytes) -> list[Instruction]:

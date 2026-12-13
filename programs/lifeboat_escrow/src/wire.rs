@@ -7,11 +7,13 @@ include!(concat!(env!("OUT_DIR"), "/layouts.rs"));
 /// The fields each parser below reads, in order. Compared at compile time
 /// with `layouts.json`: when a shared layout changes, the build fails here
 /// until the parser is updated to match.
-const TERMS_PARSED: &str = "version:u16,network_id:u8,program_id:pubkey,agreement_id:uuid,buyer_id:uuid,seller_id:uuid,provider_id:uuid,current_slot_id:uuid,current_slot_epoch:u64,future_slot_id:uuid,future_slot_epoch:u64,mint:pubkey,verifier_id:pubkey,buyer_workload_sha256:bytes32,seller_workload_sha256:bytes32,escrow_base_units:u64,rate_base_units:u64,max_units:u64,seller_comp_base_units:u64,fee_rate_base_units:u64,fee_cap_base_units:u64,bond_base_units:u64,buyer_claim_cap_base_units:u64,seller_claim_cap_base_units:u64,late_rate_base_units:u64,funding_deadline:i64,handover_deadline:i64,resume_deadline:i64,expires_at:i64,dispute_window_secs:u32,min_response_secs:u32";
+const TERMS_PARSED: &str = "version:u16,network_id:u8,program_id:pubkey,agreement_id:uuid,buyer_id:uuid,seller_id:uuid,provider_id:uuid,current_slot_id:uuid,current_slot_epoch:u64,future_slot_id:uuid,future_slot_epoch:u64,mint:pubkey,verifier_id:pubkey,controller_id:pubkey,buyer_workload_sha256:bytes32,seller_workload_sha256:bytes32,escrow_base_units:u64,rate_base_units:u64,max_units:u64,seller_comp_base_units:u64,fee_rate_base_units:u64,fee_cap_base_units:u64,bond_base_units:u64,buyer_claim_cap_base_units:u64,seller_claim_cap_base_units:u64,late_rate_base_units:u64,funding_deadline:i64,handover_deadline:i64,resume_deadline:i64,expires_at:i64,dispute_window_secs:u32,min_response_secs:u32";
 const RECEIPT_PARSED: &str = "version:u16,network_id:u8,program_id:pubkey,agreement_id:uuid,terms_hash:bytes32,provider_id:uuid,buyer_id:uuid,slot_id:uuid,lease_epoch:u64,job_id:uuid,input_sha256:bytes32,output_sha256:bytes32,cumulative_accepted_units:u64,sequence:u64,issued_at:i64,expires_at:i64,verifier_id:pubkey";
 const ACK_PARSED: &str = "version:u16,network_id:u8,kind:u8,role:u8,agreement_id:uuid,terms_hash:bytes32,slot_id:uuid,lease_epoch:u64,command_id:uuid,subject_sha256:bytes32,occurred_at:i64,signer_id:pubkey";
 const CONSENT_PARSED: &str = "version:u16,network_id:u8,role:u8,party_id:uuid,agreement_id:uuid,terms_hash:bytes32,expires_at:i64,signer_id:pubkey";
 const ENROLMENT_PARSED: &str = "version:u16,provider_id:uuid,pool_id:uuid,worker_id:pubkey,resource_class:u8,capacity:u32,not_before:i64,expires_at:i64,signer_id:pubkey";
+
+const COMMAND_PARSED: &str = "version:u16,network_id:u8,kind:u8,agreement_id:uuid,terms_hash:bytes32,slot_id:uuid,lease_epoch:u64,command_id:uuid,issued_at:i64,respond_by:i64,signer_id:pubkey";
 
 const fn same(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
@@ -48,6 +50,10 @@ const _: () = {
     assert!(
         same(ENROLMENT_PARSED, ENROLMENT_LAYOUT),
         "enrolment layout changed in layouts.json"
+    );
+    assert!(
+        same(COMMAND_PARSED, COMMAND_LAYOUT),
+        "command layout changed in layouts.json"
     );
 };
 
@@ -122,6 +128,7 @@ pub struct Terms {
     pub future_slot_epoch: u64,
     pub mint: [u8; 32],
     pub verifier_id: [u8; 32],
+    pub controller_id: [u8; 32],
     pub buyer_workload_sha256: [u8; 32],
     pub seller_workload_sha256: [u8; 32],
     pub escrow: u64,
@@ -157,6 +164,7 @@ pub fn parse_terms(data: &[u8]) -> Option<Terms> {
         future_slot_epoch: r.u64()?,
         mint: r.take()?,
         verifier_id: r.take()?,
+        controller_id: r.take()?,
         buyer_workload_sha256: r.take()?,
         seller_workload_sha256: r.take()?,
         escrow: r.u64()?,
@@ -306,6 +314,73 @@ pub fn parse_enrolment(data: &[u8]) -> Option<Enrolment> {
         capacity: r.u32()?,
         not_before: r.i64()?,
         expires_at: r.i64()?,
+        signer_id: r.take()?,
+    };
+    r.done()?;
+    Some(m)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Command {
+    pub network_id: u8,
+    pub kind: u8,
+    pub agreement_id: [u8; 16],
+    pub terms_hash: [u8; 32],
+    pub slot_id: [u8; 16],
+    pub lease_epoch: u64,
+    pub command_id: [u8; 16],
+    pub issued_at: i64,
+    pub respond_by: i64,
+    pub signer_id: [u8; 32],
+}
+
+pub fn parse_command(data: &[u8]) -> Option<Command> {
+    let mut r = Reader::open(data, COMMAND_TAG, COMMAND_LEN)?;
+    let m = Command {
+        network_id: r.network()?,
+        kind: r.u8()?,
+        agreement_id: r.take()?,
+        terms_hash: r.take()?,
+        slot_id: r.take()?,
+        lease_epoch: r.u64()?,
+        command_id: r.take()?,
+        issued_at: r.i64()?,
+        respond_by: r.i64()?,
+        signer_id: r.take()?,
+    };
+    r.done()?;
+    Some(m)
+}
+
+/// Controller-signed binding of the keys the terms do not carry. Not in
+/// `layouts.json` yet: defined here and in `lifeboat_chain.parties`.
+pub const PARTIES_TAG: &[u8] = b"LIFEBOAT_PARTIES_V1";
+pub const PARTIES_LEN: usize = PARTIES_TAG.len() + 2 + 1 + 32 + 16 + 32 + 5 * 32;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PartyKeys {
+    pub network_id: u8,
+    pub program_id: [u8; 32],
+    pub agreement_id: [u8; 16],
+    pub terms_hash: [u8; 32],
+    pub buyer_wallet: [u8; 32],
+    pub seller_wallet: [u8; 32],
+    pub provider_wallet: [u8; 32],
+    pub seller_worker_id: [u8; 32],
+    pub signer_id: [u8; 32],
+}
+
+pub fn parse_parties(data: &[u8]) -> Option<PartyKeys> {
+    let mut r = Reader::open(data, PARTIES_TAG, PARTIES_LEN)?;
+    let m = PartyKeys {
+        network_id: r.network()?,
+        program_id: r.take()?,
+        agreement_id: r.take()?,
+        terms_hash: r.take()?,
+        buyer_wallet: r.take()?,
+        seller_wallet: r.take()?,
+        provider_wallet: r.take()?,
+        seller_worker_id: r.take()?,
         signer_id: r.take()?,
     };
     r.done()?;

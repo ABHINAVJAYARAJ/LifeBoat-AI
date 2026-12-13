@@ -64,4 +64,14 @@ pub enum EscrowError {
     ConfigAuthority,
     #[msg("resume acknowledgement names a different checkpoint than the stop or revocation")]
     CheckpointMismatch,
+    #[msg("sequence is not the last accepted sequence plus one")]
+    SequenceGap,
+    #[msg("cumulative count is not the last accepted count plus one")]
+    CumulativeGap,
+    #[msg("the seller has resumed in this slot; the buyer's lease no longer meters")]
+    SlotReturned,
+    #[msg(
+        "acknowledgement does not answer a command signed by the terms' controller for this step"
+    )]
+    CommandMismatch,
 }

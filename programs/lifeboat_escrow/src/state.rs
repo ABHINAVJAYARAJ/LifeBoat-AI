@@ -4,6 +4,7 @@ pub const AGREEMENT_SEED: &[u8] = b"agreement";
 pub const VAULT_SEED: &[u8] = b"vault";
 pub const BOND_VAULT_SEED: &[u8] = b"bond";
 pub const CONFIG_SEED: &[u8] = b"config";
+pub const JOBS_SEED: &[u8] = b"jobs";
 
 /// A signed message may name a time at most this far ahead of the cluster clock.
 pub const MAX_CLOCK_SKEW_SECS: i64 = 60;
@@ -30,18 +31,19 @@ pub enum Recipient {
     Buyer,
 }
 
-/// Keys the terms bytes do not carry. They are only declared here: `fund` is
-/// refused until `confirm_party` has matched each one against a message its
-/// owner signed (see `docs/escrow-programme.md`).
-#[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, Debug)]
-pub struct Parties {
-    /// Seller's consent key; seller compensation is paid to token accounts it owns.
-    pub seller_wallet: Pubkey,
-    /// Provider's consent key; signs lease revocations and owns the provider payout.
-    pub provider_wallet: Pubkey,
-    /// Seller worker key that signs the stop and resume acknowledgements.
-    pub seller_ack_key: Pubkey,
+/// Accepted job ids of one agreement: after the Anchor discriminator, a
+/// little-endian u64 count, then that many 16-byte ids in ascending order.
+/// It grows by one id per accepted receipt.
+#[account]
+#[derive(InitSpace)]
+pub struct JobLedger {
+    pub count: u64,
 }
+
+pub const JOB_ID_LEN: usize = 16;
+pub const JOB_LEDGER_HEADER: usize = 8 + 8;
+/// Solana caps an account at 10 MiB; terms with more units than fit are refused.
+pub const MAX_LEDGER_JOBS: u64 = 600_000;
 
 /// Programme-wide settings, writable only by the programme's upgrade authority.
 #[account]
@@ -63,6 +65,10 @@ pub struct Agreement {
     pub seller_bound: bool,
     pub provider_bound: bool,
     pub stop_key_bound: bool,
+    /// The controller named in the terms has signed the four party keys.
+    pub parties_set: bool,
+    /// The seller resumed in the original slot; the buyer's lease is fenced.
+    pub slot_returned: bool,
 
     pub agreement_id: [u8; 16],
     pub terms_hash: [u8; 32],
@@ -73,8 +79,8 @@ pub struct Agreement {
     pub current_slot_epoch: u64,
     pub future_slot_id: [u8; 16],
     pub future_slot_epoch: u64,
-    /// Job of the last accepted receipt.
-    pub last_job_id: [u8; 16],
+    /// Controller command the accepted stop or revocation answered.
+    pub command_id: [u8; 16],
     /// Checkpoint hash named by the accepted stop or revocation.
     pub checkpoint_sha256: [u8; 32],
 
@@ -85,6 +91,7 @@ pub struct Agreement {
     pub seller_ack_key: Pubkey,
     pub provider_ack_key: Pubkey,
     pub verifier: Pubkey,
+    pub controller: Pubkey,
     pub mint: Pubkey,
 
     pub escrow: u64,
@@ -100,6 +107,10 @@ pub struct Agreement {
     pub resume_deadline: i64,
     pub expires_at: i64,
     pub dispute_window_secs: u32,
+    /// Cluster time of the buyer's deposit.
+    pub funded_at: i64,
+    /// `occurred_at` of the accepted stop or revocation.
+    pub interrupted_at: i64,
 
     /// Buyer tokens received by the vault.
     pub deposited: u64,
@@ -121,6 +132,6 @@ impl Agreement {
         i64::from(self.dispute_window_secs)
     }
     pub fn parties_bound(&self) -> bool {
-        self.seller_bound && self.provider_bound && self.stop_key_bound
+        self.parties_set && self.seller_bound && self.provider_bound && self.stop_key_bound
     }
 }
