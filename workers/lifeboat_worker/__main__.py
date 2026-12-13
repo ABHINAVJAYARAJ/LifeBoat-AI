@@ -88,19 +88,22 @@ def cmd_train(args) -> int:
     given = {"checkpoint": args.checkpoint_command, "stop": args.stop_command, "resume": args.resume_command}
     try:
         seen = commands.SeenCommands(Path(args.dir) / "commands.seen")
+        # Verify against a scratch copy: an id is spent only when its acknowledgement is signed.
+        scratch = set(seen)
         for kind, path in given.items():
             if not path:
                 continue
             if not terms or args.no_lease:
                 raise commands.CommandRejected("commands need --terms and a lease")
             doc = commands.load(path)
-            commands.verify(doc, terms=terms, slot_id=args.slot, lease_epoch=args.epoch, seen=seen, kind=kind)
+            commands.verify(doc, terms=terms, slot_id=args.slot, lease_epoch=args.epoch, seen=scratch, kind=kind)
             verified[kind] = doc["fields"]["command_id"]
     except commands.CommandRejected as exc:
         _emit({**base, "outcome": "command_rejected", "reason": exc.reason, "acks": []})
         return EXIT_COMMAND_REJECTED
 
     def ack(kind: str, command_id: str, subject: str) -> dict:
+        seen.add(command_id)
         return acks.build(
             ident,
             kind=kind,

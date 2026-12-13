@@ -382,3 +382,18 @@ def test_worker_refuses_an_unverified_command_before_acting(tmp_path, case):
     assert rc == 6 and out["outcome"] == "command_rejected" and out["acks"] == []
     if case != "replayed":
         assert training.checkpoint_name(40) not in [p.name for p in (tmp_path / "c").glob("*.ckpt")]
+
+
+def test_a_rejected_invocation_spends_no_command(tmp_path):
+    terms = terms_now()
+    (tmp_path / "terms.json").write_text(json.dumps(terms))
+    ident = load_or_create(tmp_path / "w.key")
+    lease_file(tmp_path / "lease", 7, ident.public_hex)
+    base = ["train", "--key", "w.key", "--lease-file", "lease", "--slot", SLOT, "--epoch", "7"]
+    base += ["--dir", "c", "--terms", "terms.json", "--stop-at", "40"]
+    good = ["--checkpoint-command", write_command(tmp_path, "c1", "checkpoint", terms, SLOT, 7)]
+    rc, out = run_cli([*base, *good, "--stop-command", _forged_stop(tmp_path, terms)], tmp_path)
+    assert rc == 6 and out["acks"] == []
+    stop = ["--stop-command", write_command(tmp_path, "c2", "stop", terms, SLOT, 7)]
+    rc, out = run_cli([*base, *good, *stop], tmp_path)
+    assert rc == 0 and [a["fields"]["kind"] for a in out["acks"]] == ["1", "2"]
