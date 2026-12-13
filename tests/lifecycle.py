@@ -251,7 +251,7 @@ def run_swap(
 
     missing = sorted(set(range(1000)) - verifier.accepted_rows())
     assert missing == [CORRUPT_ROW]
-    # Refresh the buyer lease before redoing the corrupt row: metering 999 receipts on a loaded validator can exceed 120s.
+    # Refresh the buyer lease before redoing the corrupt row (999-receipt metering can exceed 120s under load).
     write_lease_file(lease, slot, buyer_epoch, wire.public_key_hex(buyer_worker), LEASE_TTL)
     code, second = run_cli([*risk_args, "--out", "rerun.jsonl", "--rows", str(CORRUPT_ROW)], work)
     assert code == 0 and second["pid"] != first["pid"]
