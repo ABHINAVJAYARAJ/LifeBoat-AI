@@ -111,20 +111,12 @@ def cmd_train(args) -> int:
                 raise commands.CommandRejected(f"a {kind} command needs --stop-at, the chunk boundary to stop at")
             commands.verify(doc, terms=terms, slot_id=args.slot, lease_epoch=args.epoch, seen=scratch, kind=kind)
             verified[kind] = f
-        stopping = {"checkpoint", "stop"} & redelivered.keys()
-        if stopping and verified.keys() - {"resume"}:
-            raise commands.CommandRejected("a redelivered stop cannot be combined with a new one")
+        stopping = sorted({"checkpoint", "stop"} & redelivered.keys())
+        if stopping and "resume" in verified:
+            raise commands.CommandRejected("a resume cannot be combined with a redelivered stop")
     except commands.CommandRejected as exc:
         _emit({**base, "outcome": "command_rejected", "reason": exc.reason, "acks": []})
         return EXIT_COMMAND_REJECTED
-
-    if stopping:
-        # The stop already happened and was acknowledged; acting again could only move the stop point.
-        out = [redelivered[k] for k in ("checkpoint", "stop", "resume") if k in redelivered]
-        _emit({**base, "outcome": "redelivered", "acks": out})
-        return 0
-    if "resume" in redelivered:
-        resume_ack.append(redelivered["resume"])
 
     def ack(kind: str, subject: str) -> dict:
         f = verified[kind]
@@ -142,6 +134,21 @@ def cmd_train(args) -> int:
         if int(doc["fields"]["occurred_at"]) > int(f["respond_by"]):
             late.append(f["command_id"])
         return doc
+
+    if stopping:
+        # The stop already happened. Re-emit the stored acks and sign only the ones a crash cut off,
+        # over the checkpoint it stopped at; acting again could only move the stop point.
+        subject = redelivered[stopping[0]]["fields"]["subject_sha256"]
+        out = []
+        for k in ("checkpoint", "stop", "resume"):
+            if k in redelivered:
+                out.append(redelivered[k])
+            elif k in verified:
+                out.append(ack(k, subject))
+        _emit({**base, "outcome": "redelivered", "acks": out, "late_acks": late})
+        return 0
+    if "resume" in redelivered:
+        resume_ack.append(redelivered["resume"])
 
     def on_chunk(record: dict) -> None:
         # The seller has resumed once its first chunk after restoring commits, not when training finishes.

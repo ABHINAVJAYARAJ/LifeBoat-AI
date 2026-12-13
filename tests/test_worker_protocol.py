@@ -406,6 +406,35 @@ def test_a_redelivered_stop_reemits_its_ack_and_does_nothing_else(tmp_path):
     assert rc == 6 and "replayed" in out["reason"]
 
 
+def test_a_stop_pair_cut_off_after_the_checkpoint_ack_completes_on_redelivery(tmp_path):
+    terms, ident, base = _cmd_setup(tmp_path)
+    pair = [
+        "--checkpoint-command",
+        write_command(tmp_path, "c1", "checkpoint", terms, SLOT, 7),
+        "--stop-command",
+        write_command(tmp_path, "c2", "stop", terms, SLOT, 7),
+    ]
+    rc, first = run_cli([*base, "--stop-at", "40", *pair], tmp_path)
+    assert rc == 0 and len(first["acks"]) == 2
+    # Simulate a crash after the checkpoint ack was stored and before the stop ack was.
+    store = tmp_path / "c" / "commands.seen"
+    store.write_text(store.read_text().splitlines(keepends=True)[0])
+    rc, again = run_cli([*base, "--stop-at", "40", *pair], tmp_path)
+    assert rc == 0 and again["outcome"] == "redelivered" and again["acks"][0] == first["acks"][0]
+    acks.verify(
+        again["acks"][1],
+        terms=terms,
+        signer_hex=ident.public_hex,
+        kind="stop",
+        slot_id=SLOT,
+        lease_epoch=7,
+        command_id=vectors.uid("c2"),
+        subject_sha256=first["checkpoint_sha256"],
+    )
+    rc, third = run_cli([*base, "--stop-at", "40", *pair], tmp_path)
+    assert rc == 0 and third["acks"] == again["acks"]
+
+
 def _start_resume(tmp_path, terms, base):
     rc, stopped = run_cli(
         [*base, "--stop-at", "40", "--stop-command", write_command(tmp_path, "c1", "stop", terms, SLOT, 7)], tmp_path
